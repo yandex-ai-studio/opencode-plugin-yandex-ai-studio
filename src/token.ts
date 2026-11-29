@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process"
+import { open, readFile, stat, unlink } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 
 /**
  * `yc` prioritizes credential env vars (`YC_API_KEY`, `YC_TOKEN`, …) over the
@@ -18,6 +21,42 @@ export function cleanYcEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export interface TokenState {
   readonly token: string
   readonly expiresAt: number
+}
+
+/**
+ * Refresh is serialized across plugin instances with a lock file: OpenCode
+ * instantiates the plugin once per location (and a second OpenCode process has
+ * its own instances), while the token itself is shared through the plugin
+ * storage. Without the lock an expired token makes every instance spawn
+ * `yc iam create-token` at once — and `yc` opens a browser login tab per
+ * invocation, so the user sees several tabs at startup.
+ */
+function refreshLockPath(): string {
+  const uid = typeof process.getuid === "function" ? process.getuid() : "user"
+  return path.join(os.tmpdir(), `opencode-yandex-ai-studio-${uid}.refresh.lock`)
+}
+
+interface LockHolder {
+  pid?: number
+  startedAt?: number
+}
+
+async function readLockHolder(lock: string): Promise<LockHolder | undefined> {
+  try {
+    return JSON.parse(await readFile(lock, "utf8")) as LockHolder
+  } catch {
+    return undefined
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    // EPERM means the process exists but belongs to someone else.
+    return (err as NodeJS.ErrnoException).code === "EPERM"
+  }
 }
 
 export type TokenEvent =
@@ -172,13 +211,92 @@ export class TokenManager {
       }
     }
 
-    const token = await this.runYc()
-    this.state = { token, expiresAt: Date.now() + this.tokenTtlMs }
-    await this.host.save(this.state)
-    this.lastError = undefined
-    this.host.log("token refreshed", { expiresAt: this.state.expiresAt })
-    await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
-    return this.state
+    return this.refreshWithLock()
+  }
+
+  private async refreshWithLock(): Promise<TokenState> {
+    const lock = refreshLockPath()
+    const acquired = await this.acquireLock(lock)
+    if (acquired.kind === "borrowed") {
+      this.state = acquired.state
+      this.host.log("token picked up from a concurrent refresh", { expiresAt: acquired.state.expiresAt })
+      return acquired.state
+    }
+    if (acquired.kind === "timeout") {
+      throw new YcTimeoutError(
+        "Yandex AI Studio: обновление IAM-токена уже идёт в другом экземпляре opencode. " +
+          "Завершите вход в браузере или повторите позже (команда /yc-auth).",
+        false,
+      )
+    }
+    try {
+      // Someone could have refreshed between our storage read and the lock.
+      const stored = await this.host.load()
+      if (stored?.token && this.isValid(stored)) {
+        this.state = stored
+        this.host.log("token picked up from storage under the refresh lock", { expiresAt: stored.expiresAt })
+        return stored
+      }
+      const token = await this.runYc()
+      this.state = { token, expiresAt: Date.now() + this.tokenTtlMs }
+      await this.host.save(this.state)
+      this.lastError = undefined
+      this.host.log("token refreshed", { expiresAt: this.state.expiresAt })
+      await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
+      return this.state
+    } finally {
+      await this.releaseLock(lock, acquired.startedAt)
+    }
+  }
+
+  /** Remove the lock only if it is still ours (another instance may have
+   * broken it as stale after a long interactive login). */
+  private async releaseLock(lock: string, startedAt: number): Promise<void> {
+    const holder = await readLockHolder(lock)
+    if (holder !== undefined && (holder.pid !== process.pid || holder.startedAt !== startedAt)) return
+    await unlink(lock).catch(() => {})
+  }
+
+  /**
+   * Wait for the cross-instance refresh lock. While waiting, poll the shared
+   * storage: the lock holder publishes the fresh token there, so the waiters
+   * reuse it instead of opening yet another browser tab.
+   */
+  private async acquireLock(
+    lock: string,
+  ): Promise<{ kind: "acquired"; startedAt: number } | { kind: "borrowed"; state: TokenState } | { kind: "timeout" }> {
+    const deadline = Date.now() + this.interactiveTimeoutMs + 30_000
+    const staleMs = this.interactiveTimeoutMs + 60_000
+    for (;;) {
+      try {
+        const startedAt = Date.now()
+        const handle = await open(lock, "wx")
+        try {
+          await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt }))
+        } finally {
+          await handle.close()
+        }
+        return { kind: "acquired", startedAt }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err
+      }
+
+      const info = await stat(lock).catch(() => undefined)
+      if (info === undefined) continue
+      const holder = await readLockHolder(lock)
+      const age = Date.now() - info.mtimeMs
+      // A missing/empty/corrupt lock file that has existed for a few seconds
+      // belongs to nobody (the holder writes it right after `open`).
+      if (age > staleMs || (holder === undefined && age > 5_000) || (holder?.pid !== undefined && !isProcessAlive(holder.pid))) {
+        await unlink(lock).catch(() => {})
+        continue
+      }
+
+      const stored = await this.host.load().catch(() => undefined)
+      if (stored?.token && this.isValid(stored)) return { kind: "borrowed", state: stored }
+      if (Date.now() > deadline) return { kind: "timeout" }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
   }
 
   /**
