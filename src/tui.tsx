@@ -1,6 +1,14 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
 import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
+import {
+  authSucceededMessage,
+  authWaitingMessage,
+  footerColor,
+  footerText,
+  limitReachedMessage,
+  quotaWarningMessage,
+} from "./tui-text.js"
 
 /**
  * TUI part: surfaces the plugin auth lifecycle and subscription usage.
@@ -23,12 +31,10 @@ export default Plugin.define({
 
     const stop = auth.events.on("auth.waiting", (event) => {
       const data = event.data as { profile?: string; timeoutMs: number }
-      const minutes = Math.round(data.timeoutMs / 60_000)
-      const whom = data.profile ? `профиль «${data.profile}»` : "профиль по умолчанию"
       setWaiting(true)
       context.ui.toast.show({
         title: "Yandex AI Studio",
-        message: `Требуется вход в Yandex Cloud (${whom}): откройте браузер и авторизуйтесь. Ждём до ${minutes} мин.`,
+        message: authWaitingMessage(data.profile, data.timeoutMs),
         variant: "warning",
       })
       notify("OpenCode ждёт входа в Yandex Cloud", "yc открыл браузер для авторизации")
@@ -39,7 +45,7 @@ export default Plugin.define({
       setWaiting(false)
       context.ui.toast.show({
         title: "Yandex AI Studio",
-        message: `IAM-токен обновлён (до ${new Date(data.expiresAt).toLocaleTimeString()})`,
+        message: authSucceededMessage(data.expiresAt),
         variant: "success",
         duration: 3000,
       })
@@ -60,23 +66,21 @@ export default Plugin.define({
 
     const stopUsage = auth.events.on("usage.updated", (event) => {
       const data = event.data as {
-        planType: string
         primaryPercent: number
         secondaryPercent: number
         limitReached: boolean
-        primaryResetAt?: number
       }
       setUsage({ primaryPercent: data.primaryPercent, secondaryPercent: data.secondaryPercent })
       if (data.limitReached) {
         context.ui.toast.show({
           title: "Yandex AI Studio",
-          message: `Лимит подписки исчерпан (${data.primaryPercent}% окна 5ч / ${data.secondaryPercent}% недели)`,
+          message: limitReachedMessage(data),
           variant: "error",
         })
       } else if (data.primaryPercent >= QUOTA_WARN_PERCENT) {
         context.ui.toast.show({
           title: "Yandex AI Studio",
-          message: `Квота почти исчерпана: ${data.primaryPercent}% окна 5ч`,
+          message: quotaWarningMessage(data),
           variant: "warning",
         })
       }
@@ -101,11 +105,8 @@ export default Plugin.define({
       if (waiting()) return <text fg="yellow">YC[AUTH…]</text>
       const u = usage()
       if (!u) return null
-      const fg = u.primaryPercent >= QUOTA_WARN_PERCENT || u.secondaryPercent >= QUOTA_WARN_PERCENT ? "red" : "green"
       return (
-        <text fg={fg}>
-          YC[{u.primaryPercent}%/{u.secondaryPercent}%]
-        </text>
+        <text fg={footerColor(u)}>{footerText(u)}</text>
       )
     }
     context.ui.slot({ append: "home.footer.status", render: renderStatus })

@@ -67,7 +67,7 @@ const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
 const DEFAULT_MODEL_PREFIXES = ["gpt://"]
 
 /** `gpt://<folder>/<name>/latest` → `<name>`; plain ids pass through. */
-function shortModelName(id: string): string {
+export function shortModelName(id: string): string {
   const stripped = id.replace(/^[a-z]+:\/\/[^/]+\//, "").replace(/\/latest$/, "")
   return stripped.length > 0 ? stripped : id
 }

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn as nodeSpawn } from "node:child_process"
 import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -109,6 +109,10 @@ export interface TokenManagerOptions {
   readonly interactiveTimeoutMs?: number
   readonly tokenTtlMs?: number
   readonly safetyMs?: number
+  /** Where the cross-instance refresh lock lives (default: the OS temp dir). */
+  readonly lockPath?: string
+  /** How `yc` is started (default: `child_process.spawn`). Tests inject a fake. */
+  readonly spawn?: typeof nodeSpawn
 }
 
 export interface TokenManagerHost {
@@ -129,6 +133,8 @@ export class TokenManager {
   private readonly interactiveTimeoutMs: number
   private readonly tokenTtlMs: number
   private readonly safetyMs: number
+  private readonly lockPath: string | undefined
+  private readonly spawn: NonNullable<TokenManagerOptions["spawn"]>
   private readonly host: TokenManagerHost
 
   private state: TokenState | undefined
@@ -143,6 +149,8 @@ export class TokenManager {
     this.interactiveTimeoutMs = options.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS
     this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS
     this.safetyMs = options.safetyMs ?? DEFAULT_SAFETY_MS
+    this.lockPath = options.lockPath
+    this.spawn = options.spawn ?? nodeSpawn
     this.host = host
   }
 
@@ -215,7 +223,7 @@ export class TokenManager {
   }
 
   private async refreshWithLock(): Promise<TokenState> {
-    const lock = refreshLockPath()
+    const lock = this.lockPath ?? refreshLockPath()
     const acquired = await this.acquireLock(lock)
     if (acquired.kind === "borrowed") {
       this.state = acquired.state
@@ -314,7 +322,7 @@ export class TokenManager {
     // Display/диагностика: команда ровно в том виде, в котором она запускается.
     const cli = this.profile === undefined ? `${this.ycBin} iam create-token` : `${this.ycBin} iam create-token --profile ${this.profile}`
     const args = this.profile === undefined ? ["iam", "create-token"] : ["iam", "create-token", "--profile", this.profile]
-    const child = spawn(this.ycBin, args, {
+    const child = this.spawn(this.ycBin, args, {
       stdio: ["ignore", "pipe", "pipe"],
       env: cleanYcEnv(process.env),
     })
