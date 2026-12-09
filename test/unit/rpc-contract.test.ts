@@ -1,0 +1,119 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { rmSync } from "node:fs"
+import { join } from "node:path"
+import { QUOTA_WARN_PERCENT, YandexAuth } from "../../src/rpc.js"
+import { TokenManager, type TokenEvent, type TokenManagerOptions } from "../../src/token.js"
+import { fakeYc, tempDir } from "./helpers/fake-yc.js"
+import { fakeHost } from "./helpers/token-host.js"
+import { validateSchema, type Schema } from "./helpers/json-schema.js"
+
+const dir = tempDir("yandex-ai-studio-rpc-")
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+type EventName = keyof typeof YandexAuth.events
+type MethodName = keyof typeof YandexAuth.methods
+
+const EVENTS = Object.keys(YandexAuth.events) as EventName[]
+const METHODS = Object.keys(YandexAuth.methods) as MethodName[]
+const eventSchema = (name: EventName): Schema => YandexAuth.events[name].schema as Schema
+const method = (name: MethodName) => YandexAuth.methods[name]
+
+/** Runs one `yc` scenario and returns the auth events the token manager raised. */
+async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][number]["child"]) => void, options: Partial<TokenManagerOptions> = {}) {
+  const { host, events } = fakeHost()
+  const yc = fakeYc()
+  const manager = new TokenManager(
+    { ...options, lockPath: join(dir, "lock"), spawn: yc.spawn, quietTimeoutMs: 20, interactiveTimeoutMs: 40 },
+    host,
+  )
+  const pending = manager.ensure().catch(() => undefined)
+  while (yc.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
+  run(yc.calls[0].child)
+  await pending
+  return events as TokenEvent[]
+}
+
+describe("YandexAuth contract", () => {
+  test("id and names", () => {
+    expect(YandexAuth.id).toBe("yandex-ai-studio")
+    expect(METHODS).toEqual(["status", "usage"])
+    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
+  })
+
+  test("every event and method takes no unexpected fields", () => {
+    const schemas: [string, Schema][] = [
+      ...EVENTS.map((name): [string, Schema] => [`events.${name}`, eventSchema(name)]),
+      ...METHODS.flatMap((name): [string, Schema][] => [
+        [`methods.${name}.input`, method(name).input as Schema],
+        [`methods.${name}.output`, method(name).output as Schema],
+      ]),
+    ]
+    for (const [name, schema] of schemas) {
+      expect(schema.type, name).toBeDefined()
+      expect(schema.additionalProperties, name).toBe(false)
+      for (const key of schema.required ?? []) expect(Object.keys(schema.properties ?? {}), name).toContain(key)
+    }
+    for (const name of METHODS) expect(method(name).input.properties).toEqual({})
+  })
+
+  test("method inputs reject arguments and outputs accept the plugin's results", () => {
+    expect(validateSchema(method("status").input as Schema, {})).toEqual([])
+    expect(validateSchema(method("status").input as Schema, { verbose: true })).not.toEqual([])
+    const status = method("status").output as Schema
+    expect(validateSchema(status, { state: "missing" })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, profile: "sandbox" })).toEqual([])
+    expect(validateSchema(status, { state: "ready" })).not.toEqual([])
+    const usage = method("usage").output as Schema
+    expect(validateSchema(usage, null)).toEqual([])
+    expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
+    expect(validateSchema(usage, { planType: "pro" })).not.toEqual([])
+  })
+
+  test("token events conform once the lifecycle discriminator is removed", async () => {
+    const waiting: TokenEvent[] = await tokenEvents((child) => child.interactiveLogin("t0ken-0123456789", 5_000))
+    const succeeded: TokenEvent[] = await tokenEvents((child) => child.succeed("t0ken-0123456789"))
+    const failed: TokenEvent[] = await tokenEvents((child) => child.closeAfter(1))
+    const events = [...waiting, ...succeeded, ...failed]
+    // The browser login of the first scenario is left unfinished, so it times out.
+    expect(events.map((event) => event.type)).toEqual(["auth.waiting", "auth.failed", "auth.succeeded", "auth.failed"])
+    for (const event of events) {
+      const schema = eventSchema(event.type)
+      const { type: _type, ...payload } = event
+      expect(validateSchema(schema, payload, event.type)).toEqual([])
+      // This is why setup() must strip `type` before emitting.
+      expect(validateSchema(schema, event, event.type)).not.toEqual([])
+    }
+  })
+
+  test("with a profile the events carry it", async () => {
+    const [event] = await tokenEvents((child) => child.succeed("t0ken-0123456789"), { profile: "sandbox" })
+    expect(event).toMatchObject({ type: "auth.succeeded", profile: "sandbox" })
+  })
+})
+
+describe("toasts the contract allows", () => {
+  const report = (payload: unknown) => validateSchema(eventSchema("usage.report"), payload)
+
+  test("usage.report takes a text and one of four variants", () => {
+    for (const variant of ["info", "success", "warning", "error"]) expect(report({ text: "ok", variant })).toEqual([])
+    expect(report({ text: "ok" })).not.toEqual([])
+    expect(report({ text: "ok", variant: "fatal" })).not.toEqual([])
+    expect(report({ text: 1, variant: "info" })).not.toEqual([])
+  })
+
+  test("usage.updated and the usage method share one shape", () => {
+    const updated = eventSchema("usage.updated")
+    const output = method("usage").output as Schema
+    expect(updated.properties).toEqual(output.properties)
+    expect(updated.required).toEqual(output.required)
+    const snapshot = { planType: "enterprise", primaryPercent: 5, secondaryPercent: 10, limitReached: false }
+    expect(validateSchema(updated, snapshot)).toEqual([])
+    expect(validateSchema(updated, { ...snapshot, resetAfterSeconds: 60, primaryResetAt: 1 })).toEqual([])
+  })
+})
+
+describe("QUOTA_WARN_PERCENT", () => {
+  test("is the single warning threshold", () => {
+    expect(QUOTA_WARN_PERCENT).toBe(80)
+  })
+})

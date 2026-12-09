@@ -1,0 +1,277 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { rmSync } from "node:fs"
+import { join } from "node:path"
+import {
+  cleanYcEnv,
+  DEFAULT_QUIET_TIMEOUT_MS,
+  DEFAULT_REFRESH_INTERVAL_MS,
+  DEFAULT_SAFETY_MS,
+  DEFAULT_TOKEN_TTL_MS,
+  redact,
+  TokenManager,
+  YcExitError,
+  YcTimeoutError,
+  type TokenManagerHost,
+  type TokenManagerOptions,
+} from "../../src/token.js"
+import { fakeYc, tempDir } from "./helpers/fake-yc.js"
+import { fakeHost, freshToken } from "./helpers/token-host.js"
+
+const dir = tempDir("yandex-ai-studio-token-")
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+const TOKEN = "t0ken-0123456789-abcdefghijklmnop"
+
+/** A manager with a fake `yc` and short timeouts, so every scenario runs in milliseconds. */
+function managerWith(host: TokenManagerHost, options: Partial<TokenManagerOptions> = {}) {
+  const yc = fakeYc()
+  const manager = new TokenManager(
+    {
+      lockPath: join(dir, `lock-${Math.random()}.lock`),
+      spawn: yc.spawn,
+      quietTimeoutMs: 40,
+      interactiveTimeoutMs: 200,
+      tokenTtlMs: 3_600_000,
+      safetyMs: 60_000,
+      ...options,
+    },
+    host,
+  )
+  return { manager, yc }
+}
+
+/** Waits until `predicate` holds, so a call that is still in flight has started its work. */
+async function until(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error("condition was not reached in time")
+}
+
+describe("cleanYcEnv", () => {
+  test("removes the yc credential variables and keeps the rest", () => {
+    const env = { PATH: "/bin", YC_API_KEY: "k", YC_TOKEN: "t", YC_IAM_TOKEN: "i", YC_SERVICE_ACCOUNT_KEY: "s", YC_SERVICE_ACCOUNT_KEY_FILE: "/f" }
+    expect(cleanYcEnv(env)).toEqual({ PATH: "/bin" })
+  })
+
+  test("does not mutate the environment it was given", () => {
+    const env = { PATH: "/bin", YC_TOKEN: "t" }
+    cleanYcEnv(env)
+    expect(env).toEqual({ PATH: "/bin", YC_TOKEN: "t" })
+  })
+})
+
+describe("redact", () => {
+  test("keeps only the first six characters and the length", () => {
+    expect(redact("t0ken-0123456789-abcdefghijklmnop")).toBe("t0ken-…(33)")
+  })
+})
+
+describe("TokenManager", () => {
+  test("default timings", () => {
+    expect([DEFAULT_QUIET_TIMEOUT_MS, DEFAULT_REFRESH_INTERVAL_MS, DEFAULT_SAFETY_MS, DEFAULT_TOKEN_TTL_MS]).toEqual([
+      10_000, 30 * 60_000, 60 * 60_000, 12 * 60 * 60_000,
+    ])
+  })
+
+  test("a valid stored token is used without calling yc", async () => {
+    const { host, store } = fakeHost()
+    store.set("iam-token", freshToken())
+    const { manager, yc } = managerWith(host)
+    expect((await manager.ensure()).token).toBe("t0ken-fresh-0123456789")
+    expect(yc.calls).toHaveLength(0)
+    expect(manager.isValid()).toBe(true)
+    expect(manager.isExpired()).toBe(false)
+  })
+
+  test("without a token it runs `yc iam create-token`, saves the token and reports success", async () => {
+    const { host, store, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    expect(yc.calls[0]).toMatchObject({ command: "yc", args: ["iam", "create-token"] })
+    expect(manager.status()).toMatchObject({ refreshing: true, expired: true })
+    yc.calls[0].child.succeed(TOKEN)
+    const state = await pending
+    expect(state.token).toBe(TOKEN)
+    expect(state.expiresAt).toBeGreaterThan(Date.now() + 3_500_000)
+    expect(store.get("iam-token")).toEqual(state)
+    expect(events).toEqual([{ type: "auth.succeeded", profile: undefined, expiresAt: state.expiresAt }])
+  })
+
+  test("the profile option adds `--profile` and is reported in events", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host, { profile: "sandbox" })
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    expect(yc.calls[0].args).toEqual(["iam", "create-token", "--profile", "sandbox"])
+    yc.calls[0].child.succeed(TOKEN)
+    await pending
+    expect(events).toEqual([expect.objectContaining({ type: "auth.succeeded", profile: "sandbox" })])
+  })
+
+  test("concurrent ensure() calls share one `yc` run", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const calls = [manager.ensure(), manager.ensure(), manager.ensure()]
+    await until(() => yc.calls.length === 1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(yc.calls).toHaveLength(1)
+    yc.calls[0].child.succeed(TOKEN)
+    const states = await Promise.all(calls)
+    expect(states.map((s) => s.token)).toEqual([TOKEN, TOKEN, TOKEN])
+  })
+
+  test("a stored token close to expiry is replaced", async () => {
+    const { host, store } = fakeHost()
+    store.set("iam-token", { token: "t0ken-old-0123456789", expiresAt: Date.now() + 30_000 })
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.succeed(TOKEN)
+    expect((await pending).token).toBe(TOKEN)
+  })
+
+  test("force() replaces a token that is still valid and skips the storage fallback", async () => {
+    const { host, store } = fakeHost()
+    store.set("iam-token", freshToken())
+    const { manager, yc } = managerWith(host)
+    const pending = manager.force()
+    await until(() => yc.calls.length === 1)
+    expect(store.get("iam-token")?.token).toBe("t0ken-fresh-0123456789")
+    yc.calls[0].child.succeed(TOKEN)
+    expect((await pending).token).toBe(TOKEN)
+    expect(store.get("iam-token")?.token).toBe(TOKEN)
+  })
+
+  test("isValid and isExpired follow the expiry time and the safety margin", () => {
+    const { host } = fakeHost()
+    const { manager } = managerWith(host)
+    const state = { token: "t", expiresAt: 1_000_000 }
+    // The safety margin (60 s) keeps a token from being used right up to its expiry.
+    expect(manager.isValid(state, 1_000_000 - 60_000)).toBe(false)
+    expect(manager.isValid(state, 1_000_000 - 60_001)).toBe(true)
+    // Nothing was loaded yet: there is no token and it counts as expired.
+    expect(manager.peek()).toBeUndefined()
+    expect(manager.isExpired(999_999)).toBe(true)
+  })
+
+  test("a missing `yc` binary is reported as YcExitError", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.failWith(new Error("spawn yc ENOENT"))
+    const err = await pending.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(YcExitError)
+    expect((err as YcExitError).exitCode).toBe(-1)
+    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("ENOENT"), timedOut: false }])
+  })
+
+  test("a non-zero exit code is reported with the stderr tail", async () => {
+    const { host, events, logs } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
+    const err = (await pending.catch((e: unknown) => e)) as YcExitError
+    expect(err).toBeInstanceOf(YcExitError)
+    expect(err.exitCode).toBe(1)
+    expect(err.message).toContain("EWRONGPROFILE")
+    expect(events[0]).toMatchObject({ type: "auth.failed", timedOut: false })
+    // No token was obtained, so nothing sensitive can reach the logs.
+    expect(JSON.stringify(logs)).not.toContain(TOKEN)
+  })
+
+  test("an empty token on a zero exit is still an error", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.closeAfter(0)
+    expect(await pending.catch((e: unknown) => e)).toBeInstanceOf(YcExitError)
+  })
+
+  test("a silent `yc` is killed after the quiet timeout", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    const err = (await pending.catch((e: unknown) => e)) as YcTimeoutError
+    expect(err).toBeInstanceOf(YcTimeoutError)
+    expect(err.interactive).toBe(false)
+    expect(yc.calls[0].child.killed).toBe(true)
+    expect(err.message).toContain("quiet")
+    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("quiet"), timedOut: true }])
+  })
+
+  test("the browser login is announced and may take longer than the quiet timeout", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    // 80 ms is past the 40 ms quiet timeout but well inside the 5 s default.
+    yc.calls[0].child.interactiveLogin(TOKEN, 80)
+    expect((await pending).token).toBe(TOKEN)
+    expect(yc.calls[0].child.killed).toBe(false)
+    expect(events.map((e) => e.type)).toEqual(["auth.waiting", "auth.succeeded"])
+    expect(events[0]).toMatchObject({ type: "auth.waiting", timeoutMs: 200 })
+  })
+
+  test("an unfinished browser login times out as interactive", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    const err = (await pending.catch((e: unknown) => e)) as YcTimeoutError
+    expect(err).toBeInstanceOf(YcTimeoutError)
+    expect(err.interactive).toBe(true)
+    expect(err.message).toContain("/yc-auth")
+    expect(events.map((e) => e.type)).toEqual(["auth.waiting", "auth.failed"])
+  })
+
+  test("`yc` never receives yc credentials from the environment", async () => {
+    const { host } = fakeHost()
+    const saved = process.env.YC_API_KEY
+    process.env.YC_API_KEY = "must-not-leak"
+    try {
+      const { manager, yc } = managerWith(host)
+      const pending = manager.ensure()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed(TOKEN)
+      await pending
+      const env = yc.calls[0].env ?? {}
+      expect(env.YC_API_KEY).toBeUndefined()
+      expect(env.PATH).toBe(process.env.PATH)
+    } finally {
+      if (saved === undefined) delete process.env.YC_API_KEY
+      else process.env.YC_API_KEY = saved
+    }
+  })
+
+  test("logs never contain the raw token", async () => {
+    const { host, logs } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.succeed(TOKEN)
+    await pending
+    expect(JSON.stringify(logs)).not.toContain(TOKEN)
+    expect(JSON.stringify(logs)).toContain(redact(TOKEN))
+  })
+
+  test("a failed refresh is retried on the next ensure()", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const first = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.closeAfter(7)
+    await first.catch(() => {})
+    const second = manager.ensure()
+    await until(() => yc.calls.length === 2)
+    yc.calls[1].child.succeed(TOKEN)
+    expect((await second).token).toBe(TOKEN)
+  })
+})

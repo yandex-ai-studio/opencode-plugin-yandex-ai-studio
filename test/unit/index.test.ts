@@ -1,0 +1,534 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import plugin from "../../src/index.js"
+import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
+import {
+  captureConsole,
+  fakeContext,
+  startPlugin,
+  untilReloads,
+  type FakeContext,
+  type RetryEvent,
+} from "./helpers/fake-context.js"
+import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
+
+/** The fake `yc` is started as an executable, which needs a shebang. */
+const FAKE_YC = join(import.meta.dir, "..", "helpers", "fake-yc.mjs")
+const POSIX = process.platform !== "win32"
+const STORAGE_KEY = "iam-token"
+/** With a trailing slash, to check that endpoints are joined without doubling it. */
+const BASE = `${ENDPOINT}/`
+const STORED = "t0ken-stored-0123456789-abcdef"
+
+const storedState = (token = STORED) => ({ token, expiresAt: Date.now() + 11 * 3_600_000 })
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Waits for the plugin's background startup work: the provider reload and
+ * every request it makes (the fake `fetch` answers at once, so a quiet period
+ * of 30 ms means the work is done).
+ */
+async function settle(context: FakeContext): Promise<void> {
+  await untilReloads(context)
+  for (let quiet = 0; quiet < 6; ) {
+    const calls = http.calls.length
+    await sleep(10)
+    quiet = http.calls.length === calls ? quiet + 1 : 0
+  }
+}
+
+async function until(what: string, predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 1_000; i++) {
+    if (predicate()) return
+    await sleep(5)
+  }
+  throw new Error(`${what} did not happen`)
+}
+
+/** Answers like AI Studio: recorded responses, with per-test overrides by path. */
+type Overrides = Record<string, (call: HttpCall) => Reply>
+function aiStudio(overrides: Overrides) {
+  return (call: HttpCall): Reply => {
+    // Paths are relative to the endpoint: "/models-codex", "/api/codex/usage", ... .
+    const path = call.url.slice(ENDPOINT.length)
+    const override = overrides[path]
+    if (override) return override(call)
+    switch (path) {
+      case "/subscriptions":
+        return { body: fixture("subscriptions.json") }
+      case "/models-codex":
+        return { body: fixture("models-codex.json") }
+      case "/models":
+        return { body: fixture("models.json") }
+      case "/api/codex/usage":
+        return { body: fixture("usage.json") }
+      default:
+        return { status: 404, body: `unexpected request ${call.url}` }
+    }
+  }
+}
+
+function usageOverride(window: Partial<{ used_percent: number; reset_after_seconds: number; reset_at: number }> = {}) {
+  return {
+    body: {
+      plan_type: "enterprise",
+      rate_limit: {
+        allowed: true,
+        limit_reached: false,
+        primary_window: { used_percent: 10, reset_after_seconds: 3_600, reset_at: Math.round(Date.now() / 1000) + 3_600, ...window },
+        secondary_window: { used_percent: 20, reset_after_seconds: 7_000, reset_at: Math.round(Date.now() / 1000) + 7_000 },
+      },
+    },
+  }
+}
+
+// ---- per-test harness ----
+const temp = mkdtempSync(join(tmpdir(), "yandex-ai-studio-plugin-"))
+let overrides: Overrides
+let http: FetchStub
+let consoleOutput: ReturnType<typeof captureConsole>
+let cleanups: Array<() => void> = []
+
+const savedTemp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP }
+
+beforeAll(() => {
+  // The refresh lock lives in the OS temp dir: keep the tests away from the
+  // lock of a real OpenCode that may be running on this machine.
+  process.env.TMPDIR = temp
+  process.env.TEMP = temp
+  process.env.TMP = temp
+})
+
+beforeEach(() => {
+  overrides = {}
+  cleanups = []
+  consoleOutput = captureConsole()
+  http = stubFetch(aiStudio(overrides))
+})
+
+afterEach(async () => {
+  for (const cleanup of cleanups) cleanup()
+  await sleep(0)
+  http.restore()
+  consoleOutput.restore()
+  delete process.env.FAKE_YC_LOG
+  delete process.env.FAKE_YC_TOKEN
+})
+
+afterAll(() => {
+  for (const name of ["TMPDIR", "TEMP", "TMP"] as const) {
+    if (savedTemp[name] === undefined) delete process.env[name]
+    else process.env[name] = savedTemp[name]
+  }
+  rmSync(temp, { recursive: true, force: true })
+})
+
+async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}): Promise<FakeContext> {
+  const context = fakeContext(options, storage)
+  cleanups.push(await startPlugin(plugin, context))
+  return context
+}
+
+const lastProvider = (context: FakeContext) => context.providerAdds.at(-1)!
+const settings = (context: FakeContext) => context.providerAdds.at(-1)!.info.settings!
+const reports = (context: FakeContext, variant?: string) =>
+  context.emitted
+    .filter((e) => e.name === "usage.report" && (variant === undefined || (e.payload as { variant: string }).variant === variant))
+    .map((e) => (e.payload as { text: string; variant: string }).text)
+
+describe("setup()", () => {
+  test("registers the provider, the model inventory and the usage snapshot", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(context.contractViolations).toEqual([])
+
+    const provider = lastProvider(context)
+    expect(provider.info).toMatchObject({
+      id: "yandex-ai-studio",
+      name: "Yandex AI Studio",
+      activation: "enabled",
+      package: "@opencode/ai/providers/openai-compatible",
+    })
+    expect(provider.info.settings).toEqual({
+      // The base URL is passed to the provider exactly as configured.
+      baseURL: BASE,
+      apiKey: STORED,
+      headers: { "OpenAI-Project": FOLDER },
+    })
+
+    // Every chat-capable (`gpt://`) id of the raw listing is exposed, the curated
+    // ones with the catalog's metadata; embedding models (`emb://`) are left out.
+    const ids = provider.models.map((m) => String(m.id))
+    const remote = (fixture("models.json") as { data: { id: string }[] }).data.map((m) => m.id)
+    const chatIds = remote.filter((id) => id.startsWith("gpt://"))
+    expect(chatIds.length).toBeGreaterThan(4)
+    expect(ids).toHaveLength(chatIds.length)
+    expect(ids).toEqual(expect.arrayContaining(chatIds))
+    const glm = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/glm-5.4/latest`)!
+    expect(glm.name).toBe("GLM 5.4")
+    expect(glm.capabilities.input).toEqual(["text", "image"])
+    // The catalog default effort is the model itself; the others become variants.
+    expect(glm.variants.map((v) => ({ id: String(v.id), body: v.body }))).toEqual([
+      { id: "low", body: { reasoning_effort: "low" } },
+      { id: "high", body: { reasoning_effort: "high" } },
+      { id: "max", body: { reasoning_effort: "max" } },
+    ])
+    const flash = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/aliceai-llm-flash/latest`)!
+    expect(flash.name).toBe("Alice AI LLM Flash")
+    expect(flash.limit.context).toBe(65_536)
+    // Models missing from the catalog are named by the short form of their id.
+    const extra = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/aliceai-llm/latest`)!
+    expect(extra.name).toBe("aliceai-llm")
+
+    expect(http.calls.map((c) => c.url).sort()).toEqual(
+      ["/models-codex", "/models", "/api/codex/usage"].map((path) => ENDPOINT + path).sort(),
+    )
+    for (const call of http.calls) expect(call.headers.authorization).toBe(`Bearer ${STORED}`)
+    expect(http.calls.find((c) => c.url.endsWith("/models-codex"))!.headers["x-folder-id"]).toBe(FOLDER)
+    expect(http.calls.find((c) => c.url.endsWith("/models"))!.headers["openai-project"]).toBe(FOLDER)
+
+    const usage = await context.handlers.usage(undefined as never)
+    expect(context.emitted).toContainEqual({ name: "usage.updated", payload: usage })
+    expect(usage).toMatchObject({ planType: "enterprise", limitReached: false })
+    expect(await context.handlers.status(undefined as never)).toEqual({
+      state: "valid",
+      expiresAt: (context.storage.get(STORAGE_KEY) as { expiresAt: number }).expiresAt,
+    })
+  })
+
+  test("configured models come first and are not replaced by remote ones", async () => {
+    const context = await start(
+      {
+        baseURL: BASE,
+        folderId: FOLDER,
+        models: [`gpt://${FOLDER}/glm-5.4/latest`, { id: "custom", name: "Pretty name", context: 123_456 }],
+      },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    const models = lastProvider(context).models
+    expect(models.slice(0, 2).map((m) => [String(m.id), m.name])).toEqual([
+      [`gpt://${FOLDER}/glm-5.4/latest`, `gpt://${FOLDER}/glm-5.4/latest`],
+      ["custom", "Pretty name"],
+    ])
+    expect(models[1].limit.context).toBe(123_456)
+    // The catalog entry for the same id is not added a second time.
+    expect(models.filter((m) => String(m.id).includes("/glm-5.4/"))).toHaveLength(1)
+  })
+
+  test("providerID, providerName and profile are configurable", async () => {
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, providerID: "my-studio", providerName: "My Studio", profile: "sandbox" },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    expect(lastProvider(context).info).toMatchObject({ id: "my-studio", name: "My Studio" })
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "valid", profile: "sandbox" })
+  })
+
+  test("the folder is discovered from the subscriptions when it is not configured", async () => {
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    // The first registration runs before the discovery; the reload brings the header.
+    expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/models-codex", "/models", "/api/codex/usage"])
+    expect(consoleOutput.log.join("\n")).toContain(`folder-id от подписки ${FOLDER}`)
+  })
+
+  test("several subscriptions are reported, the first one wins", async () => {
+    overrides["/subscriptions"] = () => ({
+      body: { subscriptions: [{ id: "a", folder_id: "folder-a" }, { id: "b", folder_id: "folder-b" }] },
+    })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
+    expect(consoleOutput.warn.join("\n")).toContain("2 активных подписок")
+  })
+
+  test("an explicit folderId wins over the subscriptions", async () => {
+    overrides["/subscriptions"] = () => ({ status: 500 })
+    const context = await start({ baseURL: BASE, folderId: "explicit" }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(http.calls.some((c) => c.url.endsWith("/subscriptions"))).toBe(false)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "explicit" })
+  })
+
+  test("without any folder the plugins reports a warning and does not fetch the listings", async () => {
+    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(reports(context, "warning")).toEqual([
+      "folderId не обнаружен (ни в опциях, ни в подписках, ни в профиле yc): модели не загрузятся без OpenAI-Project",
+    ])
+    expect(settings(context).headers).toBeUndefined()
+    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/api/codex/usage"])
+  })
+
+  test("a subscriptions endpoint that keeps failing is reported once, after its retries", async () => {
+    overrides["/subscriptions"] = () => ({ status: 500, body: "boom" })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    // Two retries follow the first attempt, half a second and a second later.
+    await until("the report of the failed discovery", () => reports(context, "error").length > 0)
+    expect(http.calls.filter((c) => c.url.endsWith("/subscriptions"))).toHaveLength(3)
+    expect(reports(context, "error")).toHaveLength(1)
+    expect(reports(context, "error")[0]).toContain("/subscriptions не ответил после ретраев")
+    expect(reports(context, "error")[0]).toContain("задайте folderId")
+  })
+
+  test("disabled listings leave only the configured models and no requests are made", async () => {
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, modelsEndpoint: null, usageEndpoint: null, subscriptionsEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    expect(http.calls).toHaveLength(0)
+    expect(lastProvider(context).models).toEqual([])
+    expect(consoleOutput.warn.join("\n")).toContain("оба листинга отключены")
+    expect(context.handlers.usage).toBeDefined()
+  })
+
+  test("without a token and without `yc` the plugin reports a failed login and stays usable", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here") })
+    await until("the failed refresh", () => consoleOutput.error.some((line) => line.includes("token refresh failed")))
+    expect(context.contractViolations).toEqual([])
+    expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "missing" })
+    const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
+    expect(failure.timedOut).toBe(false)
+    expect(failure.reason).toContain("no-yc-here")
+    expect(consoleOutput.error.join("\n")).toContain("token refresh failed")
+  })
+
+  test.skipIf(!POSIX)("a 401 from the listings forces a new `yc` login and retries with the fresh token", async () => {
+    const stale = "t0ken-stale-0123456789-abcdef"
+    const fresh = "t0ken-fresh-0123456789-abcdef"
+    const ycLog = join(temp, "yc-401.log")
+    process.env.FAKE_YC_LOG = ycLog
+    process.env.FAKE_YC_TOKEN = fresh
+    const rejectStale = (call: HttpCall): Reply =>
+      call.headers.authorization === `Bearer ${stale}` ? { status: 401, body: "token expired" } : { body: fixture("models-codex.json") }
+    overrides["/models-codex"] = rejectStale
+    overrides["/models"] = rejectStale
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC }, { [STORAGE_KEY]: storedState(stale) })
+    await settle(context)
+
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: fresh })
+    expect(settings(context).apiKey).toBe(fresh)
+    expect(context.emitted).toContainEqual({
+      name: "auth.succeeded",
+      payload: { expiresAt: (context.storage.get(STORAGE_KEY) as { expiresAt: number }).expiresAt },
+    })
+    expect(http.calls.filter((c) => c.url.endsWith("/models-codex")).map((c) => c.headers.authorization)).toEqual([
+      `Bearer ${stale}`,
+      `Bearer ${fresh}`,
+    ])
+    expect(lastProvider(context).models.length).toBeGreaterThan(0)
+    // The folder is configured, so `yc` is only asked for the token, exactly once.
+    expect(readFileSync(ycLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).args)).toEqual([["iam", "create-token"]])
+  })
+
+  test.skipIf(!POSIX)("the folder id is taken from the yc profile", async () => {
+    process.env.FAKE_YC_FOLDER = `${FOLDER}\n`
+    try {
+      const context = await start({ baseURL: BASE, ycBin: FAKE_YC, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState() })
+      await settle(context)
+      expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+      expect(http.calls.some((c) => c.url.endsWith("/models-codex"))).toBe(true)
+    } finally {
+      delete process.env.FAKE_YC_FOLDER
+    }
+  })
+})
+
+describe("/yc-auth", () => {
+  test.skipIf(!POSIX)("refreshes the token with `yc` and reports the new expiry", async () => {
+    const fresh = "t0ken-fresh-0123456789-abcdef"
+    process.env.FAKE_YC_TOKEN = fresh
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, profile: "sandbox", usageEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    await context.commands.get("yc-auth")!()
+    // A token that is still valid by its expiry time is replaced anyway.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: fresh })
+    expect(settings(context).apiKey).toBe(fresh)
+    expect(reports(context, "success")).toHaveLength(1)
+    expect(reports(context, "success")[0]).toContain("IAM-токен обновлён, действует до")
+    expect(context.emitted.filter((e) => e.name === "auth.succeeded")).toHaveLength(1)
+  })
+
+  test.skipIf(!POSIX)("a failing `yc` is reported without a success toast", async () => {
+    process.env.FAKE_YC_TOKEN = ""
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, usageEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    await context.commands.get("yc-auth")!()
+    expect(reports(context, "success")).toEqual([])
+    expect(reports(context, "error")[0]).toContain("Не удалось обновить IAM-токен")
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED })
+    expect(context.emitted.filter((e) => e.name === "auth.failed")).toHaveLength(1)
+  })
+})
+
+describe("/yc-usage", () => {
+  /** Runs the command over the given usage answer and returns its toast. */
+  async function usageReport(answer: Reply): Promise<{ text: string; variant: string }> {
+    overrides["/api/codex/usage"] = () => answer
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, modelsEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    const callsBefore = http.calls.length
+    await context.commands.get("yc-usage")!()
+    // The snapshot is cached for a minute; the command fetches a fresh one anyway.
+    expect(http.calls.length).toBe(callsBefore + 1)
+    expect(context.emitted.filter((e) => e.name === "usage.report")).toHaveLength(1)
+    const payload = context.emitted.find((e) => e.name === "usage.report")!.payload as { text: string; variant: string }
+    return payload
+  }
+
+  test("shows both windows and the plan", async () => {
+    const { text, variant } = await usageReport(usageOverride())
+    expect(text).toContain("📊 Yandex AI Studio (план enterprise)")
+    expect(text).toContain("Окно 5ч: 10%")
+    expect(text).toContain("Окно 7д: 20%")
+    expect(text).toContain(", сброс через 1 ч")
+    expect(text).not.toContain("Лимит исчерпан")
+    expect(variant).toBe("success")
+  })
+
+  test.each([
+    ["below the threshold", QUOTA_WARN_PERCENT - 1, "success"],
+    ["at the threshold", QUOTA_WARN_PERCENT, "warning"],
+  ])("%s of the warning threshold gives a %s toast", async (_name, usedPercent, variant) => {
+    expect((await usageReport(usageOverride({ used_percent: usedPercent }))).variant).toBe(variant)
+  })
+
+  test("an exhausted limit is reported as an error", async () => {
+    const { text, variant } = await usageReport({
+      body: {
+        plan_type: "pro",
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_after_seconds: 30 },
+        },
+      },
+    })
+    expect(text).toContain("⚠️ Лимит исчерпан!")
+    expect(text).toContain("Окно 5ч: 100%")
+    expect(variant).toBe("error")
+  })
+
+  test("reports when there is no snapshot", async () => {
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    await context.commands.get("yc-usage")!()
+    expect(reports(context, "error")).toEqual(["Не удалось получить данные о квотах"])
+  })
+})
+
+describe("retry hook", () => {
+  const error429 = { status: 429, message: "" }
+  const error401 = { status: 401, message: "" }
+  const decision = () => ({ retry: false })
+
+  async function withHook(options: Record<string, unknown>) {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ...options }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const hook = context.hooks.get("retry") as ((event: RetryEvent) => Promise<void>) | undefined
+    expect(hook).toBeDefined()
+    const fire = async (error: RetryEvent["error"], attempt = 1, providerID = "yandex-ai-studio") => {
+      const event: RetryEvent = { model: { providerID }, error, attempt, decision: decision() }
+      await hook!(event)
+      return event.decision
+    }
+    return { context, fire }
+  }
+
+  test("a 429 sleeps until the usage window resets", async () => {
+    const exhausted = {
+      body: {
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_after_seconds: 120 },
+          secondary_window: { used_percent: 40, reset_after_seconds: 3_000 },
+        },
+      },
+    }
+    overrides["/api/codex/usage"] = () => exhausted
+    const { fire } = await withHook({})
+    // The reset time of the exhausted window, plus a small margin.
+    expect(await fire(error429)).toEqual({ retry: true, delay: 125_000 })
+    // The status is also recognised by the error message.
+    expect(await fire({ message: "Rate limit exceeded" })).toEqual({ retry: true, delay: 125_000 })
+  })
+
+  test("the 429 wait falls back to a minute without a snapshot and is capped", async () => {
+    const { fire } = await withHook({ usageEndpoint: null })
+    expect(await fire(error429)).toEqual({ retry: true, delay: 65_000 })
+  })
+
+  test("the short window decides the wait when it is the exhausted one", async () => {
+    overrides["/api/codex/usage"] = () => ({
+      body: {
+        rate_limit: {
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_after_seconds: 60 },
+          secondary_window: { used_percent: 100, reset_after_seconds: 30 },
+        },
+      },
+    })
+    const { fire } = await withHook({})
+    expect(await fire(error429)).toEqual({ retry: true, delay: 65_000 })
+  })
+
+  test("the 429 wait never exceeds 15 minutes", async () => {
+    overrides["/api/codex/usage"] = () => ({
+      body: { rate_limit: { limit_reached: true, primary_window: { used_percent: 100, reset_after_seconds: 100_000 } } },
+    })
+    const { fire } = await withHook({})
+    expect(await fire(error429)).toEqual({ retry: true, delay: 15 * 60_000 })
+  })
+
+  test("a 401 retries right away when the token is valid", async () => {
+    const { context, fire } = await withHook({})
+    expect(await fire(error401)).toEqual({ retry: true, delay: 500 })
+    // Nothing went wrong with the login itself: no `yc` call and no failure event.
+    expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+  })
+
+  test("a 401 gives up after three attempts", async () => {
+    const { fire } = await withHook({})
+    expect(await fire(error401, 3)).toEqual({ retry: false })
+  })
+
+  test("other errors and other providers are left to OpenCode", async () => {
+    const { fire } = await withHook({})
+    expect(await fire({ status: 500, message: "server error" })).toEqual({ retry: false })
+    expect(await fire(error401, 1, "other-provider")).toEqual({ retry: false })
+    expect(await fire({ message: "Unauthorized" })).toEqual({ retry: true, delay: 500 })
+  })
+})
+
+describe("cleanup", () => {
+  test("stops the background work", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, refreshIntervalMs: 20 }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    cleanups.pop()!()
+    const reloads = context.reloads()
+    await sleep(80)
+    expect(context.reloads()).toBe(reloads)
+  })
+})

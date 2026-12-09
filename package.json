@@ -19,13 +19,21 @@
     "iam"
   ],
   "license": "MIT",
+  "scripts": {
+    "test": "bun test test/setup test/unit test/integration/lock",
+    "test:integration": "bun test test/integration/opencode-run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "check": "npm run typecheck && npm test && npm run test:integration"
+  },
   "dependencies": {
     "@opencode/plugin": "latest"
   },
   "devDependencies": {
     "@opentui/core": "^0.8.4",
     "@opentui/solid": "^0.8.4",
+    "@types/bun": "^1.4.5",
     "@types/node": "^22.0.0",
+    "bun": "^1.4.5",
     "solid-js": "*",
     "typescript": "^5.7.0"
   },
