@@ -1,0 +1,12 @@
+{
+  "subscriptions": [
+    {
+      "id": "assfixturesubscription",
+      "cloud_id": "yc.fixtures.cloud",
+      "folder_id": "b1gfixtures000000000",
+      "organization_id": "yc.organization-manager.fixtures",
+      "created_at": "2026-01-01T00:00:00.000000Z",
+      "tariff_id": "assfixturestariff0000"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+[test]
+# Fail any request that tries to leave the machine; see test/setup/no-network.ts.
+preload = ["./test/setup/no-network.ts"]
