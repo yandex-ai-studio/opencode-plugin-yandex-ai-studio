@@ -1,0 +1,74 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Cancel the runs of a pull request when new commits are pushed to it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Unit and lock tests against the supported ranges of the plugin SDK.
+  # The dependency itself stays unpinned (`latest` in package.json); a cell
+  # installs its range with `--no-save`, so package.json is not modified.
+  unit:
+    name: plugin ${{ matrix.plugin }}.* on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        plugin: ["2.0", "2.1", "2.2", "2.3", "2.4", "2.5", latest]
+        include:
+          - os: macos-latest
+            plugin: "2.5"
+          - os: windows-latest
+            plugin: "2.5"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      - name: Install the plugin SDK of this cell
+        run: npm install --no-save "@opencode/plugin@${{ matrix.plugin }}.*"
+        if: matrix.plugin != 'latest'
+      - run: npm run typecheck
+      - run: npm test
+
+  # The plugin under the real `opencode run`, once per OpenCode version.
+  # The host and the plugin SDK of a cell come from the same version.
+  opencode-run:
+    name: opencode ${{ matrix.opencode }}.* on linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        opencode: ["2.0", "2.1", "2.2", "2.3", "2.4", "2.5", latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      - name: Install OpenCode and the plugin SDK of this cell
+        run: |
+          npm install --no-save "@opencode/plugin@${{ matrix.opencode }}.*"
+          npm install --global "@opencode/cli@${{ matrix.opencode }}.*"
+        if: matrix.opencode != 'latest'
+      - name: Install OpenCode and the plugin SDK of this cell
+        run: |
+          npm install --no-save "@opencode/plugin@latest"
+          npm install --global "@opencode/cli@latest"
+        if: matrix.opencode == 'latest'
+      - run: opencode --version
+      - run: npm run test:integration

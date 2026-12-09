@@ -302,7 +302,7 @@ export async function fetchModels(
     }
     const body = (await res.json()) as { data?: { id?: string }[] }
     return (body.data ?? [])
-      .map((m) => ({ id: String(m.id) }))
+      .map((m) => ({ id: String(m.id ?? "") }))
       .filter((m) => m.id.length > 0)
   } finally {
     clearTimeout(timer)

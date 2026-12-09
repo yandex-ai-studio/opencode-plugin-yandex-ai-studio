@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-fixtures00000000000000000000","object":"chat.completion.chunk","created":1796832041,"model":"gpt://aliceai-llm-flash/latest","choices":[{"index":0,"delta":{"role":"assistant","content":" p"}}]}
+
+data: {"id":"chatcmpl-fixtures00000000000000000000","object":"chat.completion.chunk","created":1796832041,"model":"gpt://aliceai-llm-flash/latest","choices":[{"index":0,"delta":{"role":"assistant","content":"ong"}}]}
+
+data: {"id":"chatcmpl-fixtures00000000000000000000","object":"chat.completion.chunk","created":1796832041,"model":"gpt://aliceai-llm-flash/latest","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-fixtures00000000000000000000","object":"chat.completion.chunk","created":1796832041,"model":"gpt://aliceai-llm-flash/latest","choices":[],"usage":{"prompt_tokens":18,"total_tokens":21,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":0}}}
+
+data: [DONE]
+
