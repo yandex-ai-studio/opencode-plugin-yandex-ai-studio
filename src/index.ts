@@ -65,6 +65,8 @@ const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
 const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
 /** In the raw OpenAI listing only `gpt://` ids are chat-capable. */
 const DEFAULT_MODEL_PREFIXES = ["gpt://"]
+/** How long setup() may wait for the first model listing (see kickRefresh). */
+const FIRST_LISTING_WAIT_MS = 5_000
 
 /** `gpt://<folder>/<name>/latest` → `<name>`; plain ids pass through. */
 export function shortModelName(id: string): string {
@@ -150,6 +152,13 @@ export default Plugin.define({
         .emit("usage.report", { text, variant } as never)
         .catch((err: unknown) => console.error("yandex-ai-studio: report emit failed:", err))
 
+    // Resolves as soon as `yc` opens the browser: waiting for a login is not
+    // the application's business (see the wait for the first listing below).
+    let announceLogin: (() => void) | undefined
+    const browserLogin = new Promise<void>((resolve) => {
+      announceLogin = resolve
+    })
+
     // ---- token manager: single-flight refresh around `yc iam create-token` ----
     const manager = new TokenManager(
       {
@@ -171,6 +180,7 @@ export default Plugin.define({
             // The contract (`additionalProperties: false`) allows only the
             // event's own fields, so the lifecycle discriminator is not sent.
             const { type: name, ...payload } = event
+            if (name === "auth.waiting") announceLogin?.()
             await rpc.events.emit(
               name,
               payload as never,
@@ -436,7 +446,26 @@ export default Plugin.define({
         .catch((err: Error) => {
           console.error("yandex-ai-studio: token refresh failed:", err.message)
         })
-    void kickRefresh()
+    const firstRefresh = kickRefresh()
+
+    // `opencode run -m <provider>/<model>` looks the model up as soon as the
+    // plugins are loaded. Until the first listing arrives the provider has no
+    // models and the run fails with "Model unavailable". So setup() waits for
+    // the first round: not when the browser login opens (that is the user's
+    // part and may take minutes) and never for long, because a slow token
+    // refresh or an unreachable API must not hold the application back. The
+    // refresh itself always continues in the background.
+    if (codexModelsEndpoint !== undefined || modelsEndpoint !== undefined) {
+      let stopWaiting: ReturnType<typeof setTimeout> | undefined
+      const limit = new Promise<void>((resolve) => {
+        stopWaiting = setTimeout(resolve, FIRST_LISTING_WAIT_MS)
+      })
+      try {
+        await Promise.race([firstRefresh, browserLogin, limit])
+      } finally {
+        clearTimeout(stopWaiting)
+      }
+    }
 
     // Folder discovery depends on the flaky `/subscriptions` endpoint
     // (intermittent 500s). Retry faster than the 30-minute inventory tick while
