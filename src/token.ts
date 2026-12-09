@@ -219,10 +219,10 @@ export class TokenManager {
       }
     }
 
-    return this.refreshWithLock()
+    return this.refreshWithLock(skipStorage)
   }
 
-  private async refreshWithLock(): Promise<TokenState> {
+  private async refreshWithLock(skipStorage: boolean): Promise<TokenState> {
     const lock = this.lockPath ?? refreshLockPath()
     const acquired = await this.acquireLock(lock)
     if (acquired.kind === "borrowed") {
@@ -238,12 +238,16 @@ export class TokenManager {
       )
     }
     try {
-      // Someone could have refreshed between our storage read and the lock.
-      const stored = await this.host.load()
-      if (stored?.token && this.isValid(stored)) {
-        this.state = stored
-        this.host.log("token picked up from storage under the refresh lock", { expiresAt: stored.expiresAt })
-        return stored
+      // A forced refresh never reuses the stored token: it may be the very
+      // token the API has just rejected as stale.
+      if (!skipStorage) {
+        // Someone could have refreshed between our storage read and the lock.
+        const stored = await this.host.load()
+        if (stored?.token && this.isValid(stored)) {
+          this.state = stored
+          this.host.log("token picked up from storage under the refresh lock", { expiresAt: stored.expiresAt })
+          return stored
+        }
       }
       const token = await this.runYc()
       this.state = { token, expiresAt: Date.now() + this.tokenTtlMs }
