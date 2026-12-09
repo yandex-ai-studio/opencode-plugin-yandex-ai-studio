@@ -3,7 +3,11 @@ name: tests
 on:
   push:
     branches: [master]
+    paths-ignore: &docs-only
+      - "**.md"
+      - "LICENSE*"
   pull_request:
+    paths-ignore: *docs-only
 
 # Cancel the runs of a pull request when new commits are pushed to it.
 concurrency:
