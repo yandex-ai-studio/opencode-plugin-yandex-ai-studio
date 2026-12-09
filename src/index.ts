@@ -168,10 +168,12 @@ export default Plugin.define({
         emit: async (event) => {
           try {
             // Public auth.waiting / auth.succeeded / auth.failed events.
-            const name = event.type
+            // The contract (`additionalProperties: false`) allows only the
+            // event's own fields, so the lifecycle discriminator is not sent.
+            const { type: name, ...payload } = event
             await rpc.events.emit(
-              name as "auth.waiting" | "auth.succeeded" | "auth.failed",
-              event as never,
+              name,
+              payload as never,
             )
           } catch (err) {
             console.error("yandex-ai-studio: failed to emit auth event", err)
