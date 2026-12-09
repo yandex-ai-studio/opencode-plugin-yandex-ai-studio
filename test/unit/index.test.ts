@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
@@ -113,8 +113,7 @@ afterEach(async () => {
   await sleep(0)
   http.restore()
   consoleOutput.restore()
-  delete process.env.FAKE_YC_LOG
-  delete process.env.FAKE_YC_TOKEN
+  for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_YC_")) delete process.env[name]
 })
 
 afterAll(() => {
@@ -126,7 +125,8 @@ afterAll(() => {
 })
 
 async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}): Promise<FakeContext> {
-  const context = fakeContext(options, storage)
+  // The fake `yc` unless a test asks for another one: the real `yc` must never run.
+  const context = fakeContext({ ycBin: FAKE_YC, ...options }, storage)
   cleanups.push(await startPlugin(plugin, context))
   return context
 }
@@ -328,6 +328,28 @@ describe("setup()", () => {
     expect(lastProvider(context).models.length).toBeGreaterThan(0)
     // The folder is configured, so `yc` is only asked for the token, exactly once.
     expect(readFileSync(ycLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).args)).toEqual([["iam", "create-token"]])
+  })
+
+  test("the first listing is ready when setup() returns", async () => {
+    // `opencode run` looks its model up right after the plugins are loaded.
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    expect(lastProvider(context).models.length).toBeGreaterThan(0)
+    expect(reports(context)).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("setup() does not wait for the browser login", async () => {
+    // The fake `yc` announces the login and then never finishes.
+    process.env.FAKE_YC_INTERACTIVE = "1"
+    // This login keeps the refresh lock until it ends: keep it away from the other tests.
+    const otherLocks = join(temp, "interactive")
+    mkdirSync(otherLocks)
+    process.env.TMPDIR = otherLocks
+    const started = Date.now()
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quietTimeoutMs: 20_000, interactiveTimeoutMs: 20_000 })
+    process.env.TMPDIR = temp
+    expect(Date.now() - started).toBeLessThan(3_000)
+    await until("the login is announced", () => context.emitted.some((e) => e.name === "auth.waiting"))
+    expect(lastProvider(context).models).toEqual([])
   })
 
   test.skipIf(!POSIX)("the folder id is taken from the yc profile", async () => {
