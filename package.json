@@ -1,6 +1,7 @@
 {
   "name": "opencode-plugin-yandex-ai-studio",
   "version": "0.1.0",
+  "private": true,
   "description": "OpenCode plugin: Yandex AI Studio provider with automatic IAM token refresh via `yc iam create-token`",
   "type": "module",
   "exports": {
@@ -19,6 +20,10 @@
     "iam"
   ],
   "license": "MIT",
+  "author": "Lipkin Vladimir <lipkin@yandex-team.ru>",
+  "repository": {"type": "git", "url": "git+ssh://git@github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio.git"},
+  "bugs": "https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio/issues",
+  "homepage": "https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio#readme",
   "scripts": {
     "test": "bun test test/setup test/unit test/integration/lock",
     "test:integration": "bun test test/integration/opencode-run",
