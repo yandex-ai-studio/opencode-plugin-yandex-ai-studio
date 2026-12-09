@@ -243,8 +243,10 @@ describe("TokenManager", () => {
       yc.calls[0].child.succeed(TOKEN)
       await pending
       const env = yc.calls[0].env ?? {}
-      expect(env.YC_API_KEY).toBeUndefined()
-      expect(env.PATH).toBe(process.env.PATH)
+      // Windows spells the variable `Path`; names there are case-insensitive.
+      const value = (name: string) => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1]
+      expect(value("YC_API_KEY")).toBeUndefined()
+      expect(value("PATH")).toBe(process.env.PATH)
     } finally {
       if (saved === undefined) delete process.env.YC_API_KEY
       else process.env.YC_API_KEY = saved
