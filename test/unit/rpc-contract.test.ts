@@ -36,7 +36,7 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "usage", "debug"])
+    expect(METHODS).toEqual(["status", "usage", "refreshUsage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
   })
 
@@ -67,6 +67,20 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
     expect(validateSchema(usage, { planType: "pro" })).not.toEqual([])
+  })
+
+  test("refreshUsage brings the quota with the time it was taken, or the reason there is none", () => {
+    const schema = method("refreshUsage").output as Schema
+    const snapshot = { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false }
+    expect(validateSchema(schema, { usage: { ...snapshot, checkedAt: 1 }, error: null })).toEqual([])
+    expect(validateSchema(schema, { usage: null, error: "no token" })).toEqual([])
+    // A quota without the time it was read or with a field missing is rejected, and so is
+    // an answer without its reason of failure or with both halves at once.
+    expect(validateSchema(schema, { usage: snapshot, error: null })).not.toEqual([])
+    expect(validateSchema(schema, { usage: { planType: "pro", checkedAt: 1 }, error: null })).not.toEqual([])
+    expect(validateSchema(schema, { usage: { ...snapshot, checkedAt: 1 } })).not.toEqual([])
+    expect(validateSchema(schema, { usage: null })).not.toEqual([])
+    expect(validateSchema(schema, { error: "no token" })).not.toEqual([])
   })
 
   test("the debug report takes what the window shows and no token", () => {

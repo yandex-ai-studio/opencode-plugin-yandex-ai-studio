@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
-import { QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
+import { type DebugReport, type UsageRefresh } from "../../src/rpc.js"
 import {
   captureConsole,
   fakeContext,
@@ -412,9 +412,9 @@ describe("/yc-auth", () => {
   })
 })
 
-describe("/yc-usage", () => {
-  /** Runs the command over the given usage answer and returns its toast. */
-  async function usageReport(answer: Reply): Promise<{ text: string; variant: string }> {
+describe("the refreshUsage method", () => {
+  /** Asks for the usage right now over the given answer of the API. */
+  async function refreshed(answer: Reply): Promise<UsageRefresh> {
     overrides["/api/codex/usage"] = () => answer
     const context = await start(
       { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null },
@@ -422,55 +422,55 @@ describe("/yc-usage", () => {
     )
     await settle(context)
     const callsBefore = http.calls.length
-    await context.commands.get("yc-usage")!()
-    // The snapshot is cached for a minute; the command fetches a fresh one anyway.
+    const result = (await context.handlers.refreshUsage(undefined as never)) as UsageRefresh
+    expect(context.contractViolations).toEqual([])
+    // The snapshot is cached for a minute; the method fetches a fresh one anyway.
     expect(http.calls.length).toBe(callsBefore + 1)
-    expect(context.emitted.filter((e) => e.name === "usage.report")).toHaveLength(1)
-    const payload = context.emitted.find((e) => e.name === "usage.report")!.payload as { text: string; variant: string }
-    return payload
+    return result
   }
 
-  test("shows both windows and the plan", async () => {
-    const { text, variant } = await usageReport(usageOverride())
-    expect(text).toContain("📊 Yandex AI Studio (plan enterprise)")
-    expect(text).toContain("5h window: 10%")
-    expect(text).toContain("7d window: 20%")
-    expect(text).toContain(", resets in 1 h")
-    expect(text).not.toContain("Limit reached")
-    expect(variant).toBe("success")
+  test("returns both windows, the plan and when the snapshot was taken", async () => {
+    const result = await refreshed(usageOverride())
+    expect(result.error).toBeNull()
+    if (result.usage === null) throw new Error("the usage is missing")
+    expect(result.usage).toMatchObject({
+      planType: "enterprise",
+      primaryPercent: 10,
+      secondaryPercent: 20,
+      limitReached: false,
+    })
+    expect(Date.now() - result.usage.checkedAt).toBeLessThan(MINUTE_MS)
   })
 
-  test.each([
-    ["below the threshold", QUOTA_WARN_PERCENT - 1, "success"],
-    ["at the threshold", QUOTA_WARN_PERCENT, "warning"],
-  ])("%s of the warning threshold gives a %s toast", async (_name, usedPercent, variant) => {
-    expect((await usageReport(usageOverride({ used_percent: usedPercent }))).variant).toBe(variant)
-  })
-
-  test("an exhausted limit is reported as an error", async () => {
-    const { text, variant } = await usageReport({
+  test("an exhausted limit comes as it is", async () => {
+    const { usage } = await refreshed({
       body: {
         plan_type: "pro",
-        rate_limit: {
-          allowed: false,
-          limit_reached: true,
-          primary_window: { used_percent: 100, reset_after_seconds: 30 },
-        },
+        rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 100, reset_after_seconds: 30 } },
       },
     })
-    expect(text).toContain("⚠️ Limit reached!")
-    expect(text).toContain("5h window: 100%")
-    expect(variant).toBe("error")
+    expect(usage).toMatchObject({ planType: "pro", primaryPercent: 100, limitReached: true })
   })
 
-  test("reports when there is no snapshot", async () => {
+  test("names the failure of the API", async () => {
+    const result = await refreshed({ status: 500, body: "boom" })
+    expect(result.usage).toBeNull()
+    expect(result.error).toContain("Could not get the usage data")
+    expect(result.error).toContain("HTTP 500")
+  })
+
+  test("says why there is no snapshot, and the command lives in the interface part only", async () => {
     const context = await start(
       { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, codexModelsEndpoint: null },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
-    await context.commands.get("yc-usage")!()
-    expect(reports(context, "error")).toEqual(["Could not get the usage data"])
+    const result = (await context.handlers.refreshUsage(undefined as never)) as UsageRefresh
+    expect(result).toEqual({ usage: null, error: "Could not get the usage data: the usage endpoint is switched off" })
+    expect(context.contractViolations).toEqual([])
+    // The window of /yc-usage is drawn by the interface part; outside it the command has nothing to show.
+    expect(context.commands.has("yc-usage")).toBe(false)
+    expect(context.commands.has("yc-auth")).toBe(true)
   })
 })
 

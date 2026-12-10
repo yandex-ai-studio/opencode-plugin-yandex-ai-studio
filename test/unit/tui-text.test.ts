@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
 import {
   agoText,
   authSucceededMessage,
@@ -10,6 +10,9 @@ import {
   footerText,
   limitReachedMessage,
   quotaWarningMessage,
+  resetText,
+  usageLines,
+  usageText,
   askUntil,
   USAGE_POLL_LIMIT_MS,
   USAGE_POLL_PAUSES_MS,
@@ -438,5 +441,83 @@ describe("askUntil: the footer asks for the usage when the interface part starts
     expect(result).toBeUndefined()
     expect(calls).toBe(1)
     expect(h.pauses).toEqual([])
+  })
+})
+
+describe("the /yc-usage window", () => {
+  const fresh = (changes: Partial<UsageSnapshot> = {}, checkedAt = NOW): UsageRefresh => ({
+    usage: {
+      planType: "enterprise",
+      primaryPercent: 29,
+      secondaryPercent: 35,
+      limitReached: false,
+      primaryResetAt: NOW + 65 * MINUTE,
+      secondaryResetAt: NOW + 2 * DAY + 3 * HOUR,
+      ...changes,
+      checkedAt,
+    },
+    error: null,
+  })
+  const shown = (result: UsageRefresh | undefined) =>
+    usageLines(result, NOW).map((line) => [line.label, line.text, line.feedback])
+
+  test("shows the plan, both windows with the time before a reset, and when the numbers were taken", () => {
+    expect(shown(fresh())).toEqual([
+      ["Plan", "enterprise", undefined],
+      ["5h window", "29%, resets in 1 h 5 min", undefined],
+      ["7d window", "35%, resets in 2 d 3 h", undefined],
+      ["Updated", "just now", undefined],
+    ])
+  })
+
+  test("a window without the time of its reset shows the percentage alone", () => {
+    const result = fresh({ primaryResetAt: undefined, secondaryResetAt: undefined })
+    expect(shown(result).slice(1, 3)).toEqual([
+      ["5h window", "29%", undefined],
+      ["7d window", "35%", undefined],
+    ])
+  })
+
+  test("a window from the warning threshold on is a warning, an exhausted limit an error", () => {
+    expect(shown(fresh({ primaryPercent: QUOTA_WARN_PERCENT - 1 }))[1][2]).toBeUndefined()
+    expect(shown(fresh({ primaryPercent: QUOTA_WARN_PERCENT }))[1][2]).toBe("warning")
+    expect(shown(fresh({ secondaryPercent: QUOTA_WARN_PERCENT }))[2][2]).toBe("warning")
+    const reached = fresh({ primaryPercent: 100, limitReached: true })
+    expect(shown(reached).slice(1)).toEqual([
+      ["5h window", "100%, resets in 1 h 5 min", "error"],
+      ["7d window", "35%, resets in 2 d 3 h", "error"],
+      ["", "Limit reached!", "error"],
+      ["Updated", "just now", undefined],
+    ])
+  })
+
+  test("says when the numbers were taken, also when that was a while ago", () => {
+    expect(shown(fresh({}, NOW - 12 * MINUTE)).at(-1)).toEqual(["Updated", "12 min ago", undefined])
+  })
+
+  test("shows the reason when there is no quota, and nothing while the quota is on its way", () => {
+    expect(shown({ usage: null, error: "Could not get the usage data: no token" })).toEqual([
+      ["", "Could not get the usage data: no token", "error"],
+    ])
+    expect(usageLines(undefined)).toEqual([])
+  })
+
+  test("copies its lines as text: a row as name and value", () => {
+    expect(usageText(fresh(), NOW)).toBe(
+      // Like the text of the debug window, the first line has no space before it.
+      ["Plan: enterprise", "  5h window: 29%, resets in 1 h 5 min", "  7d window: 35%, resets in 2 d 3 h", "  Updated: just now"].join("\n"),
+    )
+  })
+
+  test.each([
+    [undefined, ""],
+    [NOW - 1, "resets in 0 min"],
+    [NOW + 59_000, "resets in 0 min"],
+    [NOW + 60_000, "resets in 1 min"],
+    [NOW + 3_660_000, "resets in 1 h 1 min"],
+    [NOW + 86_400_000, "resets in 1 d 0 h"],
+    [NOW + 90_000_000, "resets in 1 d 1 h"],
+  ])("a window that resets at %s → \"%s\"", (resetAt, expected) => {
+    expect(resetText(resetAt, NOW)).toBe(expected)
   })
 })

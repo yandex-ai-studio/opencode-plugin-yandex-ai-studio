@@ -48,12 +48,49 @@ export interface DebugReport {
     readonly limitReached: boolean
   } | null
 }
+
+/** What the API says about the quota of the subscription. */
+export interface UsageSnapshot {
+  readonly planType: string
+  readonly primaryPercent: number
+  readonly secondaryPercent: number
+  readonly primaryResetAt?: number
+  readonly secondaryResetAt?: number
+  /** True when a quota window is exhausted (requests will get 429). */
+  readonly limitReached: boolean
+  readonly resetAfterSeconds?: number
+}
+
+/** The quota as the API gave it, with the time it was read. */
+export interface UsageReading extends UsageSnapshot {
+  readonly checkedAt: number
+}
+
+/**
+ * The answer of the method `refreshUsage`: the quota asked for right now, or
+ * the reason there is none. Both fields are always there, so the contract
+ * of the plugin can check the whole answer.
+ */
+export type UsageRefresh =
+  | { readonly usage: UsageReading; readonly error: null }
+  | { readonly usage: null; readonly error: string }
 /**
  * RPC contract of the Yandex AI Studio plugin.
  *
  * The server part emits these events during IAM token lifecycle; the TUI part
  * (and any external client) subscribes to them to surface auth state.
  */
+const USAGE_PROPERTIES = {
+  planType: { type: "string" },
+  primaryPercent: { type: "number" },
+  secondaryPercent: { type: "number" },
+  primaryResetAt: { type: "number" },
+  secondaryResetAt: { type: "number" },
+  limitReached: { type: "boolean" },
+  resetAfterSeconds: { type: "number" },
+} as const
+const USAGE_REQUIRED = ["planType", "primaryPercent", "secondaryPercent", "limitReached"]
+
 export const YandexAuth = Rpc.define({
   id: "yandex-ai-studio",
   methods: {
@@ -75,18 +112,27 @@ export const YandexAuth = Rpc.define({
     usage: {
       // Current subscription usage snapshot (or null before the first fetch).
       input: { type: "object", properties: {}, additionalProperties: false },
+      output: { type: ["object", "null"], properties: USAGE_PROPERTIES, required: USAGE_REQUIRED, additionalProperties: false },
+    },
+    /**
+     * Asks the API for the usage right now, for the window of `/yc-usage`.
+     * The answer is the quota with the time it was read, or the reason there
+     * is no quota; the other field is `null`.
+     */
+    refreshUsage: {
+      input: { type: "object", properties: {}, additionalProperties: false },
       output: {
-        type: ["object", "null"],
+        type: "object",
         properties: {
-          planType: { type: "string" },
-          primaryPercent: { type: "number" },
-          secondaryPercent: { type: "number" },
-          primaryResetAt: { type: "number" },
-          secondaryResetAt: { type: "number" },
-          limitReached: { type: "boolean" },
-          resetAfterSeconds: { type: "number" },
+          usage: {
+            type: ["object", "null"],
+            properties: { ...USAGE_PROPERTIES, checkedAt: { type: "number" } },
+            required: [...USAGE_REQUIRED, "checkedAt"],
+            additionalProperties: false,
+          },
+          error: { type: ["string", "null"] },
         },
-        required: ["planType", "primaryPercent", "secondaryPercent", "limitReached"],
+        required: ["usage", "error"],
         additionalProperties: false,
       },
     },
@@ -190,8 +236,8 @@ export const YandexAuth = Rpc.define({
       },
     },
     /**
-     * Human-readable report requested via /yc-usage (or /yc-auth): shown by
-     * the TUI part as a toast. Unlike a synthetic session message, this never
+     * Human-readable report requested via /yc-auth: shown by the TUI part
+     * as a toast. Unlike a synthetic session message, this never
      * reaches the model — the agent is not asked to respond to it.
      */
     "usage.report": {
