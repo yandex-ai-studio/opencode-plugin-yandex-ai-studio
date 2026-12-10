@@ -7,7 +7,8 @@
  *
  * The guard covers this process only. A child process (for example the real
  * `opencode` started by the opencode-run tests) is outside its reach: those
- * tests keep the child off the network by configuration.
+ * tests run inside a network namespace on Linux (test/helpers/netns.sh) and
+ * switch off the network requests of OpenCode itself by configuration.
  */
 import dns from "node:dns"
 import http from "node:http"

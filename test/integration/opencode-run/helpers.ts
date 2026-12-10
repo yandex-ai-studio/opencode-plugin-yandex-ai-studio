@@ -133,6 +133,9 @@ export function sandbox() {
       return {
         ...env,
         HOME: home,
+        // Nothing of OpenCode itself may reach the network: only the fakes do.
+        OPENCODE_DISABLE_AUTOUPDATE: "1",
+        OPENCODE_DISABLE_MODELS_FETCH: "1",
         OPENCODE_CONFIG_DIR: join(dir, "config"),
         XDG_CONFIG_HOME: join(dir, "config"),
         XDG_DATA_HOME: join(dir, "data"),

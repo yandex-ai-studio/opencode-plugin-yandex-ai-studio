@@ -74,6 +74,11 @@ jobs:
           npm install --no-save "@opencode/plugin@latest"
           npm install --global "@opencode/cli@latest"
         if: matrix.opencode == 'latest'
+      - name: Allow network namespaces without root privileges
+        # Ubuntu 24.04 limits them; without this `netns.sh` stops the tests.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
+          unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
       - run: npm run test:integration
 
@@ -105,5 +110,10 @@ jobs:
           npm install --no-save "@opencode/plugin@latest"
           npm install --global "@opencode/cli@latest"
         if: matrix.opencode == 'latest'
+      - name: Allow network namespaces without root privileges
+        # Ubuntu 24.04 limits them; without this `netns.sh` stops the tests.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
+          unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
       - run: npm run test:tui
