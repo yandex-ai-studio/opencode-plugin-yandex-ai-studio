@@ -22,6 +22,8 @@ export interface Tui {
   write(data: string): void
   /** The non-empty lines of the screen, top to bottom, without trailing spaces. */
   lines(): string[]
+  /** The texts the interface has put into the clipboard, in order. */
+  copied(): string[]
   /** Resolves with the lines of the screen once one of them contains `text`. */
   waitFor(text: string, timeoutMs?: number): Promise<string[]>
   /**
@@ -44,6 +46,13 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
     env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
   })
   const screen = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true })
+  // The interface copies to the clipboard of the system through the terminal (OSC 52).
+  const clipboard: string[] = []
+  screen.parser.registerOscHandler(52, (data) => {
+    const encoded = data.slice(data.indexOf(";") + 1)
+    if (encoded !== "") clipboard.push(Buffer.from(encoded, "base64").toString("utf8"))
+    return true
+  })
   const exited = new Promise<void>((resolve) => term.onExit(() => resolve()))
   term.onData((data) => screen.write(data))
 
@@ -54,6 +63,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
 
   return {
     write: (data) => term.write(data),
+    copied: () => clipboard,
     lines,
     async waitFor(text, timeoutMs = 20_000) {
       const limit = Date.now() + timeoutMs

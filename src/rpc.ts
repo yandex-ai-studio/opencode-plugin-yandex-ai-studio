@@ -16,27 +16,11 @@ export const QUOTA_WARN_PERCENT = 80
 export interface DebugReport {
   /** The plugin options that are set, by name. */
   readonly options: Record<string, unknown>
-  /** The options as the plugin understood them. */
-  readonly settings: {
-    readonly providerID: string
-    readonly providerName: string
-    readonly baseURL: string
-    readonly profile?: string
-    readonly ycBin: string
-    readonly folderId?: string
-    readonly folderSource?: "option" | "yc" | "subscriptions"
-    /** `null` when the listing is switched off. */
-    readonly modelsCodexEndpoint: string | null
-    readonly modelsEndpoint: string | null
-    readonly subscriptionsEndpoint: string | null
-    readonly usageEndpoint: string | null
-    readonly modelsCacheMs: number
-    readonly refreshIntervalMs: number
-    readonly quietTimeoutMs: number
-    readonly interactiveTimeoutMs: number
-    readonly tokenTtlMs: number
-    readonly safetyMs: number
-  }
+  /** The folder the plugin works with, and where it came from; `null` while it is not found. */
+  readonly folder: {
+    readonly id: string
+    readonly source: "option" | "yc" | "subscriptions"
+  } | null
   readonly token: {
     readonly state: string
     readonly expiresAt?: number
@@ -113,42 +97,20 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** The plugin options that are set, by name. */
           options: { type: "object", additionalProperties: true },
-          settings: {
-            type: "object",
+          /** The folder the plugin works with, and where it came from; `null` while it is not found. */
+          folder: {
+            type: ["object", "null"],
             properties: {
-              providerID: { type: "string" },
-              providerName: { type: "string" },
-              baseURL: { type: "string" },
-              /** Absent when the plugin runs without the `profile` option. */
-              profile: { type: "string" },
-              ycBin: { type: "string" },
-              /** Absent while the folder is not found yet. */
-              folderId: { type: "string" },
-              /** Where the folder came from; absent together with `folderId`. */
-              folderSource: { type: "string", enum: ["option", "yc", "subscriptions"] },
-              /** `null` when the listing is switched off. */
-              modelsCodexEndpoint: { type: ["string", "null"] },
-              modelsEndpoint: { type: ["string", "null"] },
-              subscriptionsEndpoint: { type: ["string", "null"] },
-              usageEndpoint: { type: ["string", "null"] },
-              modelsCacheMs: { type: "number" },
-              refreshIntervalMs: { type: "number" },
-              quietTimeoutMs: { type: "number" },
-              interactiveTimeoutMs: { type: "number" },
-              tokenTtlMs: { type: "number" },
-              safetyMs: { type: "number" },
+              id: { type: "string" },
+              source: { type: "string", enum: ["option", "yc", "subscriptions"] },
             },
-            required: [
-              "providerID", "providerName", "baseURL", "ycBin",
-              "modelsCodexEndpoint", "modelsEndpoint", "subscriptionsEndpoint", "usageEndpoint",
-              "modelsCacheMs", "refreshIntervalMs", "quietTimeoutMs", "interactiveTimeoutMs", "tokenTtlMs", "safetyMs",
-            ],
+            required: ["id", "source"],
             additionalProperties: false,
           },
           token: {
             type: "object",
             properties: {
-              state: { type: "string", enum: ["valid", "refreshing", "interactive", "expired", "missing", "failed"] },
+              state: { type: "string", enum: ["valid", "refreshing", "expired", "missing"] },
               expiresAt: { type: "number" },
               refreshing: { type: "boolean" },
               /** The beginning of the token and its length; absent without a token. */
@@ -183,7 +145,7 @@ export const YandexAuth = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["options", "settings", "token", "models", "usage"],
+        required: ["options", "folder", "token", "models", "usage"],
         additionalProperties: false,
       },
     },

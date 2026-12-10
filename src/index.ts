@@ -205,25 +205,9 @@ export default Plugin.define({
         const token = manager.peek()
         return {
           options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
-          settings: {
-            providerID,
-            providerName: o.providerName ?? "Yandex AI Studio",
-            baseURL,
-            ...(profile !== undefined ? { profile } : {}),
-            ycBin,
-            ...(folderId !== undefined ? { folderId } : {}),
-            ...(folderSource !== undefined ? { folderSource } : {}),
-            modelsCodexEndpoint: codexModelsEndpoint ?? null,
-            modelsEndpoint: modelsEndpoint ?? null,
-            subscriptionsEndpoint: subscriptionsEndpoint ?? null,
-            usageEndpoint: usageEndpoint ?? null,
-            modelsCacheMs,
-            refreshIntervalMs,
-            quietTimeoutMs: o.quietTimeoutMs ?? DEFAULT_QUIET_TIMEOUT_MS,
-            interactiveTimeoutMs: o.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
-            tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
-            safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
-          },
+          // The folder is the one thing here that is not an option: the plugin
+          // finds it in the profile of `yc` or in the subscriptions.
+          folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
           token: {
             state: tokenState(),
             refreshing: status.refreshing,

@@ -1,16 +1,17 @@
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
-import { debugLines, type DebugLine, withRetries } from "./tui-text.js"
+import { debugLines, debugText, type DebugLine, withRetries } from "./tui-text.js"
 import type { DebugReport } from "./rpc.js"
 
-/** The narrowest the names of the values are; a longer name widens the column. */
-const MIN_LABEL_WIDTH = 20
+/** The space on the left and on the right of the content; the dialogs of OpenCode use the same. */
+const INSET = 3
 
 /**
- * The window of `/yc-debug`: what the plugin received, what it made of it,
- * the token, the models and the quota. The lines come from `debugLines`, so
- * they can be checked without the TUI runtime; this only draws them.
+ * The window of `/yc-debug`, laid out like the `debug` dialog of OpenCode: a
+ * header with the title and the way to close, then rows of a name and a value.
+ * The lines come from `debugLines`, so they can be checked without the TUI
+ * runtime; this only draws them.
  *
  * The dialog of OpenCode starts a quarter down the screen and has no height
  * limit of its own, so the body is limited here and scrolls with the arrow keys.
@@ -20,6 +21,7 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
   const [failure, setFailure] = createSignal<string>()
   const [scroller, setScroller] = createSignal<ScrollBoxRenderable>()
   const [rows, setRows] = createSignal(props.context.renderer.height)
+  const [copied, setCopied] = createSignal(false)
 
   // The server part may still be loading when the window is opened, so the
   // first failure is retried; "Собираем сведения…" stays until the last attempt.
@@ -37,8 +39,11 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
     const value = report()
     return value === undefined ? [] : debugLines(value)
   })
-  const labelWidth = createMemo(() => Math.max(MIN_LABEL_WIDTH, ...lines().map((line) => line.label.length + 1)))
-  const bodyHeight = () => Math.max(6, rows() - Math.floor(rows() / 4) - 3)
+  // Taken from the screen around the body: the dialog's own space above and
+  // below, the header, the footer and the gaps between the three.
+  const bodyHeight = () => Math.max(6, rows() - Math.floor(rows() / 4) - 5)
+  // The body scrolls only when there are more lines than fit in it.
+  const scrollable = () => lines().length > bodyHeight()
 
   // The window follows a resize of the terminal.
   const renderer = props.context.renderer
@@ -50,12 +55,27 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
 
   // Scrolling keys while the window is open. They act only here: the layer is
   // modal, and it is switched off as soon as the window is gone.
+  // `c` copies the window as text, like the `debug` dialog of OpenCode does.
+  // The terminal puts the text into the clipboard, so the terminal has to allow that.
+  const copy = () => {
+    const value = report()
+    if (value === undefined) return
+    if (!props.context.renderer.copyToClipboardOSC52(debugText(value))) {
+      props.context.ui.toast.show({ message: "Не удалось скопировать сведения", variant: "error" })
+      return
+    }
+    setCopied(true)
+    props.context.ui.toast.show({ message: "Сведения скопированы в буфер обмена", variant: "info" })
+    setTimeout(() => setCopied(false), 2_000)
+  }
+
   const by = (linesToScroll: number) => () => scroller()?.scrollBy(linesToScroll)
   props.context.keymap.layer(() => ({
     mode: "modal",
     enabled: () => open,
     priority: 1000,
     commands: [
+      { id: "yandex-ai-studio.debug.copy", title: "Yandex AI Studio: скопировать сведения", bind: "c", run: copy },
       { id: "yandex-ai-studio.debug.up", title: "Yandex AI Studio: строка вверх", bind: "up", run: by(-1) },
       { id: "yandex-ai-studio.debug.down", title: "Yandex AI Studio: строка вниз", bind: "down", run: by(1) },
       { id: "yandex-ai-studio.debug.page-up", title: "Yandex AI Studio: страница вверх", bind: "pageup", run: by(-20) },
@@ -90,38 +110,52 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
     }
     const colour = line.feedback === undefined ? theme.text.base : theme.text.feedback[line.feedback].base
     return (
-      <box flexDirection="row">
-        <box width={labelWidth()} flexShrink={0}>
-          <text fg={theme.text.muted}>{line.label}</text>
-        </box>
-        <text fg={colour}>{line.text}</text>
+      <box flexDirection="row" gap={1}>
+        <Show when={line.label !== ""}>
+          <text flexShrink={0} fg={theme.text.muted}>
+            {line.label.padEnd(20)}
+          </text>
+        </Show>
+        <text fg={colour} wrapMode="word">
+          {line.text}
+        </text>
       </box>
     )
   }
 
   return (
-    <box
-      border
-      borderStyle="single"
-      borderColor={props.context.theme.border.base}
-      title=" Yandex AI Studio — отладка "
-      flexDirection="column"
-      paddingX={1}
-    >
-      <Show when={failure()}>
-        {(text) => <text fg={props.context.theme.text.feedback.error.base}>Не удалось собрать сведения: {text()}</text>}
+    <box paddingLeft={INSET} paddingRight={INSET} paddingBottom={1} gap={1}>
+      <box flexDirection="row" justifyContent="space-between" gap={2}>
+        <text attributes={TextAttributes.BOLD} fg={props.context.theme.text.base}>
+          Yandex AI Studio — отладка
+        </text>
+        <text fg={props.context.theme.text.muted} flexShrink={0}>
+          esc
+        </text>
+      </box>
+      <Show when={failure() !== undefined}>
+        <text fg={props.context.theme.text.feedback.error.base}>Не удалось собрать сведения: {failure()}</text>
       </Show>
-      <Show when={!failure() && report() === undefined}>
+      <Show when={failure() === undefined && report() === undefined}>
         <text fg={props.context.theme.text.muted}>Собираем сведения…</text>
       </Show>
       <scrollbox
         ref={setScroller}
         maxHeight={bodyHeight()}
         contentOptions={{ minHeight: 0 }}
-        scrollbarOptions={{ visible: true }}
+        scrollbarOptions={{ visible: false }}
       >
         <For each={lines()}>{(line) => drawLine(line)}</For>
       </scrollbox>
+      <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
+        <text fg={props.context.theme.text.muted}>{scrollable() ? "прокрутка ↑/↓" : ""}</text>
+        <box flexDirection="row" gap={1}>
+          <text fg={copied() ? props.context.theme.text.feedback.success.base : props.context.theme.text.muted}>
+            {copied() ? "✓ скопировано" : "копировать"}
+          </text>
+          <text fg={props.context.theme.text.muted}>c</text>
+        </box>
+      </box>
     </box>
   )
 }

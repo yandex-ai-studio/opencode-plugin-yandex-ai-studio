@@ -103,14 +103,6 @@ const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
-/** A duration as a person reads it: "10 с", "5 мин", "12 ч". */
-export function durationText(ms: number): string {
-  if (ms % DAY_MS === 0) return `${ms / DAY_MS} д`
-  if (ms % HOUR_MS === 0) return `${ms / HOUR_MS} ч`
-  if (ms % MINUTE_MS === 0) return `${ms / MINUTE_MS} мин`
-  return `${Math.round(ms / 1_000)} с`
-}
-
 /** When something happened: "только что", "5 мин назад", "3 ч назад". */
 export function agoText(at: number, now = Date.now()): string {
   const age = Math.max(0, now - at)
@@ -123,7 +115,7 @@ export function agoText(at: number, now = Date.now()): string {
 /** One line of the `/yc-debug` window: a heading, or a named value. */
 export interface DebugLine {
   readonly kind: "heading" | "row"
-  /** The name of the value; empty for a heading. */
+  /** The name of the value; empty for a heading or a line without a name. */
   readonly label: string
   readonly text: string
   /** The colour of the value; undefined is the plain text colour. */
@@ -136,25 +128,15 @@ const row = (label: string, text: string, feedback?: Feedback): DebugLine => ({ 
 const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
   valid: { text: "действует", feedback: "success" },
   refreshing: { text: "обновляется", feedback: "warning" },
-  interactive: { text: "ждёт входа в браузере", feedback: "warning" },
   expired: { text: "истёк", feedback: "error" },
   missing: { text: "нет", feedback: "error" },
-  failed: { text: "не получен", feedback: "error" },
 }
 const TOKEN_STATE_DEFAULT = { text: "неизвестно", feedback: "warning" as Feedback }
 const FOLDER_SOURCE: Record<string, string> = { option: "из опций", yc: "из профиля yc", subscriptions: "из подписки" }
 const timeText = (at: number) => new Date(at).toLocaleString()
-const optionText = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value))
-
-/**
- * An endpoint for the window: the part after the base address when the
- * endpoint is under it, the whole address otherwise, "выключен" when off.
- */
-function endpointText(baseURL: string, value: string | null, off = "выключен"): string {
-  if (value === null) return off
-  const base = baseURL.replace(/\/+$/, "")
-  return value.startsWith(`${base}/`) ? value.slice(base.length) : value
-}
+/** An option as the window shows it; an endpoint switched off with `null` is named. */
+const optionText = (value: unknown): string =>
+  value === null ? "выключено" : typeof value === "string" ? value : JSON.stringify(value)
 
 const listText = (models: DebugReport["models"], now: number) =>
   models.remote === 0
@@ -163,9 +145,15 @@ const listText = (models: DebugReport["models"], now: number) =>
         models.remoteCheckedAt === undefined ? "" : `, проверен ${agoText(models.remoteCheckedAt, now)}`
       }`
 
-/** The lines of the `/yc-debug` window, in the order they are shown. */
+/**
+ * The lines of the `/yc-debug` window, in the order they are shown.
+ *
+ * Everything that comes from the options is in the first section, once. The
+ * other sections hold what the plugin found out while running: the folder,
+ * the token, the models and the quota.
+ */
 export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
-  const { settings, token, models } = report
+  const { folder, token, models } = report
   const entries = Object.entries(report.options ?? {})
   const state = TOKEN_STATE[token.state] ?? TOKEN_STATE_DEFAULT
   const usage = report.usage
@@ -180,35 +168,15 @@ export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
     ...(entries.length === 0
       ? [row("", "нет: плагин работает со значениями по умолчанию")]
       : entries.map(([name, value]) => row(name, optionText(value)))),
-    heading("Как плагин их понял"),
-    row("Провайдер", `${settings.providerID} («${settings.providerName}»)`),
-    ...(settings.profile !== undefined ? [row("Профиль yc", settings.profile)] : []),
-    row("Адрес API", settings.baseURL),
-    row(
-      "folder",
-      settings.folderId === undefined
-        ? "не найден"
-        : `${settings.folderId} (${FOLDER_SOURCE[settings.folderSource ?? ""] ?? "источник неизвестен"})`,
-      settings.folderId === undefined ? "warning" : undefined,
-    ),
-    row("Программа yc", settings.ycBin),
-    row(
-      "Листинги моделей",
-      `каталог ${endpointText(settings.baseURL, settings.modelsCodexEndpoint)} · список ${endpointText(settings.baseURL, settings.modelsEndpoint)}`,
-    ),
-    row(
-      "Подписки и квота",
-      `подписки ${endpointText(settings.baseURL, settings.subscriptionsEndpoint, "выключены")} · квота ${endpointText(settings.baseURL, settings.usageEndpoint)}`,
-    ),
-    row("Кэш списка", `${durationText(settings.modelsCacheMs)}, проверка каждые ${durationText(settings.refreshIntervalMs)}`),
-    row(
-      "Таймауты",
-      `тихий вход ${durationText(settings.quietTimeoutMs)} · вход в браузере ${durationText(settings.interactiveTimeoutMs)} · срок токена ${durationText(settings.tokenTtlMs)} · запас ${durationText(settings.safetyMs)}`,
-    ),
+    heading("folder"),
+    // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
+    folder === null
+      ? row("", "не найден", "warning")
+      : row("", `${folder.id} (${FOLDER_SOURCE[folder.source] ?? "источник неизвестен"})`),
     heading("Токен"),
-    row("Состояние", token.refreshing && token.state !== "refreshing" ? `${state.text}, обновляется` : state.text, state.feedback),
+    row("Состояние", state.text, state.feedback),
     ...(token.expiresAt !== undefined ? [row("Действует до", timeText(token.expiresAt))] : []),
-    ...(token.preview !== undefined ? [row("Токен", token.preview)] : []),
+    ...(token.preview !== undefined ? [row("Начало токена", token.preview)] : []),
     heading("Модели"),
     row("Всего", `${models.total}: из опций ${models.configured}, из API ${models.remote}`),
     row("Список", listText(models, now), models.remote === 0 ? "warning" : undefined),
@@ -220,4 +188,12 @@ export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
           row("Окна", `5ч ${usage.primaryPercent}% · 7д ${usage.secondaryPercent}%`, usageFeedback),
         ]),
   ]
+}
+
+/** The window as plain text, for `copy c`: a heading on its own line, a row as "name: value". */
+export function debugText(report: DebugReport, now = Date.now()): string {
+  return debugLines(report, now)
+    .map((line) => (line.kind === "heading" ? `\n${line.text}` : `  ${line.label === "" ? "" : `${line.label}: `}${line.text}`))
+    .join("\n")
+    .trim()
 }

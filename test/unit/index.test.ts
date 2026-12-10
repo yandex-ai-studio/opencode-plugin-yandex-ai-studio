@@ -461,33 +461,16 @@ describe("/yc-usage", () => {
 })
 
 describe("the debug method", () => {
-  test("returns the options, what the plugin made of them, the token state, the models and the usage", async () => {
+  test("returns the options, the folder and its source, the token state, the models and the usage", async () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER, profile: "sandbox" }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
 
-    // The options as they were passed, including the one added by the test.
+    // The options as they were passed, including the one added by the test, and nothing derived from them.
     expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC })
-    expect(report.settings).toEqual({
-      providerID: "yandex-ai-studio",
-      providerName: "Yandex AI Studio",
-      baseURL: BASE,
-      profile: "sandbox",
-      ycBin: FAKE_YC,
-      folderId: FOLDER,
-      folderSource: "option",
-      modelsCodexEndpoint: `${ENDPOINT}/models-codex`,
-      modelsEndpoint: `${ENDPOINT}/models`,
-      subscriptionsEndpoint: `${ENDPOINT}/subscriptions`,
-      usageEndpoint: `${ENDPOINT}/api/codex/usage`,
-      modelsCacheMs: 10 * 60_000,
-      refreshIntervalMs: 30 * 60_000,
-      quietTimeoutMs: 10_000,
-      interactiveTimeoutMs: 300_000,
-      tokenTtlMs: 12 * 3_600_000,
-      safetyMs: 3_600_000,
-    })
+    expect(report.folder).toEqual({ id: FOLDER, source: "option" })
+    expect(Object.keys(report)).toEqual(["options", "folder", "token", "models", "usage"])
 
     // The token is reported by its beginning and length only, never in full.
     const status = (await context.handlers.status(undefined as never)) as { state: string; expiresAt?: number }
@@ -513,11 +496,10 @@ describe("the debug method", () => {
     await settle(context)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
-    expect(report.settings.folderId).toBe(FOLDER)
-    expect(report.settings.folderSource).toBe("subscriptions")
+    expect(report.folder).toEqual({ id: FOLDER, source: "subscriptions" })
   })
 
-  test("reports what is absent: no token, no usage and switched-off listings", async () => {
+  test("reports what is absent: no token, no usage, no folder and switched-off listings", async () => {
     const context = await start({
       baseURL: BASE,
       folderId: FOLDER,
@@ -531,8 +513,9 @@ describe("the debug method", () => {
     expect(context.contractViolations).toEqual([])
     expect(report.token).toEqual({ state: "missing", refreshing: false })
     expect(report.token).not.toHaveProperty("preview")
-    expect(report.settings).not.toHaveProperty("profile")
-    expect(report.settings.modelsCodexEndpoint).toBeNull()
+    // The endpoints were switched off, and that is how the options say it.
+    expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null })
+    expect(report.folder).toEqual({ id: FOLDER, source: "option" })
     expect(report.usage).toBeNull()
   })
 })

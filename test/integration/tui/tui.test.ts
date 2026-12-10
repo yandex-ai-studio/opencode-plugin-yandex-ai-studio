@@ -65,16 +65,21 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
 
-  test("/yc-debug opens a window with the settings and the token state, and Esc closes it", async () => {
+  test("/yc-debug opens a window with the options, the folder, the token, the models and the quota; Esc closes it", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
 
     const window = await screen.waitFor("Yandex AI Studio — отладка")
     expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
+    expect(window.some((line) => /b1gfixtures000000000 \(из опций\)/.test(line))).toBe(true)
     expect(window.some((line) => /Состояние\s+действует/.test(line))).toBe(true)
-    // The end of the window is on the screen, not below it.
-    expect(window.some((line) => line.includes("└"))).toBe(true)
+    expect(window.some((line) => /Окна\s+5ч 29% · 7д 35%/.test(line))).toBe(true)
+    // The whole window is on the screen: the last section and the footer with the keys.
+    const lines = window
+    const quota = lines.findIndex((line) => line.includes("5ч 29% · 7д 35%"))
+    expect(quota).toBeGreaterThan(0)
+    expect(lines.slice(quota + 1).some((line) => /копировать\s+c$/.test(line))).toBe(true)
     // The token is shown by its beginning only.
     expect(window.join("\n")).not.toContain(TOKEN)
 
@@ -94,7 +99,26 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     screen.write("\r")
 
     const window = await screen.waitFor("Yandex AI Studio — отладка")
-    expect(window.some((line) => line.includes("Как плагин их понял"))).toBe(true)
+    expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
+  }, TIMEOUT)
+
+  test("c copies the window as text and says so", async () => {
+    const screen = await openTui()
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    await screen.waitFor("Состояние")
+
+    screen.write("c")
+    const window = await screen.waitFor("✓ скопировано")
+    expect(window.some((line) => line.includes("Сведения скопированы в буфер обмена"))).toBe(true)
+
+    // The terminal gets the text of the window, without the token in full.
+    const copied = screen.copied()
+    expect(copied).toHaveLength(1)
+    expect(copied[0]).toContain("Загруженные настройки")
+    expect(copied[0]).toContain(`folderId: ${FOLDER}`)
+    expect(copied[0]).toContain("Состояние: действует")
+    expect(copied[0]).toContain("Окна: 5ч 29% · 7д 35%")
+    expect(copied[0]).not.toContain(TOKEN)
   }, TIMEOUT)
 
   test("the status line shows a window that is almost exhausted", async () => {
