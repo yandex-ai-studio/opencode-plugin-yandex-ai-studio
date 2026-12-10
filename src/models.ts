@@ -36,10 +36,6 @@ export interface CodexCatalogModel {
   readonly defaultEffort?: string
 }
 
-export interface RemoteModel {
-  readonly id: string
-}
-
 /**
  * Subscription usage/rate limits from the Codex endpoint
  * (`GET {baseURL}/api/codex/usage`, folder via `x-folder-id`).
@@ -256,7 +252,7 @@ export async function fetchCodexModels(
       .filter((m) => (m.slug ?? "").length > 0)
       .map((m) => ({
         // The endpoint exposes only the slug; the modelID URI format is
-        // gpt://<folder>/<slug>/latest (matches the plain listing ids).
+        // gpt://<folder>/<slug>/latest.
         id: `gpt://${opts.folderId}/${m.slug}/latest`,
         slug: String(m.slug),
         name: m.display_name ?? String(m.slug),
@@ -269,46 +265,6 @@ export async function fetchCodexModels(
           .map((lvl) => ({ effort: String(lvl.effort), description: lvl.description ?? "" })),
         defaultEffort: m.default_reasoning_level ?? undefined,
       }))
-  } finally {
-    clearTimeout(timer)
-    opts.signal?.removeEventListener("abort", onAbort)
-  }
-}
-
-/**
- * Fetch the raw model list from the OpenAI-compatible endpoint
- * (`GET {endpoint}` with `Authorization: Bearer <token>`; the folder goes in
- * the `OpenAI-Project` header there, unlike the Codex catalog's `x-folder-id`).
- * Response shape: `{ data: [{ id, ... }] }`; ids are full modelID URIs
- * (`gpt://<folder>/<name>/latest`).
- */
-export async function fetchModels(
-  endpoint: string,
-  token: string,
-  opts: { timeoutMs?: number; signal?: AbortSignal; folderId?: string } = {},
-): Promise<readonly RemoteModel[]> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000)
-  const onAbort = () => controller.abort()
-  opts.signal?.addEventListener("abort", onAbort)
-  try {
-    const res = await fetch(endpoint, {
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/json",
-        ...(opts.folderId ? { "openai-project": opts.folderId } : {}),
-      },
-      signal: controller.signal,
-    })
-    if (!res.ok) {
-      const body = await res.text().catch(() => "<no body>")
-      // Never log the raw token: only its redacted prefix goes into the error.
-      throw new ApiHttpError(`${endpoint} → HTTP ${res.status}: ${body.slice(0, 300)} (token=${token.slice(0, 6)}…)`, res.status)
-    }
-    const body = (await res.json()) as { data?: { id?: string }[] }
-    return (body.data ?? [])
-      .map((m) => ({ id: String(m.id ?? "") }))
-      .filter((m) => m.id.length > 0)
   } finally {
     clearTimeout(timer)
     opts.signal?.removeEventListener("abort", onAbort)

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { shortModelName } from "../../src/index.js"
 import { QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
 import {
   agoText,
@@ -57,23 +56,6 @@ describe("footer", () => {
   })
 })
 
-describe("shortModelName", () => {
-  test.each([
-    ["gpt://b1gfolder00000000000/glm-5.4/latest", "glm-5.4"],
-    ["gpt://b1gfolder00000000000/text-embeddings/deprecated", "text-embeddings/deprecated"],
-    ["https://example.com/v1/models", "v1/models"],
-    ["plain-model", "plain-model"],
-  ])("%s → %s", (id, expected) => {
-    expect(shortModelName(id)).toBe(expected)
-  })
-
-  test("an empty result falls back to the id", () => {
-    expect(shortModelName("gpt://folder/")).toBe("gpt://folder/")
-    // Only the trailing `/latest` of a full id is removed.
-    expect(shortModelName("gpt://folder/latest")).toBe("latest")
-  })
-})
-
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
@@ -91,7 +73,7 @@ function report(changes: Changes = {}): DebugReport {
       folderId: "b1gfolder00000000000",
       profile: "sandbox",
       usageEndpoint: null,
-      modelPrefixes: ["gpt://"],
+      models: ["gpt://a/latest"],
     },
     subscription: { folder: { id: "b1gfolder00000000000", source: "option" } },
     token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)" },
@@ -136,7 +118,7 @@ describe("the /yc-debug window", () => {
       folderId: "b1gfolder00000000000",
       profile: "sandbox",
       usageEndpoint: "off",
-      modelPrefixes: '["gpt://"]',
+      models: '["gpt://a/latest"]',
     })
     // Nothing else repeats the options.
     expect(Object.keys(lines)).not.toContain("API address")

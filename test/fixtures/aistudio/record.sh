@@ -28,7 +28,6 @@ get() {
 get subscriptions subscriptions
 folder=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["subscriptions"][0]["folder_id"])' "$tmp/subscriptions.json")
 get models-codex models-codex "x-folder-id: $folder"
-get models models "OpenAI-Project: $folder"
 get usage api/codex/usage "x-folder-id: $folder"
 
 body=$(printf '{"model":"gpt://%s/%s/latest","messages":[{"role":"user","content":"Reply with exactly one word: pong"}],"stream":true,"max_tokens":16}' \
@@ -51,7 +50,7 @@ import sys
 
 raw, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 text = {name: (raw / name).read_text(encoding="utf-8")
-        for name in ["subscriptions.json", "models-codex.json", "models.json", "usage.json", "chat.txt"]}
+        for name in ["subscriptions.json", "models-codex.json", "usage.json", "chat.txt"]}
 
 sub = json.loads(text["subscriptions.json"])["subscriptions"][0]
 replacements = {
@@ -68,7 +67,7 @@ text["subscriptions.json"] = json.dumps({"subscriptions": [sub]}, indent=2) + "\
 
 for old, new in replacements.items():
     if old:
-        for name in ["models-codex.json", "models.json", "usage.json", "chat.txt"]:
+        for name in ["models-codex.json", "usage.json", "chat.txt"]:
             text[name] = text[name].replace(old, new)
 
 # Chat chunks carry a random completion id; make it stable.

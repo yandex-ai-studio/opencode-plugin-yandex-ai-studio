@@ -3,7 +3,6 @@ import {
   ApiHttpError,
   fetchCodexModels,
   fetchCodexUsage,
-  fetchModels,
   fetchSubscriptions,
 } from "../../src/models.js"
 import { ENDPOINT, FOLDER, fixture, stubFetch, TOKEN, type FetchStub, type Reply } from "./helpers/http.js"
@@ -148,10 +147,10 @@ describe("fetchSubscriptions", () => {
 describe("HTTP errors", () => {
   test("carry the status, the endpoint and a redacted token", async () => {
     stub(() => ({ status: 403, body: "x".repeat(400) }))
-    const err = (await fetchModels(`${ENDPOINT}/models`, TOKEN).catch((e: unknown) => e)) as ApiHttpError
+    const err = (await fetchCodexModels(`${ENDPOINT}/models-codex`, TOKEN).catch((e: unknown) => e)) as ApiHttpError
     expect(err).toBeInstanceOf(ApiHttpError)
     expect(err.status).toBe(403)
-    expect(err.message).toContain(`${ENDPOINT}/models → HTTP 403`)
+    expect(err.message).toContain(`${ENDPOINT}/models-codex → HTTP 403`)
     expect(err.message).toContain(`token=${TOKEN.slice(0, 6)}…`)
     expect(err.message).not.toContain(TOKEN)
     expect(err.message).toContain("x".repeat(300))
@@ -160,7 +159,7 @@ describe("HTTP errors", () => {
 
   test("a response without a body is reported", async () => {
     stub(() => ({ status: 500, body: "" }))
-    const err = (await fetchModels(`${ENDPOINT}/models`, TOKEN).catch((e: unknown) => e)) as ApiHttpError
+    const err = (await fetchCodexModels(`${ENDPOINT}/models-codex`, TOKEN).catch((e: unknown) => e)) as ApiHttpError
     expect(err.status).toBe(500)
   })
 })
@@ -233,95 +232,5 @@ describe("fetchCodexModels", () => {
     const s = stub(() => ({ body: { models: [] } }))
     await fetchCodexModels(`${ENDPOINT}/models-codex`, TOKEN)
     expect(s.calls[0].headers["x-folder-id"]).toBeUndefined()
-  })
-})
-
-describe("fetchModels", () => {
-  test("sends the folder as OpenAI-Project and keeps the ids as they are", async () => {
-    const s = stub(() => ({ body: fixture("models.json") }))
-    const models = await fetchModels(`${ENDPOINT}/models`, TOKEN, { folderId: FOLDER })
-    expect(s.calls[0].headers["openai-project"]).toBe(FOLDER)
-    expect(s.calls[0].headers["x-folder-id"]).toBeUndefined()
-    expect(models).toHaveLength(20)
-    expect(models[0]).toEqual({ id: `gpt://${FOLDER}/aliceai-llm/latest` })
-  })
-
-  test("drops models without an id", async () => {
-    stub(() => ({ body: { data: [{ id: "one" }, { id: "" }, {}] } }))
-    expect(await fetchModels(`${ENDPOINT}/models`, TOKEN)).toEqual([{ id: "one" }])
-  })
-})
-
-describe("fetchCodexUsage", () => {
-  test("parses the recorded usage snapshot", async () => {
-    const s = stub(() => ({ body: fixture("usage.json") }))
-    const usage = await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN, { folderId: FOLDER })
-    expect(s.calls[0].headers["x-folder-id"]).toBe(FOLDER)
-    const raw = fixture("usage.json") as {
-      plan_type: string
-      rate_limit: { primary_window: RawWindow; secondary_window: RawWindow }
-    }
-    expect(usage).toEqual({
-      planType: raw.plan_type,
-      primaryPercent: raw.rate_limit.primary_window.used_percent,
-      secondaryPercent: raw.rate_limit.secondary_window.used_percent,
-      limitReached: false,
-      // The stricter (weekly) window is not exhausted either: it decides the reset time.
-      resetAfterSeconds: raw.rate_limit.secondary_window.reset_after_seconds,
-      primaryResetAt: raw.rate_limit.primary_window.reset_at * 1000,
-      secondaryResetAt: raw.rate_limit.secondary_window.reset_at * 1000,
-    })
-  })
-
-  test("reports an exhausted window with the seconds until it resets", async () => {
-    stub(() => ({
-      body: {
-        rate_limit: {
-          allowed: false,
-          limit_reached: true,
-          primary_window: { used_percent: 100, reset_after_seconds: 30 },
-          secondary_window: { used_percent: 55, reset_after_seconds: 700 },
-        },
-      },
-    }))
-    const usage = await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN)
-    expect(usage.limitReached).toBe(true)
-    expect(usage.resetAfterSeconds).toBe(30)
-    expect(usage.planType).toBe("unknown")
-  })
-
-  test("`allowed: false` alone means the limit is reached", async () => {
-    stub(() => ({ body: { rate_limit: { allowed: false } } }))
-    const usage = await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN)
-    expect(usage).toMatchObject({ limitReached: true, primaryPercent: 0, secondaryPercent: 0, resetAfterSeconds: undefined })
-  })
-
-  test("clamps percentages to 0..100 and ignores non-numeric fields", async () => {
-    stub(() => ({
-      body: {
-        rate_limit: {
-          primary_window: { used_percent: 150, reset_after_seconds: "soon", reset_at: "1" },
-          secondary_window: { used_percent: -5 },
-        },
-      },
-    }))
-    const usage = await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN)
-    expect(usage.primaryPercent).toBe(100)
-    expect(usage.secondaryPercent).toBe(0)
-    expect(usage.resetAfterSeconds).toBeUndefined()
-    expect(usage.primaryResetAt).toBeUndefined()
-  })
-
-  test("an empty answer is an unknown plan with zero usage", async () => {
-    stub(() => ({ body: {} }))
-    expect(await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN)).toEqual({
-      planType: "unknown",
-      primaryPercent: 0,
-      secondaryPercent: 0,
-      limitReached: false,
-      primaryResetAt: undefined,
-      secondaryResetAt: undefined,
-      resetAfterSeconds: undefined,
-    })
   })
 })

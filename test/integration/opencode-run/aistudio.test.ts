@@ -83,14 +83,12 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     expect(bodyOf(chat[0]).model).toBe(MODEL)
     expect(bodyOf(chat[0]).stream).toBe(true)
 
-    // The listings name the folder the way each of them expects.
+    // The catalog names the folder in its header; the raw listing is not asked.
     const catalog = requestsTo("/models-codex")
     expect(catalog).toHaveLength(1)
     expect(catalog[0].headers.authorization).toBe(`Bearer ${TOKEN}`)
     expect(catalog[0].headers["x-folder-id"]).toBe(FOLDER)
-    const raw = requestsTo("/models")
-    expect(raw).toHaveLength(1)
-    expect(raw[0].headers["openai-project"]).toBe(FOLDER)
+    expect(requestsTo("/models")).toHaveLength(0)
     expect(requestsTo("/api/codex/usage")).toHaveLength(1)
     expect(requestsTo("/subscriptions")).toHaveLength(0)
   }, MINUTE)
@@ -108,7 +106,7 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
         : new Response(fixtureText(file), { headers: { "content-type": "application/json" } })
     }
     studio.close()
-    studio = startFakeStudio({}, { "/v1/models-codex": listing("models-codex.json"), "/v1/models": listing("models.json") })
+    studio = startFakeStudio({}, { "/v1/models-codex": listing("models-codex.json") })
     box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
     expect((await ask()).stdout.trim()).toBe("pong")
 
@@ -147,11 +145,10 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     expect(result.stdout.trim()).toBe("pong")
 
     expect(ycCalls()).toEqual(["config get folder-id", "iam create-token"])
-    // The subscriptions are read first; the listings follow with their folder.
-    expect(studio.requests.slice(0, 4).map((request) => request.path)).toEqual([
+    // The subscriptions are read first; the catalog follows with its folder.
+    expect(studio.requests.slice(0, 3).map((request) => request.path)).toEqual([
       "/v1/subscriptions",
       "/v1/models-codex",
-      "/v1/models",
       "/v1/api/codex/usage",
     ])
     expect(requestsTo("/models-codex")[0].headers["x-folder-id"]).toBe(FOLDER)
