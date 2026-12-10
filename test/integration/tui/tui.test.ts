@@ -65,17 +65,20 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
 
-  test("/yc-debug opens a window with the options, the folder, the token, the models and the quota; Esc closes it", async () => {
+  test("/yc-debug opens a window with the options, the subscription with its quota, the token and the models; Esc closes it", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
 
     const window = await screen.waitFor("Yandex AI Studio: debug")
     expect(window.some((line) => line.includes("Options"))).toBe(true)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
-    expect(window.some((line) => /b1gfixtures000000000 \(from the options\)/.test(line))).toBe(true)
+    expect(window.some((line) => /Subscription Info/.test(line))).toBe(true)
+    expect(window.some((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))).toBe(true)
+    expect(window.some((line) => /Folder source\s+from the options/.test(line))).toBe(true)
+    expect(window.some((line) => /Plan\s+enterprise/.test(line))).toBe(true)
     expect(window.some((line) => /State\s+valid/.test(line))).toBe(true)
     expect(window.some((line) => /Windows\s+5h 29% · 7d 35%/.test(line))).toBe(true)
-    // The whole window is on the screen: the last section and the footer with the keys.
+    // The whole window is on the screen: the sections after the quota and the footer with the keys.
     const lines = window
     const quota = lines.findIndex((line) => line.includes("5h 29% · 7d 35%"))
     expect(quota).toBeGreaterThan(0)

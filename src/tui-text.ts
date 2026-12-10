@@ -133,6 +133,15 @@ const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
 }
 const TOKEN_STATE_DEFAULT = { text: "unknown", feedback: "warning" as Feedback }
 const FOLDER_SOURCE: Record<string, string> = { option: "from the options", yc: "from the yc profile", subscriptions: "from the subscription" }
+/** How the fields of a subscription are named in the window; a field that is not listed keeps the name of the API. */
+const SUBSCRIPTION_FIELD: Record<string, string> = {
+  id: "Subscription ID",
+  cloud_id: "Cloud ID",
+  folder_id: "Subscription folder",
+  organization_id: "Organization ID",
+  created_at: "Created",
+  tariff_id: "Tariff ID",
+}
 const timeText = (at: number) => new Date(at).toLocaleString()
 /** An option as the window shows it; an endpoint switched off with `null` is named. */
 const optionText = (value: unknown): string =>
@@ -153,7 +162,8 @@ const listText = (models: DebugReport["models"], now: number) =>
  * the token, the models and the quota.
  */
 export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
-  const { folder, token, models } = report
+  const { folder } = report.subscription
+  const { token, models } = report
   const entries = Object.entries(report.options ?? {})
   const state = TOKEN_STATE[token.state] ?? TOKEN_STATE_DEFAULT
   const usage = report.usage
@@ -168,11 +178,20 @@ export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
     ...(entries.length === 0
       ? [row("", "none: the plugin runs with its default values")]
       : entries.map(([name, value]) => row(name, optionText(value)))),
-    heading("folder"),
+    heading("Subscription Info"),
     // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
-    folder === null
-      ? row("", "not found", "warning")
-      : row("", `${folder.id} (${FOLDER_SOURCE[folder.source] ?? "unknown source"})`),
+    ...(folder === null
+      ? [row("Folder", "not found", "warning")]
+      : [row("Folder", folder.id), row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source")]),
+    // The subscription the folder comes from, with every field the API gave.
+    ...Object.entries(report.subscription.selected ?? {}).map(([field, value]) => row(SUBSCRIPTION_FIELD[field] ?? field, value)),
+    // The plan and the windows are the quota of this subscription.
+    ...(usage === null
+      ? [row("Quota", "not fetched yet")]
+      : [
+          row("Plan", usage.planType),
+          row("Windows", `5h ${usage.primaryPercent}% · 7d ${usage.secondaryPercent}%`, usageFeedback),
+        ]),
     heading("Token"),
     row("State", state.text, state.feedback),
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
@@ -180,13 +199,6 @@ export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),
-    heading("Quota"),
-    ...(usage === null
-      ? [row("", "not fetched yet")]
-      : [
-          row("Plan", usage.planType),
-          row("Windows", `5h ${usage.primaryPercent}% · 7d ${usage.secondaryPercent}%`, usageFeedback),
-        ]),
   ]
 }
 

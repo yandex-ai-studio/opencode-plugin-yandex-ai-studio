@@ -93,7 +93,7 @@ function report(changes: Changes = {}): DebugReport {
       usageEndpoint: null,
       modelPrefixes: ["gpt://"],
     },
-    folder: { id: "b1gfolder00000000000", source: "option" },
+    subscription: { folder: { id: "b1gfolder00000000000", source: "option" } },
     token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)" },
     models: { total: 13, configured: 2, remote: 11, fromSavedList: false, remoteCheckedAt: NOW - 5 * MINUTE },
     usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
@@ -101,7 +101,7 @@ function report(changes: Changes = {}): DebugReport {
   return {
     ...full,
     ...changes,
-    folder: changes.folder === undefined ? full.folder : changes.folder,
+    subscription: { ...full.subscription, ...changes.subscription },
     token: { ...full.token, ...changes.token },
     models: { ...full.models, ...changes.models },
   } as DebugReport
@@ -122,14 +122,13 @@ const colours = (value: DebugReport) =>
   )
 
 describe("the /yc-debug window", () => {
-  test("shows the options, then the folder, the token, the models and the usage", () => {
+  test("shows the options, then the subscription with its quota, the token and the models", () => {
     const lines = rows(report())
     expect(Object.keys(lines).filter((key) => key.startsWith("# "))).toEqual([
       "# Options",
-      "# folder",
+      "# Subscription Info",
       "# Token",
       "# Models",
-      "# Quota",
     ])
     // Every option as it came: strings as they are, a list as JSON, a switched-off endpoint by name.
     expect(lines).toMatchObject({
@@ -143,8 +142,9 @@ describe("the /yc-debug window", () => {
     expect(Object.keys(lines)).not.toContain("API address")
     expect(Object.keys(lines)).not.toContain("Provider")
 
-    expect(lines[""]).toBe("b1gfolder00000000000 (from the options)")
     expect(lines).toMatchObject({
+      Folder: "b1gfolder00000000000",
+      "Folder source": "from the options",
       State: "valid",
       "Token": "t0ken-…(31)",
       Total: "13: 2 from the options, 11 from the API",
@@ -161,11 +161,50 @@ describe("the /yc-debug window", () => {
   })
 
   test("names where the folder came from, and when it is not found", () => {
-    expect(rows(report({ folder: { id: "b1g", source: "yc" } }))[""]).toBe("b1g (from the yc profile)")
-    expect(rows(report({ folder: { id: "b1g", source: "subscriptions" } }))[""]).toBe("b1g (from the subscription)")
-    const none = report({ folder: null })
-    expect(rows(none)[""]).toBe("not found")
-    expect(colours(none)[""]).toBe("warning")
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "yc" } } }))).toMatchObject({
+      Folder: "b1g",
+      "Folder source": "from the yc profile",
+    })
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "subscriptions" } } }))).toMatchObject({ Folder: "b1g", "Folder source": "from the subscription" })
+    const none = report({ subscription: { folder: null } })
+    expect(rows(none).Folder).toBe("not found")
+    expect(rows(none)).not.toHaveProperty("Folder source")
+    expect(colours(none).Folder).toBe("warning")
+  })
+
+  test("shows the chosen subscription with every field the API gave, after the folder", () => {
+    const selected = {
+      id: "assfixturesubscription",
+      cloud_id: "yc.fixtures.cloud",
+      folder_id: "b1gfixtures000000000",
+      organization_id: "yc.organization-manager.fixtures",
+      created_at: "2026-01-01T00:00:00.000000Z",
+      tariff_id: "assfixturestariff0000",
+      new_field: "value",
+    }
+    const lines = debugLines(
+      report({ subscription: { folder: { id: "b1gfixtures000000000", source: "subscriptions" }, selected } }),
+      NOW,
+    )
+    // The order is the order of the answer; a field the window does not know keeps the name of the API.
+    const start = lines.findIndex((line) => line.kind === "heading" && line.text === "Subscription Info")
+    const section = lines.slice(start, lines.findIndex((line, index) => index > start && line.kind === "heading"))
+    expect(section.map((line) => (line.kind === "heading" ? line.text : line.label))).toEqual([
+      "Subscription Info",
+      "Folder",
+      "Folder source",
+      "Subscription ID",
+      "Cloud ID",
+      "Subscription folder",
+      "Organization ID",
+      "Created",
+      "Tariff ID",
+      "new_field",
+      "Plan",
+      "Windows",
+    ])
+    // The subscription is shown only when the plugin asked the API for it.
+    expect(Object.keys(rows(report()))).not.toContain("Subscription ID")
   })
 
   test("the token state is named and coloured by its meaning; the token by its beginning only", () => {
@@ -204,8 +243,9 @@ describe("the /yc-debug window", () => {
 
   test("says when the usage has not been fetched yet", () => {
     const lines = rows(report({ usage: null }))
-    expect(lines[""]).toBe("not fetched yet")
+    expect(lines.Quota).toBe("not fetched yet")
     expect(lines).not.toHaveProperty("Windows")
+    expect(lines).not.toHaveProperty("Plan")
   })
 })
 
@@ -218,8 +258,11 @@ describe("debugText: the window for copy c", () => {
         "Options",
         "  profile: sandbox",
         "",
-        "folder",
-        "  b1gfolder00000000000 (from the options)",
+        "Subscription Info",
+        "  Folder: b1gfolder00000000000",
+        "  Folder source: from the options",
+        "  Plan: enterprise",
+        "  Windows: 5h 29% · 7d 35%",
         "",
         "Token",
         "  State: valid",
@@ -229,10 +272,6 @@ describe("debugText: the window for copy c", () => {
         "Models",
         "  Total: 13: 2 from the options, 11 from the API",
         "  List: a fresh API response, checked 5 min ago",
-        "",
-        "Quota",
-        "  Plan: enterprise",
-        "  Windows: 5h 29% · 7d 35%",
       ].join("\n"),
     )
   })

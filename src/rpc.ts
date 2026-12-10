@@ -16,11 +16,16 @@ export const QUOTA_WARN_PERCENT = 80
 export interface DebugReport {
   /** The plugin options that are set, by name. */
   readonly options: Record<string, unknown>
-  /** The folder the plugin works with, and where it came from; `null` while it is not found. */
-  readonly folder: {
-    readonly id: string
-    readonly source: "option" | "yc" | "subscriptions"
-  } | null
+  /** The folder the plugin works with, and the subscription it comes from. */
+  readonly subscription: {
+    /** `null` while the folder is not found. */
+    readonly folder: {
+      readonly id: string
+      readonly source: "option" | "yc" | "subscriptions"
+    } | null
+    /** The subscription the folder is taken from, with every field the API gave; absent otherwise. */
+    readonly selected?: Readonly<Record<string, string>>
+  }
   readonly token: {
     readonly state: string
     readonly expiresAt?: number
@@ -97,14 +102,24 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** The plugin options that are set, by name. */
           options: { type: "object", additionalProperties: true },
-          /** The folder the plugin works with, and where it came from; `null` while it is not found. */
-          folder: {
-            type: ["object", "null"],
+          /** The folder the plugin works with, and the subscription it comes from. */
+          subscription: {
+            type: "object",
             properties: {
-              id: { type: "string" },
-              source: { type: "string", enum: ["option", "yc", "subscriptions"] },
+              /** `null` while the folder is not found. */
+              folder: {
+                type: ["object", "null"],
+                properties: {
+                  id: { type: "string" },
+                  source: { type: "string", enum: ["option", "yc", "subscriptions"] },
+                },
+                required: ["id", "source"],
+                additionalProperties: false,
+              },
+              /** The subscription the folder is taken from, with every field the API gave. */
+              selected: { type: "object", additionalProperties: { type: "string" } },
             },
-            required: ["id", "source"],
+            required: ["folder"],
             additionalProperties: false,
           },
           token: {
@@ -145,7 +160,7 @@ export const YandexAuth = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["options", "folder", "token", "models", "usage"],
+        required: ["options", "subscription", "token", "models", "usage"],
         additionalProperties: false,
       },
     },

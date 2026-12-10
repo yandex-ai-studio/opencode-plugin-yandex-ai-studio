@@ -48,6 +48,15 @@ describe("fetchSubscriptions", () => {
         folderId: FOLDER,
         organizationId: "yc.organization-manager.fixtures",
         tariffId: "assfixturestariff0000",
+        // Every field of the answer stays for the debug window.
+        raw: {
+          id: "assfixturesubscription",
+          cloud_id: "yc.fixtures.cloud",
+          folder_id: FOLDER,
+          organization_id: "yc.organization-manager.fixtures",
+          created_at: "2026-01-01T00:00:00.000000Z",
+          tariff_id: "assfixturestariff0000",
+        },
       },
     ])
   })
@@ -57,8 +66,9 @@ describe("fetchSubscriptions", () => {
       body: { subscriptions: [{ id: "a", folder_id: "f1" }, { folder_id: "no-id" }, { id: 7, cloud_id: 42 }] },
     }))
     expect(await fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN)).toEqual([
-      { id: "a", cloudId: "", folderId: "f1", organizationId: undefined, tariffId: undefined },
-      { id: "7", cloudId: "42", folderId: "", organizationId: undefined, tariffId: undefined },
+      { id: "a", cloudId: "", folderId: "f1", organizationId: undefined, tariffId: undefined, raw: { id: "a", folder_id: "f1" } },
+      // A field that is not a string becomes its JSON text.
+      { id: "7", cloudId: "42", folderId: "", organizationId: undefined, tariffId: undefined, raw: { id: "7", cloud_id: "42" } },
     ])
     stub(() => ({ body: {} }))
     expect(await fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN)).toEqual([])

@@ -469,8 +469,8 @@ describe("the debug method", () => {
 
     // The options as they were passed, including the one added by the test, and nothing derived from them.
     expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC })
-    expect(report.folder).toEqual({ id: FOLDER, source: "option" })
-    expect(Object.keys(report)).toEqual(["options", "folder", "token", "models", "usage"])
+    expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage"])
 
     // The token is reported by its beginning and length only, never in full.
     const status = (await context.handlers.status(undefined as never)) as { state: string; expiresAt?: number }
@@ -491,12 +491,21 @@ describe("the debug method", () => {
     expect(report.usage).toEqual((await context.handlers.usage(undefined as never)) as DebugReport["usage"])
   })
 
-  test("names the folder found in the subscriptions and its source", async () => {
+  test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
     const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
-    expect(report.folder).toEqual({ id: FOLDER, source: "subscriptions" })
+    expect(report.subscription.folder).toEqual({ id: FOLDER, source: "subscriptions" })
+    // Every field of the answer, including the ones the plugin does not use.
+    expect(report.subscription.selected).toEqual({
+      id: "assfixturesubscription",
+      cloud_id: "yc.fixtures.cloud",
+      folder_id: FOLDER,
+      organization_id: "yc.organization-manager.fixtures",
+      created_at: "2026-01-01T00:00:00.000000Z",
+      tariff_id: "assfixturestariff0000",
+    })
   })
 
   test("reports what is absent: no token, no usage, no folder and switched-off listings", async () => {
@@ -515,7 +524,7 @@ describe("the debug method", () => {
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
     expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null })
-    expect(report.folder).toEqual({ id: FOLDER, source: "option" })
+    expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
     expect(report.usage).toBeNull()
   })
 })

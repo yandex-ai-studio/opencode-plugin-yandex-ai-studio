@@ -182,6 +182,8 @@ export default Plugin.define({
     let folderId = o.folderId
     /** Where the folder came from, for the `/yc-debug` window. */
     let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
+    /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
+    let selectedSubscription: Readonly<Record<string, string>> | undefined
     const folderFromYc = o.folderId ? undefined : resolveFolderId(o, profile, ycBin)
 
     const subscriptionsEndpoint =
@@ -207,7 +209,10 @@ export default Plugin.define({
           options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
           // The folder is the one thing here that is not an option: the plugin
           // finds it in the profile of `yc` or in the subscriptions.
-          folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
+          subscription: {
+            folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
+            ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
+          },
           token: {
             state: tokenState(),
             refreshing: status.refreshing,
@@ -513,6 +518,7 @@ export default Plugin.define({
               if (token) {
                 const subs = await fetchSubscriptions(subscriptionsEndpoint, token)
                 const first = subs.find((s) => s.folderId)
+                selectedSubscription = first?.raw
                 if (subs.length > 1) {
                   console.warn(
                     `yandex-ai-studio: the user has ${subs.length} active subscriptions; the first one is taken, set folderId if another one is needed`,

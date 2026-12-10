@@ -58,6 +58,10 @@ export function validateSchema(schema: Schema, value: unknown, path = "$"): stri
       const property = schema.properties?.[key]
       if (property) problems.push(...validateSchema(property, item, `${path}.${key}`))
       else if (schema.additionalProperties === false) problems.push(`${path}: property "${key}" is not allowed`)
+      // A property the schema does not name is checked against the schema of `additionalProperties`.
+      else if (typeof schema.additionalProperties === "object") {
+        problems.push(...validateSchema(schema.additionalProperties, item, `${path}.${key}`))
+      }
     }
   }
   return problems
