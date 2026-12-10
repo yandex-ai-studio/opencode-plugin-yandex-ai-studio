@@ -95,6 +95,51 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     expect(requestsTo("/subscriptions")).toHaveLength(0)
   }, MINUTE)
 
+  test("a later run answers from the saved model list when the API gives none", async () => {
+    // The saved list is what OpenCode keeps between runs: the same sandbox,
+    // a new process. Both runs talk to the same address: the saved list
+    // belongs to the base URL it was built for.
+    let listingsFail = false
+    let listingsAsked = 0
+    const listing = (file: string) => () => {
+      listingsAsked++
+      return listingsFail
+        ? new Response("boom", { status: 500 })
+        : new Response(fixtureText(file), { headers: { "content-type": "application/json" } })
+    }
+    studio.close()
+    studio = startFakeStudio({}, { "/v1/models-codex": listing("models-codex.json"), "/v1/models": listing("models.json") })
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+    expect((await ask()).stdout.trim()).toBe("pong")
+
+    listingsAsked = 0
+    listingsFail = true
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+    const later = await ask()
+    expect(later.code).toBe(0)
+    expect(later.stdout.trim()).toBe("pong")
+    // The list came from the storage: the saved one is fresh, and the API was not asked.
+    expect(listingsAsked).toBe(0)
+    const chat = mainChats().at(-1)!
+    expect(bodyOf(chat).model).toBe(MODEL)
+    expect(chat.headers.authorization).toBe(`Bearer ${TOKEN}`)
+
+    // Without a saved list the same API leaves the run without the model.
+    const fresh = sandbox()
+    try {
+      fresh.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+      const result = await runOpenCode(
+        ["run", "--standalone", "-m", `${PROVIDER}/${MODEL}`, "hi"],
+        fresh.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(fresh.dir, "yc.log") }),
+        fresh.dir,
+      )
+      expect(result.code).not.toBe(0)
+      expect(`${result.stdout}${result.stderr}`).toContain("Model unavailable")
+    } finally {
+      fresh.cleanup()
+    }
+  }, 3 * MINUTE)
+
   test("takes the folder from the subscriptions when it is not configured", async () => {
     box.setOptions({ baseURL: studio.baseURL })
     const result = await ask()
