@@ -4,9 +4,12 @@ import { fetchCodexModels, fetchCodexUsage, fetchModels, fetchSubscriptions, Api
 import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
 import {
   cleanYcEnv,
+  DEFAULT_INTERACTIVE_TIMEOUT_MS,
+  DEFAULT_QUIET_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
+  redact,
   TokenManager,
   type TokenState,
 } from "./token.js"
@@ -177,6 +180,10 @@ export default Plugin.define({
     // API. `yc` may take seconds, and the provider must not wait for it: the
     // provider is registered now and re-registered once `yc` has answered.
     let folderId = o.folderId
+    /** Where the folder came from, for the `/yc-debug` window. */
+    let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
+    /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
+    let selectedSubscription: Readonly<Record<string, string>> | undefined
     const folderFromYc = o.folderId ? undefined : resolveFolderId(o, profile, ycBin)
 
     const subscriptionsEndpoint =
@@ -188,20 +195,47 @@ export default Plugin.define({
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         const s = manager.status()
-        const state: string = s.refreshing
-          ? "refreshing"
-          : s.expired
-            ? s.expiresAt === undefined
-              ? "missing"
-              : "expired"
-            : "valid"
+        const state: string = tokenState()
         const out: { state: string; profile?: string; expiresAt?: number } = { state }
         if (profile !== undefined) out.profile = profile
         if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
         return out
       },
       usage: async () => usage.snapshot ?? null,
+      debug: async () => {
+        const status = manager.status()
+        const token = manager.peek()
+        return {
+          options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
+          // The folder is the one thing here that is not an option: the plugin
+          // finds it in the profile of `yc` or in the subscriptions.
+          subscription: {
+            folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
+            ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
+          },
+          token: {
+            state: tokenState(),
+            refreshing: status.refreshing,
+            ...(status.expiresAt !== undefined ? { expiresAt: status.expiresAt } : {}),
+            ...(token !== undefined ? { preview: redact(token) } : {}),
+          },
+          models: {
+            total: configured.length + inventory.models.length,
+            configured: configured.length,
+            remote: inventory.models.length,
+            fromSavedList: inventory.saved === true,
+            ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
+          },
+          usage: usage.snapshot ?? null,
+        }
+      },
     })
+
+    /** The token state as the contract names it. */
+    const tokenState = (): "valid" | "refreshing" | "expired" | "missing" => {
+      const s = manager.status()
+      return s.refreshing ? "refreshing" : s.expired ? (s.expiresAt === undefined ? "missing" : "expired") : "valid"
+    }
 
     /** Report via a TUI toast (usage.report event), not a synthetic session
      * message: the report must never become a prompt the agent answers to. */
@@ -311,7 +345,7 @@ export default Plugin.define({
 
     // Remote inventory: the curated Codex catalog (`/v1/models-codex`),
     // fetched with the IAM token, cached, single-flight, keeps the last good list.
-    const inventory: { models: InventoryModel[]; checkedAt: number; folder?: string } = { models: [], checkedAt: 0 }
+    const inventory: { models: InventoryModel[]; checkedAt: number; folder?: string; saved?: boolean } = { models: [], checkedAt: 0 }
     // The list of the previous run is there from the first registration on,
     // until the API brings a fresh one. `folder` is the folder of its model ids.
     const saved = await loadInventory(ctx.storage, { baseURL, providerID, folderId })
@@ -319,6 +353,7 @@ export default Plugin.define({
       inventory.models = saved.models
       inventory.checkedAt = saved.checkedAt
       inventory.folder = saved.folderId
+      inventory.saved = true
     }
     const allCodex = (pages: readonly CodexCatalogModel[]) => pages.filter((m) => m.visible && m.supportedInApi)
     let inventoryInflight: Promise<void> | undefined
@@ -330,9 +365,10 @@ export default Plugin.define({
     }
     /** The one place where the folder becomes known or changes. A list built
      * for another folder has ids of that folder and is dropped. */
-    const adoptFolder = (next: string | undefined) => {
+    const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc") => {
       if (folderId === next) return
       folderId = next
+      folderSource = next === undefined ? undefined : source
       folderWarningShown = false
       if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
@@ -430,6 +466,7 @@ export default Plugin.define({
             inventory.models = [...catalogModels, ...extraModels].filter((m) => !seen.has(String(m.id)))
             inventory.checkedAt = Date.now()
             inventory.folder = folder
+            inventory.saved = false
             void saveInventory(ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
           }
         } catch (err) {
@@ -465,7 +502,7 @@ export default Plugin.define({
     // ---- start refresh flow in the background; never block setup() ----
     if (codexModelsEndpoint === undefined && modelsEndpoint === undefined && configured.length === 0) {
       console.warn(
-        "yandex-ai-studio: оба листинга отключены (codexModelsEndpoint=null, modelsEndpoint=null), а опция models пуста — провайдер будет без моделей",
+        "yandex-ai-studio: both listings are switched off (codexModelsEndpoint=null, modelsEndpoint=null) and the models option is empty: the provider has no models",
       )
     }
     const kickRefresh = () =>
@@ -481,16 +518,17 @@ export default Plugin.define({
               if (token) {
                 const subs = await fetchSubscriptions(subscriptionsEndpoint, token)
                 const first = subs.find((s) => s.folderId)
+                selectedSubscription = first?.raw
                 if (subs.length > 1) {
                   console.warn(
-                    `yandex-ai-studio: у пользователя ${subs.length} активных подписок; взята первая — укажите folderId, если нужна другая`,
+                    `yandex-ai-studio: the user has ${subs.length} active subscriptions; the first one is taken, set folderId if another one is needed`,
                   )
                 }
                 if (first && folderId !== first.folderId) {
                   console.log(
-                    `yandex-ai-studio: folder-id от подписки ${first.folderId} (тариф ${first.tariffId ?? "?"})`,
+                    `yandex-ai-studio: folder-id from the subscription ${first.folderId} (tariff ${first.tariffId ?? "?"})`,
                   )
-                  adoptFolder(first.folderId)
+                  adoptFolder(first.folderId, "subscriptions")
                 }
               }
             } catch (err) {
@@ -503,8 +541,8 @@ export default Plugin.define({
               if (!folderWarningShown) {
                 folderWarningShown = true
                 void report(
-                  `Не удалось определить folder: /subscriptions не ответил после ретраев (${(err as Error).message}). ` +
-                    "Модели не загрузятся; повторяю каждые 2 мин, либо задайте folderId в опциях плагина.",
+                  `Could not find the folder: /subscriptions did not answer after the retries (${(err as Error).message}). ` +
+                    "The models will not load; trying again every 2 min, or set folderId in the plugin options.",
                   "error",
                 )
               }
@@ -516,7 +554,7 @@ export default Plugin.define({
           if (!folderId && !folderWarningShown) {
             folderWarningShown = true
             void report(
-              "folderId не обнаружен (ни в опциях, ни в подписках, ни в профиле yc): модели не загрузятся без OpenAI-Project",
+              "folderId is not found (not in the options, not in the subscriptions, not in the yc profile): the models will not load without OpenAI-Project",
               "warning",
             )
           }
@@ -641,8 +679,8 @@ export default Plugin.define({
       const h = Math.floor((seconds % 86400) / 3600)
       const m = Math.floor((seconds % 3600) / 60)
       const rel =
-        d > 0 ? `${d} д ${h} ч` : h > 0 ? `${h} ч ${m} мин` : `${m} мин`
-      return `, сброс через ${rel}`
+        d > 0 ? `${d} d ${h} h` : h > 0 ? `${h} h ${m} min` : `${m} min`
+      return `, resets in ${rel}`
     }
     const fmtWindow = (label: string, percent: number, resetAt?: number) => `${label}: ${percent}%${fmtReset(resetAt)}`
     await ctx.command.transform((editor) => {
@@ -654,16 +692,16 @@ export default Plugin.define({
             await refreshUsage(true)
             const u = usage.snapshot
             if (!u) {
-              await report("Не удалось получить данные о квотах", "error")
+              await report("Could not get the usage data", "error")
               return
             }
-            const warn = u.limitReached ? "⚠️ Лимит исчерпан!\n" : ""
+            const warn = u.limitReached ? "⚠️ Limit reached!\n" : ""
             const text =
-              `📊 Yandex AI Studio (план ${u.planType})\n` +
+              `📊 Yandex AI Studio (plan ${u.planType})\n` +
               warn +
-              fmtWindow("Окно 5ч", u.primaryPercent, u.primaryResetAt) +
+              fmtWindow("5h window", u.primaryPercent, u.primaryResetAt) +
               "\n" +
-              fmtWindow("Окно 7д", u.secondaryPercent, u.secondaryResetAt)
+              fmtWindow("7d window", u.secondaryPercent, u.secondaryResetAt)
             const variant = u.limitReached
               ? "error"
               : u.primaryPercent >= QUOTA_WARN_PERCENT || u.secondaryPercent >= QUOTA_WARN_PERCENT
@@ -671,7 +709,7 @@ export default Plugin.define({
                 : "success"
             await report(text, variant)
           } catch (err) {
-            await report(`Не удалось получить квоты: ${(err as Error).message}`, "error")
+            await report(`Could not get the usage: ${(err as Error).message}`, "error")
           }
         },
       })
@@ -687,11 +725,11 @@ export default Plugin.define({
             const state = await manager.force()
             await ctx.provider.reload()
             await report(
-              `IAM-токен обновлён, действует до ${new Date(state.expiresAt).toLocaleString()}`,
+              `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`,
               "success",
             )
           } catch (err) {
-            await report(`Не удалось обновить IAM-токен: ${(err as Error).message}`, "error")
+            await report(`Could not refresh the IAM token: ${(err as Error).message}`, "error")
           }
         },
       })

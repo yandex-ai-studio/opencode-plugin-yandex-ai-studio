@@ -36,7 +36,7 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "usage"])
+    expect(METHODS).toEqual(["status", "usage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
   })
 
@@ -67,6 +67,43 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
     expect(validateSchema(usage, { planType: "pro" })).not.toEqual([])
+  })
+
+  test("the debug report takes what the window shows and no token", () => {
+    const debug = method("debug").output as Schema
+    const report = {
+      options: {},
+      subscription: { folder: null },
+      token: { state: "missing", refreshing: false },
+      models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
+      usage: null,
+    }
+    expect(validateSchema(debug, report)).toEqual([])
+    const full = {
+      ...report,
+      options: { profile: "sandbox", modelPrefixes: ["gpt://"], usageEndpoint: null },
+      subscription: {
+        folder: { id: "b1g", source: "yc" },
+        selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
+      },
+      token: { state: "expired", refreshing: true, expiresAt: 1, preview: "t0ken-…(31)" },
+      models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
+      usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
+    }
+    expect(validateSchema(debug, full)).toEqual([])
+    // A folder of an unknown origin or without an id, a token in full, a state that does not
+    // exist, a leftover of the options repeated in a section, and a section left out are rejected.
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "guess" } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { source: "yc" } } })).not.toEqual([])
+    // The fields of the subscription come as strings, whatever the API gave.
+    expect(validateSchema(debug, { ...full, subscription: { folder: null, selected: { id: 7 } } })).not.toEqual([])
+    const { subscription: _subscription, ...withoutSubscription } = full
+    expect(validateSchema(debug, withoutSubscription)).not.toEqual([])
+    expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, token: { ...full.token, state: "failed" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, settings: {} })).not.toEqual([])
+    const { usage: _usage, ...withoutUsage } = full
+    expect(validateSchema(debug, withoutUsage)).not.toEqual([])
   })
 
   test("token events conform once the lifecycle discriminator is removed", async () => {

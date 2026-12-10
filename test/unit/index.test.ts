@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
-import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
 import {
   captureConsole,
   fakeContext,
@@ -235,7 +235,7 @@ describe("setup()", () => {
     expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
     expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/models-codex", "/models", "/api/codex/usage"])
-    expect(consoleOutput.log.join("\n")).toContain(`folder-id от подписки ${FOLDER}`)
+    expect(consoleOutput.log.join("\n")).toContain(`folder-id from the subscription ${FOLDER}`)
   })
 
   test("several subscriptions are reported, the first one wins", async () => {
@@ -245,7 +245,7 @@ describe("setup()", () => {
     const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
-    expect(consoleOutput.warn.join("\n")).toContain("2 активных подписок")
+    expect(consoleOutput.warn.join("\n")).toContain("2 active subscriptions")
   })
 
   test("an explicit folderId wins over the subscriptions", async () => {
@@ -261,7 +261,7 @@ describe("setup()", () => {
     const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     expect(reports(context, "warning")).toEqual([
-      "folderId не обнаружен (ни в опциях, ни в подписках, ни в профиле yc): модели не загрузятся без OpenAI-Project",
+      "folderId is not found (not in the options, not in the subscriptions, not in the yc profile): the models will not load without OpenAI-Project",
     ])
     expect(settings(context).headers).toBeUndefined()
     expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/api/codex/usage"])
@@ -274,8 +274,8 @@ describe("setup()", () => {
     await until("the report of the failed discovery", () => reports(context, "error").length > 0)
     expect(http.calls.filter((c) => c.url.endsWith("/subscriptions"))).toHaveLength(3)
     expect(reports(context, "error")).toHaveLength(1)
-    expect(reports(context, "error")[0]).toContain("/subscriptions не ответил после ретраев")
-    expect(reports(context, "error")[0]).toContain("задайте folderId")
+    expect(reports(context, "error")[0]).toContain("/subscriptions did not answer after the retries")
+    expect(reports(context, "error")[0]).toContain("set folderId")
   })
 
   test("disabled listings leave only the configured models and no requests are made", async () => {
@@ -286,7 +286,7 @@ describe("setup()", () => {
     await settle(context)
     expect(http.calls).toHaveLength(0)
     expect(lastProvider(context).models).toEqual([])
-    expect(consoleOutput.warn.join("\n")).toContain("оба листинга отключены")
+    expect(consoleOutput.warn.join("\n")).toContain("both listings are switched off")
     expect(context.handlers.usage).toBeDefined()
   })
 
@@ -379,7 +379,7 @@ describe("/yc-auth", () => {
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: fresh })
     expect(settings(context).apiKey).toBe(fresh)
     expect(reports(context, "success")).toHaveLength(1)
-    expect(reports(context, "success")[0]).toContain("IAM-токен обновлён, действует до")
+    expect(reports(context, "success")[0]).toContain("IAM token refreshed, valid until")
     expect(context.emitted.filter((e) => e.name === "auth.succeeded")).toHaveLength(1)
   })
 
@@ -392,7 +392,7 @@ describe("/yc-auth", () => {
     await settle(context)
     await context.commands.get("yc-auth")!()
     expect(reports(context, "success")).toEqual([])
-    expect(reports(context, "error")[0]).toContain("Не удалось обновить IAM-токен")
+    expect(reports(context, "error")[0]).toContain("Could not refresh the IAM token")
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED })
     expect(context.emitted.filter((e) => e.name === "auth.failed")).toHaveLength(1)
   })
@@ -418,11 +418,11 @@ describe("/yc-usage", () => {
 
   test("shows both windows and the plan", async () => {
     const { text, variant } = await usageReport(usageOverride())
-    expect(text).toContain("📊 Yandex AI Studio (план enterprise)")
-    expect(text).toContain("Окно 5ч: 10%")
-    expect(text).toContain("Окно 7д: 20%")
-    expect(text).toContain(", сброс через 1 ч")
-    expect(text).not.toContain("Лимит исчерпан")
+    expect(text).toContain("📊 Yandex AI Studio (plan enterprise)")
+    expect(text).toContain("5h window: 10%")
+    expect(text).toContain("7d window: 20%")
+    expect(text).toContain(", resets in 1 h")
+    expect(text).not.toContain("Limit reached")
     expect(variant).toBe("success")
   })
 
@@ -444,8 +444,8 @@ describe("/yc-usage", () => {
         },
       },
     })
-    expect(text).toContain("⚠️ Лимит исчерпан!")
-    expect(text).toContain("Окно 5ч: 100%")
+    expect(text).toContain("⚠️ Limit reached!")
+    expect(text).toContain("5h window: 100%")
     expect(variant).toBe("error")
   })
 
@@ -456,7 +456,76 @@ describe("/yc-usage", () => {
     )
     await settle(context)
     await context.commands.get("yc-usage")!()
-    expect(reports(context, "error")).toEqual(["Не удалось получить данные о квотах"])
+    expect(reports(context, "error")).toEqual(["Could not get the usage data"])
+  })
+})
+
+describe("the debug method", () => {
+  test("returns the options, the folder and its source, the token state, the models and the usage", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, profile: "sandbox" }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(context.contractViolations).toEqual([])
+
+    // The options as they were passed, including the one added by the test, and nothing derived from them.
+    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC })
+    expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage"])
+
+    // The token is reported by its beginning and length only, never in full.
+    const status = (await context.handlers.status(undefined as never)) as { state: string; expiresAt?: number }
+    expect(report.token.state).toBe(status.state)
+    expect(report.token.refreshing).toBe(false)
+    expect(report.token.expiresAt).toBe(status.expiresAt)
+    expect(report.token.preview).toBe(`${STORED.slice(0, 6)}…(${STORED.length})`)
+    expect(JSON.stringify(report)).not.toContain(STORED)
+
+    // The numbers agree with the provider and with the usage method.
+    expect(report.models).toEqual({
+      total: lastProvider(context).models.length,
+      configured: 0,
+      remote: lastProvider(context).models.length,
+      fromSavedList: false,
+      remoteCheckedAt: expect.any(Number),
+    })
+    expect(report.usage).toEqual((await context.handlers.usage(undefined as never)) as DebugReport["usage"])
+  })
+
+  test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
+    const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(context.contractViolations).toEqual([])
+    expect(report.subscription.folder).toEqual({ id: FOLDER, source: "subscriptions" })
+    // Every field of the answer, including the ones the plugin does not use.
+    expect(report.subscription.selected).toEqual({
+      id: "assfixturesubscription",
+      cloud_id: "yc.fixtures.cloud",
+      folder_id: FOLDER,
+      organization_id: "yc.organization-manager.fixtures",
+      created_at: "2026-01-01T00:00:00.000000Z",
+      tariff_id: "assfixturestariff0000",
+    })
+  })
+
+  test("reports what is absent: no token, no usage, no folder and switched-off listings", async () => {
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      ycBin: join(temp, "no-yc-here"),
+      usageEndpoint: null,
+      codexModelsEndpoint: null,
+      modelsEndpoint: null,
+    })
+    await until("the failed refresh", () => consoleOutput.error.some((line) => line.includes("token refresh failed")))
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(context.contractViolations).toEqual([])
+    expect(report.token).toEqual({ state: "missing", refreshing: false })
+    expect(report.token).not.toHaveProperty("preview")
+    // The endpoints were switched off, and that is how the options say it.
+    expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null })
+    expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+    expect(report.usage).toBeNull()
   })
 })
 

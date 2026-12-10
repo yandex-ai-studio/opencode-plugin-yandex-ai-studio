@@ -134,6 +134,8 @@ export interface UserSubscription {
   readonly folderId: string
   readonly organizationId?: string
   readonly tariffId?: string
+  /** Every field of the answer as it came; for the debug window. */
+  readonly raw: Readonly<Record<string, string>>
 }
 
 export async function fetchSubscriptions(
@@ -196,6 +198,9 @@ async function fetchSubscriptionsOnce(
         folderId: String(s.folder_id ?? ""),
         organizationId: s.organization_id ?? undefined,
         tariffId: s.tariff_id ?? undefined,
+        raw: Object.fromEntries(
+          Object.entries(s ?? {}).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]),
+        ),
       }))
       .filter((s) => s.id.length > 0)
   } finally {

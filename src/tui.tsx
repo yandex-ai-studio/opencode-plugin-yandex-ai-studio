@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
-import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
+import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport } from "./rpc.js"
+import { DebugDialog } from "./tui-debug.js"
 import {
   authSucceededMessage,
   authWaitingMessage,
@@ -16,6 +17,8 @@ import {
  * - OS notification when `yc` opens the browser (you might be in another window)
  * - toast on waiting / success / failure / rate limit
  * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise
+ * - `/yc-debug` (and the same command in the command palette): a window with
+ *   what the plugin received, the token state, the models and the quota
  */
 export default Plugin.define({
   id: "yandex-ai-studio.tui",
@@ -37,7 +40,7 @@ export default Plugin.define({
         message: authWaitingMessage(data.profile, data.timeoutMs),
         variant: "warning",
       })
-      notify("OpenCode ждёт входа в Yandex Cloud", "yc открыл браузер для авторизации")
+      notify("OpenCode is waiting for a sign-in to Yandex Cloud", "yc opened a browser for you to log in")
     })
 
     const stopSucceeded = auth.events.on("auth.succeeded", (event) => {
@@ -60,7 +63,7 @@ export default Plugin.define({
         variant: "error",
       })
       if (data.timedOut) {
-        notify("Не удалось обновить YC-токен", "Вход в браузере не был завершён вовремя")
+        notify("Could not refresh the YC token", "The browser sign-in was not completed in time")
       }
     })
 
@@ -114,6 +117,26 @@ export default Plugin.define({
     }
     context.ui.slot({ append: "home.footer.status", render: renderStatus })
     context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
+
+    // The debug window. One command serves two places: `/yc-debug` in the
+    // prompt and the command palette (Ctrl+P).
+    context.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "yandex-ai-studio.debug",
+          title: "Yandex AI Studio: debug",
+          description: "Options, token, models and quota",
+          group: "Yandex AI Studio",
+          slash: { name: "yc-debug" },
+          palette: true,
+          run() {
+            context.ui.dialog.show(() => <DebugDialog context={context} load={() => auth.debug({}) as Promise<DebugReport>} />)
+            context.ui.dialog.set({ size: "xlarge" })
+          },
+        },
+      ],
+    }))
 
     return () => {
       stop()
