@@ -1,4 +1,4 @@
-import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
+import { TextAttributes, createClipboard, createHostClipboard, createRendererClipboardAdapter, type ScrollBoxRenderable } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
 import { debugLines, debugText, type DebugLine, withRetries } from "./tui-text.js"
@@ -56,16 +56,37 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
   // Scrolling keys while the window is open. They act only here: the layer is
   // modal, and it is switched off as soon as the window is gone.
   // `c` copies the window as text, like the `debug` dialog of OpenCode does.
-  // The terminal puts the text into the clipboard, so the terminal has to allow that.
-  const copy = () => {
+  // The same two ways as there: the clipboard of the system, and the
+  // terminal, which may put the text into the clipboard or ignore it.
+  const clipboard = createClipboard({
+    host: createHostClipboard(),
+    terminal: createRendererClipboardAdapter(props.context.renderer),
+  })
+  onCleanup(() => {
+    void clipboard.dispose()
+  })
+  const copy = async () => {
     const value = report()
     if (value === undefined) return
-    if (!props.context.renderer.copyToClipboardOSC52(debugText(value))) {
-      props.context.ui.toast.show({ message: "Не удалось скопировать сведения", variant: "error" })
+    let result: Awaited<ReturnType<typeof clipboard.writeText>>
+    try {
+      result = await clipboard.writeText(debugText(value), { destination: "all-available", selection: "clipboard" })
+    } catch (error) {
+      props.context.ui.toast.show({ message: `Не удалось скопировать сведения: ${error instanceof Error ? error.message : String(error)}`, variant: "error" })
+      return
+    }
+    const copiedToSystem = result.host.status === "written"
+    // "attempted" only means the text was handed to the terminal.
+    if (!copiedToSystem && result.terminal.status !== "attempted") {
+      const reason = result.host.status === "failed" ? `: ${result.host.error.message}` : ""
+      props.context.ui.toast.show({ message: `Не удалось скопировать сведения${reason}`, variant: "error" })
       return
     }
     setCopied(true)
-    props.context.ui.toast.show({ message: "Сведения скопированы в буфер обмена", variant: "info" })
+    props.context.ui.toast.show({
+      message: copiedToSystem ? "Сведения скопированы в буфер обмена" : "Сведения переданы терминалу: вставит ли он их, зависит от настроек терминала",
+      variant: "info",
+    })
     setTimeout(() => setCopied(false), 2_000)
   }
 

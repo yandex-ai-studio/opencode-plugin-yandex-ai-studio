@@ -102,14 +102,16 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
   }, TIMEOUT)
 
-  test("c copies the window as text and says so", async () => {
+  test("c hands the window as text to the terminal and says so", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
     await screen.waitFor("Состояние")
 
+    // The test interface has no display, so the clipboard of the system is out of
+    // reach and only the terminal is left. The window must say which of the two it was.
     screen.write("c")
     const window = await screen.waitFor("✓ скопировано")
-    expect(window.some((line) => line.includes("Сведения скопированы в буфер обмена"))).toBe(true)
+    expect(window.some((line) => line.includes("Сведения переданы терминалу"))).toBe(true)
 
     // The terminal gets the text of the window, without the token in full.
     const copied = screen.copied()

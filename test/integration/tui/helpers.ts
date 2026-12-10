@@ -37,13 +37,22 @@ export interface Tui {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * The variables that name the display of the desktop. Without them the
+ * interface cannot reach the clipboard of the system, so a test that copies
+ * never changes what the person at this machine has in the clipboard.
+ */
+const DISPLAY_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY"]
+
 export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
   const term = spawn("opencode", ["--standalone"], {
     name: "xterm-256color",
     cols: COLS,
     rows: ROWS,
     cwd,
-    env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+    env: Object.fromEntries(
+      Object.entries(env).filter(([key, value]) => value !== undefined && !DISPLAY_VARIABLES.includes(key)),
+    ) as Record<string, string>,
   })
   const screen = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true })
   // The interface copies to the clipboard of the system through the terminal (OSC 52).
