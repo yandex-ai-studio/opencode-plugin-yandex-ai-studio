@@ -4,7 +4,7 @@ import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
 import {
   authSucceededMessage,
   authWaitingMessage,
-  footerColor,
+  footerFeedback,
   footerText,
   limitReachedMessage,
   quotaWarningMessage,
@@ -101,12 +101,15 @@ export default Plugin.define({
     // Persistent status in the footer: waiting for the browser login, or the
     // usage snapshot once known (primary window % / weekly window %).
     // Two claims: the home screen footer and the in-session prompt footer.
+    // The colours are the theme's: `context.theme` gives the current theme,
+    // and it is read on every render, so a change of theme reaches the indicator.
     const renderStatus = () => {
-      if (waiting()) return <text fg="yellow">YC[AUTH…]</text>
+      const feedback = context.theme.text.feedback
+      if (waiting()) return <text fg={feedback.warning.base}>YC[AUTH…]</text>
       const u = usage()
       if (!u) return null
       return (
-        <text fg={footerColor(u)}>{footerText(u)}</text>
+        <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
       )
     }
     context.ui.slot({ append: "home.footer.status", render: renderStatus })
