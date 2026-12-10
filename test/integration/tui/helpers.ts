@@ -1,0 +1,94 @@
+/**
+ * Helpers of the TUI tests: the real `opencode` interface in a pseudoterminal.
+ *
+ * The same isolated environment and the same fakes as the `opencode run` tests
+ * (see `../opencode-run/helpers.ts`), but `opencode` is started with a
+ * terminal instead of pipes. Everything it draws goes to a terminal emulator,
+ * so the tests read the screen the way a person would.
+ */
+import { spawnSync } from "node:child_process"
+import { Terminal } from "@xterm/headless"
+import { spawn } from "bun-pty"
+
+export const COLS = 140
+export const ROWS = 40
+
+/** True when the tests can start: the real `opencode` is installed. Checked on Linux only, like the `opencode run` tests. */
+export const CAN_RUN: boolean =
+  process.platform === "linux" && spawnSync("opencode", ["--version"], { stdio: "ignore" }).error === undefined
+
+export interface Tui {
+  /** Sends keystrokes to the interface. */
+  write(data: string): void
+  /** The non-empty lines of the screen, top to bottom, without trailing spaces. */
+  lines(): string[]
+  /** Resolves with the lines of the screen once one of them contains `text`. */
+  waitFor(text: string, timeoutMs?: number): Promise<string[]>
+  /**
+   * Types a slash command and submits it. The first Enter accepts the
+   * autocomplete suggestion, the second one submits the prompt.
+   */
+  runCommand(name: string, description: string): Promise<void>
+  /** Quits the interface with Ctrl+C, then makes sure the process is gone. */
+  close(): Promise<void>
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
+  const term = spawn("opencode", ["--standalone"], {
+    name: "xterm-256color",
+    cols: COLS,
+    rows: ROWS,
+    cwd,
+    env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+  })
+  const screen = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true })
+  const exited = new Promise<void>((resolve) => term.onExit(() => resolve()))
+  term.onData((data) => screen.write(data))
+
+  const lines = () =>
+    Array.from({ length: ROWS }, (_, y) => screen.buffer.active.getLine(y)!.translateToString().trimEnd()).filter(
+      (line) => line.trim() !== "",
+    )
+
+  return {
+    write: (data) => term.write(data),
+    lines,
+    async waitFor(text, timeoutMs = 20_000) {
+      const limit = Date.now() + timeoutMs
+      while (Date.now() < limit) {
+        if (lines().some((line) => line.includes(text))) return lines()
+        await sleep(100)
+      }
+      throw new Error(`"${text}" did not appear on the screen within ${timeoutMs} ms:\n${lines().join("\n")}`)
+    },
+    async runCommand(name, description) {
+      term.write(name)
+      await this.waitFor(description)
+      await sleep(300)
+      term.write("\r")
+      await sleep(500)
+      term.write("\r")
+      // The command runs once the prompt is cleared.
+      const limit = Date.now() + 10_000
+      while (Date.now() < limit) {
+        if (!lines().some((line) => line.trimEnd().endsWith(`  ${name}`))) return
+        await sleep(100)
+      }
+      throw new Error(`"${name}" was not submitted:\n${lines().join("\n")}`)
+    },
+    async close() {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        term.write("\x03")
+        await sleep(300)
+      }
+      await Promise.race([exited, sleep(3000)])
+      try {
+        term.kill()
+      } catch {
+        // Already gone.
+      }
+    },
+  }
+}
