@@ -22,6 +22,7 @@ import {
   type RecordedRequest,
   type RunResult,
 } from "./helpers.js"
+import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const MINUTE = 60_000
 
@@ -65,6 +66,10 @@ function ycCalls(): string[] {
 }
 
 describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
+  test("the tests run without access to the network", () => {
+    expectNetworkIsolated()
+  })
+
   test("answers with the token from yc and the recorded responses", async () => {
     box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
     const result = await ask()
