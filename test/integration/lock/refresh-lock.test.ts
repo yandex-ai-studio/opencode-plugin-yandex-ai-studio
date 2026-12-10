@@ -146,7 +146,7 @@ describe("refresh lock", () => {
     const only = instance(new Map(), { interactiveTimeoutMs: -29_500 })
     const err = (await only.manager.ensure().catch((e: unknown) => e)) as YcTimeoutError
     expect(err).toBeInstanceOf(YcTimeoutError)
-    expect(err.message).toContain("уже идёт в другом экземпляре")
+    expect(err.message).toContain("already being refreshed in another instance")
     expect(only.manager.status().refreshing).toBe(false)
     expect(existsSync(lock)).toBe(true)
   })

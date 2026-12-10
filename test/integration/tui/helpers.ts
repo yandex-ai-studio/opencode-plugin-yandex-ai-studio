@@ -22,6 +22,8 @@ export interface Tui {
   write(data: string): void
   /** The non-empty lines of the screen, top to bottom, without trailing spaces. */
   lines(): string[]
+  /** The texts the interface has put into the clipboard, in order. */
+  copied(): string[]
   /** Resolves with the lines of the screen once one of them contains `text`. */
   waitFor(text: string, timeoutMs?: number): Promise<string[]>
   /**
@@ -35,15 +37,31 @@ export interface Tui {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * The variables that name the display of the desktop. Without them the
+ * interface cannot reach the clipboard of the system, so a test that copies
+ * never changes what the person at this machine has in the clipboard.
+ */
+const DISPLAY_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY"]
+
 export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
   const term = spawn("opencode", ["--standalone"], {
     name: "xterm-256color",
     cols: COLS,
     rows: ROWS,
     cwd,
-    env: Object.fromEntries(Object.entries(env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+    env: Object.fromEntries(
+      Object.entries(env).filter(([key, value]) => value !== undefined && !DISPLAY_VARIABLES.includes(key)),
+    ) as Record<string, string>,
   })
   const screen = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true })
+  // The interface copies to the clipboard of the system through the terminal (OSC 52).
+  const clipboard: string[] = []
+  screen.parser.registerOscHandler(52, (data) => {
+    const encoded = data.slice(data.indexOf(";") + 1)
+    if (encoded !== "") clipboard.push(Buffer.from(encoded, "base64").toString("utf8"))
+    return true
+  })
   const exited = new Promise<void>((resolve) => term.onExit(() => resolve()))
   term.onData((data) => screen.write(data))
 
@@ -54,6 +72,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
 
   return {
     write: (data) => term.write(data),
+    copied: () => clipboard,
     lines,
     async waitFor(text, timeoutMs = 20_000) {
       const limit = Date.now() + timeoutMs

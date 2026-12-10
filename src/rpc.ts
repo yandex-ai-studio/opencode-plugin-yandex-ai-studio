@@ -8,6 +8,47 @@ import { Rpc } from "@opencode/plugin/rpc"
 export const QUOTA_WARN_PERCENT = 80
 
 /**
+ * What the `debug` method returns: the data of the `/yc-debug` window.
+ *
+ * Written by hand next to the schema: the contract is plain JSON Schema,
+ * and the type of a result is not derived from it.
+ */
+export interface DebugReport {
+  /** The plugin options that are set, by name. */
+  readonly options: Record<string, unknown>
+  /** The folder the plugin works with, and the subscription it comes from. */
+  readonly subscription: {
+    /** `null` while the folder is not found. */
+    readonly folder: {
+      readonly id: string
+      readonly source: "option" | "yc" | "subscriptions"
+    } | null
+    /** The subscription the folder is taken from, with every field the API gave; absent otherwise. */
+    readonly selected?: Readonly<Record<string, string>>
+  }
+  readonly token: {
+    readonly state: string
+    readonly expiresAt?: number
+    readonly refreshing: boolean
+    /** The beginning of the token and its length; absent without a token. */
+    readonly preview?: string
+  }
+  readonly models: {
+    readonly total: number
+    readonly configured: number
+    readonly remote: number
+    /** True while the list is the one saved by the previous run. */
+    readonly fromSavedList: boolean
+    readonly remoteCheckedAt?: number
+  }
+  readonly usage: {
+    readonly planType: string
+    readonly primaryPercent: number
+    readonly secondaryPercent: number
+    readonly limitReached: boolean
+  } | null
+}
+/**
  * RPC contract of the Yandex AI Studio plugin.
  *
  * The server part emits these events during IAM token lifecycle; the TUI part
@@ -46,6 +87,80 @@ export const YandexAuth = Rpc.define({
           resetAfterSeconds: { type: "number" },
         },
         required: ["planType", "primaryPercent", "secondaryPercent", "limitReached"],
+        additionalProperties: false,
+      },
+    },
+    /**
+     * Everything the `/yc-debug` window shows: the options as the plugin
+     * received them, what it made of them, the token state, the model list
+     * and the usage. Never the token itself, only its beginning.
+     */
+    debug: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          /** The plugin options that are set, by name. */
+          options: { type: "object", additionalProperties: true },
+          /** The folder the plugin works with, and the subscription it comes from. */
+          subscription: {
+            type: "object",
+            properties: {
+              /** `null` while the folder is not found. */
+              folder: {
+                type: ["object", "null"],
+                properties: {
+                  id: { type: "string" },
+                  source: { type: "string", enum: ["option", "yc", "subscriptions"] },
+                },
+                required: ["id", "source"],
+                additionalProperties: false,
+              },
+              /** The subscription the folder is taken from, with every field the API gave. */
+              selected: { type: "object", additionalProperties: { type: "string" } },
+            },
+            required: ["folder"],
+            additionalProperties: false,
+          },
+          token: {
+            type: "object",
+            properties: {
+              state: { type: "string", enum: ["valid", "refreshing", "expired", "missing"] },
+              expiresAt: { type: "number" },
+              refreshing: { type: "boolean" },
+              /** The beginning of the token and its length; absent without a token. */
+              preview: { type: "string" },
+            },
+            required: ["state", "refreshing"],
+            additionalProperties: false,
+          },
+          models: {
+            type: "object",
+            properties: {
+              total: { type: "number" },
+              configured: { type: "number" },
+              remote: { type: "number" },
+              /** True while the list is the one saved by the previous run, not a fresh answer of the API. */
+              fromSavedList: { type: "boolean" },
+              /** When the API answered with the current list; absent while it has not. */
+              remoteCheckedAt: { type: "number" },
+            },
+            required: ["total", "configured", "remote", "fromSavedList"],
+            additionalProperties: false,
+          },
+          usage: {
+            type: ["object", "null"],
+            properties: {
+              planType: { type: "string" },
+              primaryPercent: { type: "number" },
+              secondaryPercent: { type: "number" },
+              limitReached: { type: "boolean" },
+            },
+            required: ["planType", "primaryPercent", "secondaryPercent", "limitReached"],
+            additionalProperties: false,
+          },
+        },
+        required: ["options", "subscription", "token", "models", "usage"],
         additionalProperties: false,
       },
     },

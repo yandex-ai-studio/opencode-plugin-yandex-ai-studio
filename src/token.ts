@@ -232,8 +232,8 @@ export class TokenManager {
     }
     if (acquired.kind === "timeout") {
       throw new YcTimeoutError(
-        "Yandex AI Studio: обновление IAM-токена уже идёт в другом экземпляре opencode. " +
-          "Завершите вход в браузере или повторите позже (команда /yc-auth).",
+        "Yandex AI Studio: the IAM token is already being refreshed in another instance of opencode. " +
+          "Finish the sign-in in the browser or try later (the /yc-auth command).",
         false,
       )
     }
@@ -380,11 +380,11 @@ export class TokenManager {
 
     if (killed) {
       const reason = interactive
-        ? `Yandex AI Studio: вход в браузере не был завершён за ${Math.round(this.interactiveTimeoutMs / 1000)} с. ` +
-          `Выполните вход и повторите (команда /yc-auth или заново opencode). ` +
-          `Проверить вручную: ${cli}`
-        : `Yandex AI Studio: ${this.ycBin} iam create-token не ответил за ${Math.round(quietMs / 1000)} с (quiet-режим). ` +
-          `Проверьте установку yc и сеть: ${cli}`
+        ? `Yandex AI Studio: the browser sign-in was not completed within ${Math.round(this.interactiveTimeoutMs / 1000)} s. ` +
+          `Sign in and try again (the /yc-auth command, or a new start of opencode). ` +
+          `To check by hand: ${cli}`
+        : `Yandex AI Studio: ${this.ycBin} iam create-token did not answer within ${Math.round(quietMs / 1000)} s (quiet mode). ` +
+          `Check that yc is installed and the network works: ${cli}`
       this.lastError = new YcTimeoutError(reason, interactive)
       this.host.emit({
         type: "auth.failed",
@@ -399,7 +399,7 @@ export class TokenManager {
     if (code !== 0 || !token) {
       const reason =
         `Yandex AI Studio: ${cli} ` +
-        `завершился с кодом ${code}${stderr.trim() ? `: ${stderr.trim().slice(0, 500)}` : ""}`
+        `exited with code ${code}${stderr.trim() ? `: ${stderr.trim().slice(0, 500)}` : ""}`
       this.lastError = new YcExitError(reason, code, stderr)
       this.host.emit({ type: "auth.failed", profile: this.profile, reason, timedOut: false })
       throw this.lastError
