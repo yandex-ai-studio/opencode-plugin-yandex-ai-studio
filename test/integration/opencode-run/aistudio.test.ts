@@ -145,11 +145,11 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     expect(result.stdout.trim()).toBe("pong")
 
     expect(ycCalls()).toEqual(["config get folder-id", "iam create-token"])
-    // The subscriptions are read first; the catalog follows with its folder.
+    // The subscriptions are read first; then the usage and the catalog follow with their folder.
     expect(studio.requests.slice(0, 3).map((request) => request.path)).toEqual([
       "/v1/subscriptions",
-      "/v1/models-codex",
       "/v1/api/codex/usage",
+      "/v1/models-codex",
     ])
     expect(requestsTo("/models-codex")[0].headers["x-folder-id"]).toBe(FOLDER)
     expect(mainChats()[0].headers.authorization).toBe(`Bearer ${TOKEN}`)

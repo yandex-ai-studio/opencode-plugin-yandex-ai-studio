@@ -48,9 +48,9 @@ async function until(what: string, predicate: () => boolean): Promise<void> {
 }
 
 /** Answers like AI Studio: recorded responses, with per-test overrides by path. */
-type Overrides = Record<string, (call: HttpCall) => Reply>
+type Overrides = Record<string, (call: HttpCall) => Reply | Promise<Reply>>
 function aiStudio(overrides: Overrides) {
-  return (call: HttpCall): Reply => {
+  return (call: HttpCall): Reply | Promise<Reply> => {
     // Paths are relative to the endpoint: "/models-codex", "/api/codex/usage", ... .
     const path = call.url.slice(ENDPOINT.length)
     const override = overrides[path]
@@ -226,13 +226,32 @@ describe("setup()", () => {
     // The first registration runs before the discovery; the reload brings the header.
     expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    // The usage is asked for before the catalog and does not wait for it.
     expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual([
       "/subscriptions",
-      "/models-codex",
       "/api/codex/usage",
+      "/models-codex",
     ])
     expect(consoleOutput.log.join("\n")).toContain(`folder-id from the subscription ${FOLDER}`)
   })
+
+  test("the usage is asked for without waiting for the model catalog", async () => {
+    // The catalog answers after a second: the indicator in the footer must not wait for that.
+    const asked: Record<string, number> = {}
+    overrides["/models-codex"] = async () => {
+      asked.catalog = performance.now()
+      await sleep(1_000)
+      return { body: fixture("models-codex.json") }
+    }
+    overrides["/api/codex/usage"] = () => {
+      asked.usage = performance.now()
+      return { body: fixture("usage.json") }
+    }
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect((await context.handlers.usage(undefined as never)) as DebugReport["usage"]).toMatchObject({ planType: "enterprise" })
+    expect(asked.usage - asked.catalog).toBeLessThan(500)
+  }, 10_000)
 
   test("several subscriptions are reported, the first one wins", async () => {
     overrides["/subscriptions"] = () => ({

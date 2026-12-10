@@ -506,10 +506,12 @@ export default Plugin.define({
               "warning",
             )
           }
+          // The usage is asked for first and is not waited for: the indicator
+          // must not depend on how fast the model catalog answers.
+          void refreshUsage()
           if (codexModelsEndpoint !== undefined && Date.now() - inventory.checkedAt > modelsCacheMs) {
             await refreshModels()
           }
-          void refreshUsage()
           await ctx.provider.reload()
         })
         .catch((err: Error) => {
@@ -567,10 +569,9 @@ export default Plugin.define({
       refreshIntervalMs,
     )
 
-    // ---- periodic usage snapshot: keeps the TUI footer alive after restarts
-    // (the TUI part starts with an empty signal and learns the snapshot only
-    // from usage.updated events; force-emit every few minutes so a reloaded
-    // TUI recovers quickly without waiting for the next token tick) ----
+    // ---- periodic usage snapshot: the quota changes while the application
+    // runs, so the snapshot is fetched again and again and every fetch is sent
+    // as an event, however old the cached one is ----
     const usageTimer =
       usageEndpoint === undefined ? undefined : setInterval(() => void refreshUsage(true), 5 * 60_000)
 

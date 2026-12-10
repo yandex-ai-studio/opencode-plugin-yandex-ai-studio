@@ -60,6 +60,15 @@ export const DEBUG_RETRY_LIMIT_MS = 20_000
 /** The outcome of `withRetries`: the value, or the text of the last error. */
 export type Attempt<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string }
 
+/** How a wait asks: how long in total, with which pauses, and whether what waits is still there. */
+export interface WaitOptions {
+  readonly limitMs?: number
+  readonly pausesMs?: readonly number[]
+  readonly sleep?: (ms: number) => Promise<void>
+  readonly now?: () => number
+  readonly alive?: () => boolean
+}
+
 /**
  * Runs `load` and, when it fails, runs it again after a growing pause.
  *
@@ -70,13 +79,7 @@ export type Attempt<T> = { readonly ok: true; readonly value: T } | { readonly o
  */
 export async function withRetries<T>(
   load: () => Promise<T>,
-  options: {
-    readonly limitMs?: number
-    readonly pausesMs?: readonly number[]
-    readonly sleep?: (ms: number) => Promise<void>
-    readonly now?: () => number
-    readonly alive?: () => boolean
-  } = {},
+  options: WaitOptions = {},
 ): Promise<Attempt<T>> {
   const limitMs = options.limitMs ?? DEBUG_RETRY_LIMIT_MS
   const pausesMs = options.pausesMs ?? DEBUG_RETRY_PAUSES_MS
@@ -95,6 +98,43 @@ export async function withRetries<T>(
     if (!alive() || now() + pauseMs - startedAt > limitMs) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+    await sleep(pauseMs)
+  }
+}
+
+// ---- the footer indicator when the interface part starts ----
+
+/** The pauses between the asks for the usage; the last one is repeated. */
+export const USAGE_POLL_PAUSES_MS: readonly number[] = [500, 1_000, 2_000]
+/** How long to keep asking in total; after that the footer waits for the event alone. */
+export const USAGE_POLL_LIMIT_MS = 15_000
+
+/**
+ * The footer learns the usage from an event, and an event is not repeated:
+ * when the interface part starts after the server part has sent it (a new
+ * window, a reload of the plugin), the indicator would stay empty until the
+ * next fetch. So the current snapshot is asked for until it is there. The
+ * server part may still be loading, so an ask that fails counts as "not yet".
+ * After `limitMs` in total `undefined` is returned. Nothing more is run once
+ * `alive` says the part is gone.
+ */
+export async function askUntil<T>(ask: () => Promise<T | null | undefined>, options: WaitOptions = {}): Promise<T | undefined> {
+  const limitMs = options.limitMs ?? USAGE_POLL_LIMIT_MS
+  const pausesMs = options.pausesMs ?? USAGE_POLL_PAUSES_MS
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  const alive = options.alive ?? (() => true)
+  const startedAt = now()
+  for (let attempt = 0; ; attempt++) {
+    let value: T | null | undefined
+    try {
+      value = await ask()
+    } catch {
+      // Not yet: the same for the footer as no snapshot.
+    }
+    if (value !== null && value !== undefined) return value
+    const pauseMs = pausesMs[Math.min(attempt, pausesMs.length - 1)]
+    if (!alive() || now() + pauseMs - startedAt > limitMs) return undefined
     await sleep(pauseMs)
   }
 }
