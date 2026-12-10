@@ -162,8 +162,9 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    const toast = await screen.waitFor("YC[100%/35%]")
-    expect(toast.some((line) => line.includes("Limit reached!"))).toBe(true)
+    // The indicator shows the same numbers from the start, so the toast is waited for by its own words.
+    const toast = await screen.waitFor("Limit reached!")
     expect(toast.some((line) => line.includes("5h window: 100%"))).toBe(true)
+    await screen.waitFor("YC[100%/35%]")
   }, TIMEOUT)
 })
