@@ -61,13 +61,22 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
 
-  test("/yc-usage shows the quota as a toast and in the status line", async () => {
+  test("/yc-usage opens a window with the quota, and c copies it", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    const toast = await screen.waitFor("Yandex AI Studio")
-    expect(toast.some((line) => line.includes("5h window: 29%"))).toBe(true)
-    expect(toast.some((line) => line.includes("7d window: 35%"))).toBe(true)
+    // A window, not a toast: it has the title and the keys, and it stays.
+    const window = await screen.waitFor("Yandex AI Studio: usage")
+    expect(window.some((line) => /Plan\s+enterprise/.test(line))).toBe(true)
+    expect(window.some((line) => /5h window\s+29%/.test(line))).toBe(true)
+    expect(window.some((line) => /7d window\s+35%/.test(line))).toBe(true)
+    expect(window.some((line) => /copy\s+c$/.test(line))).toBe(true)
+
+    screen.write("c")
+    await screen.waitFor("✓ copied")
+    expect(screen.copied()).toHaveLength(1)
+    expect(screen.copied()[0]).toContain("5h window: 29%")
+    expect(screen.copied()[0]).toContain("Plan: enterprise")
 
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
@@ -145,8 +154,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    const toast = await screen.waitFor("Yandex AI Studio")
-    expect(toast.some((line) => line.includes("5h window: 85%"))).toBe(true)
+    const window = await screen.waitFor("Yandex AI Studio: usage")
+    expect(window.some((line) => /5h window\s+85%/.test(line))).toBe(true)
     await screen.waitFor("YC[85%/35%]")
   }, TIMEOUT)
 
@@ -162,9 +171,11 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    // The indicator shows the same numbers from the start, so the toast is waited for by its own words.
-    const toast = await screen.waitFor("Limit reached!")
-    expect(toast.some((line) => line.includes("5h window: 100%"))).toBe(true)
+    // The window is waited for by its title: the indicator shows the same numbers from the start,
+    // and a toast says the same words. In the window a value follows the name without a colon.
+    const window = await screen.waitFor("Yandex AI Studio: usage")
+    expect(window.some((line) => /5h window\s+100%/.test(line))).toBe(true)
+    expect(window.some((line) => /Limit reached!\s*$/.test(line))).toBe(true)
     await screen.waitFor("YC[100%/35%]")
   }, TIMEOUT)
 })

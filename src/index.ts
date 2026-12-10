@@ -1,7 +1,7 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
-import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
+import { type UsageRefresh, YandexAuth } from "./rpc.js"
 import {
   cleanYcEnv,
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -185,6 +185,19 @@ export default Plugin.define({
         return out
       },
       usage: async () => usage.snapshot ?? null,
+      /** Asks the API for the quota right now, for the window of `/yc-usage`. */
+      refreshUsage: async (): Promise<UsageRefresh> => {
+        await refreshUsage(true)
+        const snapshot = usage.snapshot
+        if (snapshot !== undefined) return { usage: { ...snapshot, checkedAt: usage.checkedAt }, error: null }
+        // Why there is no snapshot, when the plugin knows.
+        const reason =
+          usage.error ??
+          (usageEndpoint === undefined
+            ? "the usage endpoint is switched off"
+            : "there is no token to ask with; sign in with the /yc-auth command")
+        return { usage: null, error: `Could not get the usage data: ${reason}` }
+      },
       debug: async () => {
         const status = manager.status()
         const token = manager.peek()
@@ -288,7 +301,13 @@ export default Plugin.define({
         ? undefined
         : o.usageEndpoint ?? `${baseURL.replace(/\/+$/, "")}/api/codex/usage`
     const usageCacheMs = 60_000
-    const usage = { snapshot: undefined as CodexUsage | undefined, checkedAt: 0, inflight: undefined as Promise<void> | undefined }
+    const usage = {
+      snapshot: undefined as CodexUsage | undefined,
+      checkedAt: 0,
+      inflight: undefined as Promise<void> | undefined,
+      /** Why the last fetch failed, when it did; for the window of `/yc-usage`. */
+      error: undefined as string | undefined,
+    }
     const refreshUsage = (force = false) => {
       if (usageEndpoint === undefined) return Promise.resolve()
       if (!force && Date.now() - usage.checkedAt < usageCacheMs) return Promise.resolve()
@@ -299,10 +318,12 @@ export default Plugin.define({
           const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId })
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
+          usage.error = undefined
           await rpc.events.emit("usage.updated", snapshot as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
           console.warn("yandex-ai-studio: usage fetch failed:", (err as Error).message)
+          usage.error = (err as Error).message
         } finally {
           usage.inflight = undefined
         }
@@ -615,50 +636,6 @@ export default Plugin.define({
         event.decision = { retry: false }
         console.error("yandex-ai-studio: refresh during retry failed:", (err as Error).message)
       }
-    })
-
-    // ---- /yc-usage command: subscription quota snapshot ----
-    const fmtReset = (resetAt?: number) => {
-      if (!resetAt) return ""
-      const seconds = Math.max(0, Math.round((resetAt - Date.now()) / 1000))
-      const d = Math.floor(seconds / 86400)
-      const h = Math.floor((seconds % 86400) / 3600)
-      const m = Math.floor((seconds % 3600) / 60)
-      const rel =
-        d > 0 ? `${d} d ${h} h` : h > 0 ? `${h} h ${m} min` : `${m} min`
-      return `, resets in ${rel}`
-    }
-    const fmtWindow = (label: string, percent: number, resetAt?: number) => `${label}: ${percent}%${fmtReset(resetAt)}`
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "yc-usage",
-        description: "Show Yandex AI Studio subscription usage and rate limits",
-        execute: async () => {
-          try {
-            await refreshUsage(true)
-            const u = usage.snapshot
-            if (!u) {
-              await report("Could not get the usage data", "error")
-              return
-            }
-            const warn = u.limitReached ? "⚠️ Limit reached!\n" : ""
-            const text =
-              `📊 Yandex AI Studio (plan ${u.planType})\n` +
-              warn +
-              fmtWindow("5h window", u.primaryPercent, u.primaryResetAt) +
-              "\n" +
-              fmtWindow("7d window", u.secondaryPercent, u.secondaryResetAt)
-            const variant = u.limitReached
-              ? "error"
-              : u.primaryPercent >= QUOTA_WARN_PERCENT || u.secondaryPercent >= QUOTA_WARN_PERCENT
-                ? "warning"
-                : "success"
-            await report(text, variant)
-          } catch (err) {
-            await report(`Could not get the usage: ${(err as Error).message}`, "error")
-          }
-        },
-      })
     })
 
     // ---- /yc-auth command: manual forced refresh ----

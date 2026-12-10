@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
-import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport } from "./rpc.js"
+import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport, type UsageRefresh } from "./rpc.js"
 import { DebugDialog } from "./tui-debug.js"
+import { UsageDialog } from "./tui-usage.js"
 import {
   authSucceededMessage,
   authWaitingMessage,
@@ -19,6 +20,8 @@ import {
  * - OS notification when `yc` opens the browser (you might be in another window)
  * - toast on waiting / success / failure / rate limit
  * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise
+ * - `/yc-usage` (and the same command in the command palette): a window with
+ *   the plan of the subscription and both quota windows
  * - `/yc-debug` (and the same command in the command palette): a window with
  *   what the plugin received, the token state, the models and the quota
  */
@@ -91,7 +94,7 @@ export default Plugin.define({
       }
     })
 
-    // /yc-usage and /yc-auth results: a toast, not a synthetic session message,
+    // The result of /yc-auth: a toast, not a synthetic session message,
     // so the report never becomes a prompt the agent answers to.
     const stopReport = auth.events.on("usage.report", (event) => {
       const data = event.data as { text: string; variant: "info" | "success" | "warning" | "error" }
@@ -129,8 +132,8 @@ export default Plugin.define({
     context.ui.slot({ append: "home.footer.status", render: renderStatus })
     context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
 
-    // The debug window. One command serves two places: `/yc-debug` in the
-    // prompt and the command palette (Ctrl+P).
+    // The windows. Each command serves two places: `/yc-…` in the prompt
+    // and the command palette (Ctrl+P).
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -144,6 +147,20 @@ export default Plugin.define({
           run() {
             context.ui.dialog.show(() => <DebugDialog context={context} load={() => auth.debug({}) as Promise<DebugReport>} />)
             context.ui.dialog.set({ size: "xlarge" })
+          },
+        },
+        {
+          id: "yandex-ai-studio.usage",
+          title: "Yandex AI Studio: usage",
+          description: "Show Yandex AI Studio subscription usage and rate limits",
+          group: "Yandex AI Studio",
+          slash: { name: "yc-usage" },
+          palette: true,
+          run() {
+            context.ui.dialog.show(() => (
+              <UsageDialog context={context} load={() => auth.refreshUsage({}) as Promise<UsageRefresh>} />
+            ))
+            context.ui.dialog.set({ size: "large" })
           },
         },
       ],

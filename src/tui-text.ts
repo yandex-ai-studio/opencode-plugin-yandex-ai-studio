@@ -1,4 +1,4 @@
-import { QUOTA_WARN_PERCENT, type DebugReport } from "./rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport, type UsageRefresh } from "./rpc.js"
 
 /**
  * Texts of the TUI part (toasts and footer), kept apart from the JSX so they
@@ -153,7 +153,7 @@ export function agoText(at: number, now = Date.now()): string {
 }
 
 /** One line of the `/yc-debug` window: a heading, or a named value. */
-export interface DebugLine {
+export interface WindowLine {
   readonly kind: "heading" | "row"
   /** The name of the value; empty for a heading or a line without a name. */
   readonly label: string
@@ -162,8 +162,8 @@ export interface DebugLine {
   readonly feedback?: Feedback
 }
 
-const heading = (text: string): DebugLine => ({ kind: "heading", label: "", text })
-const row = (label: string, text: string, feedback?: Feedback): DebugLine => ({ kind: "row", label, text, feedback })
+const heading = (text: string): WindowLine => ({ kind: "heading", label: "", text })
+const row = (label: string, text: string, feedback?: Feedback): WindowLine => ({ kind: "row", label, text, feedback })
 
 const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
   valid: { text: "valid", feedback: "success" },
@@ -201,7 +201,7 @@ const listText = (models: DebugReport["models"], now: number) =>
  * other sections hold what the plugin found out while running: the folder,
  * the token, the models and the quota.
  */
-export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
+export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] {
   const { folder } = report.subscription
   const { token, models } = report
   const entries = Object.entries(report.options ?? {})
@@ -242,10 +242,59 @@ export function debugLines(report: DebugReport, now = Date.now()): DebugLine[] {
   ]
 }
 
-/** The window as plain text, for `copy c`: a heading on its own line, a row as "name: value". */
-export function debugText(report: DebugReport, now = Date.now()): string {
-  return debugLines(report, now)
+/** Lines as plain text: a heading on its own line, a row as "name: value". */
+const linesText = (lines: readonly WindowLine[]) =>
+  lines
     .map((line) => (line.kind === "heading" ? `\n${line.text}` : `  ${line.label === "" ? "" : `${line.label}: `}${line.text}`))
     .join("\n")
     .trim()
+
+/** The window of `/yc-debug` as plain text, for `copy c`. */
+export function debugText(report: DebugReport, now = Date.now()): string {
+  return linesText(debugLines(report, now))
+}
+
+// ---- the `/yc-usage` window ----
+
+/** When a quota window resets: "resets in 1 h 5 min"; empty when the time is not known. */
+export function resetText(resetAt: number | undefined, now = Date.now()): string {
+  if (resetAt === undefined) return ""
+  const seconds = Math.max(0, Math.round((resetAt - now) / 1000))
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  const left = d > 0 ? `${d} d ${h} h` : h > 0 ? `${h} h ${m} min` : `${m} min`
+  return `resets in ${left}`
+}
+
+/**
+ * The lines of the window of `/yc-usage`: the plan, both quota windows with
+ * the time left before each one resets, and when the numbers were taken.
+ * A window from the warning threshold on is a warning, an exhausted limit an
+ * error: the meanings the toasts of the plugin have.
+ */
+export function usageLines(result: UsageRefresh | undefined, now = Date.now()): WindowLine[] {
+  if (result === undefined) return []
+  if (result.usage === null) return [row("", result.error, "error")]
+  const usage = result.usage
+  const feedback = (percent: number): Feedback | undefined =>
+    usage.limitReached ? "error" : percent >= QUOTA_WARN_PERCENT ? "warning" : undefined
+  const window = (label: string, percent: number, resetAt: number | undefined): WindowLine => {
+    const reset = resetText(resetAt, now)
+    return row(label, reset === "" ? `${percent}%` : `${percent}%, ${reset}`, feedback(percent))
+  }
+  return [
+    row("Plan", usage.planType),
+    window("5h window", usage.primaryPercent, usage.primaryResetAt),
+    window("7d window", usage.secondaryPercent, usage.secondaryResetAt),
+    // No icon before the words: the renderer of OpenCode leaves an empty column after one.
+    ...(usage.limitReached ? [row("", "Limit reached!", "error")] : []),
+    // The numbers can be old when the API did not answer just now.
+    row("Updated", agoText(usage.checkedAt, now)),
+  ]
+}
+
+/** The window of `/yc-usage` as plain text, for `copy c`. */
+export function usageText(result: UsageRefresh, now = Date.now()): string {
+  return linesText(usageLines(result, now))
 }
