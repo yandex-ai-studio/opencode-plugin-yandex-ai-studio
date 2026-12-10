@@ -20,11 +20,11 @@
 
 ## Список моделей (`src/models.ts`)
 
-Мердж двух листингов (кэш 10 минут, single-flight, последний успешный инвентарь переживает сбои):
+Модели приходят из одного места — кураторского каталога `GET {baseURL}/models-codex` (folder в `x-folder-id`); кэш 10 минут, single-flight, последний успешный инвентарь переживает сбои. Сырой листинг `GET {baseURL}/models` больше не запрашивается.
 
-- **кураторский codex-каталог** `GET {baseURL}/models-codex` (folder в `x-folder-id`): только чат-модели, готовые `display_name`, реальный `context_window`, признак image-входа; записи с `visibility != "list"` или `supported_in_api == false` отбрасываются;
-- **raw-листинг** `GET {baseURL}/models` (folder в `OpenAI-Project`): id вида `gpt://<folder>/<slug>/latest`, фильтр `modelPrefixes`.
-- Если slug есть в обоих — побеждает codex-инфо (имя/контекст/vision), modelID берётся точный из raw-листинга; модели только из raw-листинга добавляются с коротким именем. Опция `models` накладывается поверх и имеет приоритет.
+- Каталог отдаёт только slug; id модели собирается как `gpt://<folder>/<slug>/latest`.
+- Из каталога берутся готовые `display_name`, реальный `context_window`, признак image-входа и thinking-effort уровни. Записи с `visibility != "list"` или `supported_in_api == false` отбрасываются.
+- Опция `models` накладывается поверх каталога и имеет приоритет.
 
 ### Thinking efforts
 

@@ -81,7 +81,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, report)).toEqual([])
     const full = {
       ...report,
-      options: { profile: "sandbox", modelPrefixes: ["gpt://"], usageEndpoint: null },
+      options: { profile: "sandbox", models: ["gpt://a/latest"], usageEndpoint: null },
       subscription: {
         folder: { id: "b1g", source: "yc" },
         selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
