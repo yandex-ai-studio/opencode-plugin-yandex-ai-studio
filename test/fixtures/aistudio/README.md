@@ -7,7 +7,6 @@ unit-тесты и поддельный сервер в `test/integration/openco
 |---|---|
 | `subscriptions.json` | `GET /v1/subscriptions` |
 | `models-codex.json` | `GET /v1/models-codex` |
-| `models.json` | `GET /v1/models` |
 | `usage.json` | `GET /v1/api/codex/usage` |
 | `chat.txt` | `POST /v1/chat/completions` (поток событий) |
 

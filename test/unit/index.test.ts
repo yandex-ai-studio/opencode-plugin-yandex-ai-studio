@@ -60,8 +60,6 @@ function aiStudio(overrides: Overrides) {
         return { body: fixture("subscriptions.json") }
       case "/models-codex":
         return { body: fixture("models-codex.json") }
-      case "/models":
-        return { body: fixture("models.json") }
       case "/api/codex/usage":
         return { body: fixture("usage.json") }
       default:
@@ -158,14 +156,11 @@ describe("setup()", () => {
       headers: { "OpenAI-Project": FOLDER },
     })
 
-    // Every chat-capable (`gpt://`) id of the raw listing is exposed, the curated
-    // ones with the catalog's metadata; embedding models (`emb://`) are left out.
+    // Only the catalog is asked, and its models are exposed with the metadata of the catalog.
     const ids = provider.models.map((m) => String(m.id))
-    const remote = (fixture("models.json") as { data: { id: string }[] }).data.map((m) => m.id)
-    const chatIds = remote.filter((id) => id.startsWith("gpt://"))
-    expect(chatIds.length).toBeGreaterThan(4)
-    expect(ids).toHaveLength(chatIds.length)
-    expect(ids).toEqual(expect.arrayContaining(chatIds))
+    const catalog = (fixture("models-codex.json") as { models: { slug: string }[] }).models
+    expect(catalog.length).toBeGreaterThan(0)
+    expect(ids).toEqual(catalog.map((m) => `gpt://${FOLDER}/${m.slug}/latest`))
     const glm = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/glm-5.4/latest`)!
     expect(glm.name).toBe("GLM 5.4")
     expect(glm.capabilities.input).toEqual(["text", "image"])
@@ -178,16 +173,13 @@ describe("setup()", () => {
     const flash = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/aliceai-llm-flash/latest`)!
     expect(flash.name).toBe("Alice AI LLM Flash")
     expect(flash.limit.context).toBe(65_536)
-    // Models missing from the catalog are named by the short form of their id.
-    const extra = provider.models.find((m) => String(m.id) === `gpt://${FOLDER}/aliceai-llm/latest`)!
-    expect(extra.name).toBe("aliceai-llm")
 
     expect(http.calls.map((c) => c.url).sort()).toEqual(
-      ["/models-codex", "/models", "/api/codex/usage"].map((path) => ENDPOINT + path).sort(),
+      ["/models-codex", "/api/codex/usage"].map((path) => ENDPOINT + path).sort(),
     )
     for (const call of http.calls) expect(call.headers.authorization).toBe(`Bearer ${STORED}`)
     expect(http.calls.find((c) => c.url.endsWith("/models-codex"))!.headers["x-folder-id"]).toBe(FOLDER)
-    expect(http.calls.find((c) => c.url.endsWith("/models"))!.headers["openai-project"]).toBe(FOLDER)
+    expect(http.calls.find((c) => c.url.endsWith("/models-codex"))!.headers["openai-project"]).toBeUndefined()
 
     const usage = await context.handlers.usage(undefined as never)
     expect(context.emitted).toContainEqual({ name: "usage.updated", payload: usage })
@@ -234,7 +226,11 @@ describe("setup()", () => {
     // The first registration runs before the discovery; the reload brings the header.
     expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
-    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/models-codex", "/models", "/api/codex/usage"])
+    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual([
+      "/subscriptions",
+      "/models-codex",
+      "/api/codex/usage",
+    ])
     expect(consoleOutput.log.join("\n")).toContain(`folder-id from the subscription ${FOLDER}`)
   })
 
@@ -278,15 +274,15 @@ describe("setup()", () => {
     expect(reports(context, "error")[0]).toContain("set folderId")
   })
 
-  test("disabled listings leave only the configured models and no requests are made", async () => {
+  test("a disabled listing leaves only the configured models and no requests are made", async () => {
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, modelsEndpoint: null, usageEndpoint: null, subscriptionsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, usageEndpoint: null, subscriptionsEndpoint: null },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
     expect(http.calls).toHaveLength(0)
     expect(lastProvider(context).models).toEqual([])
-    expect(consoleOutput.warn.join("\n")).toContain("both listings are switched off")
+    expect(consoleOutput.warn.join("\n")).toContain("the listing is switched off")
     expect(context.handlers.usage).toBeDefined()
   })
 
@@ -302,7 +298,7 @@ describe("setup()", () => {
     expect(consoleOutput.error.join("\n")).toContain("token refresh failed")
   })
 
-  test.skipIf(!POSIX)("a 401 from the listings forces a new `yc` login and retries with the fresh token", async () => {
+  test.skipIf(!POSIX)("a 401 from the listing forces a new `yc` login and retries with the fresh token", async () => {
     const stale = "t0ken-stale-0123456789-abcdef"
     const fresh = "t0ken-fresh-0123456789-abcdef"
     const ycLog = join(temp, "yc-401.log")
@@ -311,7 +307,6 @@ describe("setup()", () => {
     const rejectStale = (call: HttpCall): Reply =>
       call.headers.authorization === `Bearer ${stale}` ? { status: 401, body: "token expired" } : { body: fixture("models-codex.json") }
     overrides["/models-codex"] = rejectStale
-    overrides["/models"] = rejectStale
     const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC }, { [STORAGE_KEY]: storedState(stale) })
     await settle(context)
 
@@ -403,7 +398,7 @@ describe("/yc-usage", () => {
   async function usageReport(answer: Reply): Promise<{ text: string; variant: string }> {
     overrides["/api/codex/usage"] = () => answer
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, modelsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
@@ -451,7 +446,7 @@ describe("/yc-usage", () => {
 
   test("reports when there is no snapshot", async () => {
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, codexModelsEndpoint: null },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
@@ -523,7 +518,7 @@ describe("the debug method", () => {
     expect(report.token).toEqual({ state: "missing", refreshing: false })
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
-    expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null, modelsEndpoint: null })
+    expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
     expect(report.usage).toBeNull()
   })
@@ -669,7 +664,8 @@ describe("the saved model list", () => {
     expect(record).toMatchObject({ baseURL: BASE, providerID: "yandex-ai-studio", folderId: FOLDER })
     expect(Date.now() - record.checkedAt).toBeLessThan(MINUTE_MS)
     const ids = record.models.map((m) => m.id)
-    expect(ids.length).toBeGreaterThan(4)
+    // Every model of the catalog is saved.
+    expect(ids).toHaveLength((fixture("models-codex.json") as { models: unknown[] }).models.length)
     // Every id of the list is the id of a model the provider offers.
     for (const id of ids) expect(id).toMatch(/^gpt:\/\//)
     expect(record.models.map((m) => m.modelID)).toEqual(ids)
@@ -701,7 +697,6 @@ describe("the saved model list", () => {
     savedList(storage).checkedAt = Date.now() - 11 * MINUTE_MS
     const before = structuredClone(savedList(storage))
     overrides["/models-codex"] = noListing
-    overrides["/models"] = noListing
     const context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
     await settle(context)
     expect(pathsCalled()).toContain("/models-codex")

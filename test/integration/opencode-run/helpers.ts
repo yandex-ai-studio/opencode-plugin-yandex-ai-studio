@@ -88,7 +88,6 @@ export function startFakeStudio(
       const files: Record<string, string> = {
         "/v1/subscriptions": "subscriptions.json",
         "/v1/models-codex": "models-codex.json",
-        "/v1/models": "models.json",
         "/v1/api/codex/usage": "usage.json",
       }
       const file = files[path]

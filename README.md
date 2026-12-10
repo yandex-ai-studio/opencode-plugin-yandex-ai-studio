@@ -3,7 +3,7 @@
 [OpenCode](https://opencode.ai) plugin: провайдер **Yandex AI Studio** (OpenAI-compatible API) с автоматическим обновлением IAM-токена через `yc iam create-token` (без опции `profile` — без `--profile`).
 
 **Что даёт:**
-- провайдер с живым списком моделей (кураторский codex-каталог + raw-листинг), thinking-effort варианты (`#high`, `#none`, …);
+- провайдер с живым списком моделей (кураторский каталог `/models-codex`), thinking-effort варианты (`#high`, `#none`, …);
 - IAM-токен сам обновляется (quiet и интерактивный браузерный вход — с тостами и OS-нотификациями);
 - квоты подписки: футер `YC[5ч%/7д%]`, команда `/yc-usage`, умный 429-retry по времени сброса окна;
 - self-heal по 401/403 (перезапуск `yc` и повтор);
@@ -13,7 +13,7 @@
 - `/yc-usage` — сводка по квотам подписки (план, % окна 5ч/7д, относительное время сброса) — тост: success при норме, warning при ≥80% окна, error при исчерпанном лимите.
 - `/yc-debug` — окно с отладочными сведениями: настройки, которые плагин получил; выбранная подписка со всеми полями, которые дал `/subscriptions` (включая folder и его источник), её план и квоту; состояние токена; модели. `c` копирует содержимое окна как текст. В карусели команд (Ctrl+P) то же окно открывается по имени "Yandex AI Studio: debug". Токен показывается началом и длиной, целиком — никогда.
 
-Как это устроено внутри (transport, self-heal, merge листингов, UX-контракт) — в [ARCHITECTURE.md](./ARCHITECTURE.md); подводные камни платформы OpenCode — в [AGENTS.md](./AGENTS.md).
+Как это устроено внутри (transport, self-heal, список моделей, UX-контракт) — в [ARCHITECTURE.md](./ARCHITECTURE.md); подводные камни платформы OpenCode — в [AGENTS.md](./AGENTS.md).
 
 ## Конфигурация
 
@@ -54,7 +54,7 @@ OpenCode скрывает провайдеров, не входящих в `enab
 ```sh
 opencode service restart
 opencode plugin list        # yandex-ai-studio  local  .../index.ts
-opencode models             # yandex-ai-studio/... — модель из листинга /v1/models
+opencode models             # yandex-ai-studio/... — модель из каталога /v1/models-codex
 ```
 
 Проверить credentials можно командой `/yc-auth` в TUI (принудительный refresh, результат — тост).
@@ -77,12 +77,10 @@ opencode models             # yandex-ai-studio/... — модель из лис�
 | `codexModelsEndpoint` | `{baseURL}/models-codex` | ручка кураторского каталога (`x-folder-id`; `null` — отключить) |
 | `usageEndpoint` | `{baseURL}/api/codex/usage` | ручка квот подписки (`x-folder-id`; кэш 60 с) |
 | `subscriptionsEndpoint` | `{baseURL}/subscriptions` | подписки пользователя (Bearer, без folder-хедера); авто-резолв folderId по первой подписке; `null` — отключить |
-| `modelsEndpoint` | `{baseURL}/models` | ручка raw-листинга OpenAI (`OpenAI-Project`; `null` — отключить) |
-| `modelPrefixes` | `["gpt://"]` | фильтр raw-листинга: остаются только чат-совместимые `gpt://` id (эмбеддеры `emb://` и пр. отсекаются) |
 | `modelsCacheMs` | `600000` | срок жизни инвентаря моделей |
 | `providerID` | `"yandex-ai-studio"` | id провайдера в OpenCode |
 | `folderId` | опция → первая подписка → профиль yc | folder id для заголовка `OpenAI-Project`; явно нужен только при нескольких подписках |
-| `models` | `[]` (только листинг) | модели поверх листинга (`string` или `{id, name, context}`) |
+| `models` | `[]` (только каталог) | модели поверх каталога (`string` или `{id, name, context}`) |
 | `ycBin` | `"yc"` | путь к бинарнику `yc` |
 | `quietTimeoutMs` | `10000` | таймаут quiet-режима |
 | `interactiveTimeoutMs` | `300000` | таймаут браузерной авторизации (5 мин) |

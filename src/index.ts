@@ -1,6 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
-import { fetchCodexModels, fetchCodexUsage, fetchModels, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
+import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
 import {
   cleanYcEnv,
@@ -30,21 +30,12 @@ export interface Options {
   /** Path to the `yc` binary (default: `yc` from PATH). */
   ycBin?: string
   /**
-   * Codex catalog endpoint (`GET /v1/models-codex`, folder via `x-folder-id`).
-   * `null` disables remote listing; the `models` option is then used as-is.
+   * Model catalog endpoint (`GET /v1/models-codex`, folder via `x-folder-id`).
+   * `null` disables the listing; the `models` option is then used as-is.
    */
   codexModelsEndpoint?: string | null
-  /**
-   * Raw OpenAI-compatible listing endpoint (`GET /v1/models`, folder via
-   * `OpenAI-Project`). Merged with the curated catalog: codex info wins for
-   * models present in both, the rest is added from here (filtered by
-   * `modelPrefixes`).
-   */
-  modelsEndpoint?: string | null
   /** How long a fetched model list stays valid. */
   modelsCacheMs?: number
-  /** Filter for the raw OpenAI listing: only ids with one of these prefixes. */
-  modelPrefixes?: string[]
   /** Subscription usage/rate-limit endpoint (`GET /api/codex/usage`). `null` disables quota tracking. */
   usageEndpoint?: string | null
   /**
@@ -66,16 +57,8 @@ export interface Options {
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
 const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
-/** In the raw OpenAI listing only `gpt://` ids are chat-capable. */
-const DEFAULT_MODEL_PREFIXES = ["gpt://"]
 /** How long setup() may wait for the first model listing (see kickRefresh). */
 const FIRST_LISTING_WAIT_MS = 5_000
-
-/** `gpt://<folder>/<name>/latest` → `<name>`; plain ids pass through. */
-export function shortModelName(id: string): string {
-  const stripped = id.replace(/^[a-z]+:\/\/[^/]+\//, "").replace(/\/latest$/, "")
-  return stripped.length > 0 ? stripped : id
-}
 
 const STORAGE_KEY = "iam-token"
 /**
@@ -297,11 +280,6 @@ export default Plugin.define({
       o.codexModelsEndpoint === null
         ? undefined
         : o.codexModelsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/models-codex`
-    const modelsEndpoint =
-      o.modelsEndpoint === null
-        ? undefined
-        : o.modelsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/models`
-    const modelPrefixes = o.modelPrefixes ?? DEFAULT_MODEL_PREFIXES
     const modelsCacheMs = o.modelsCacheMs ?? DEFAULT_MODELS_CACHE_MS
 
     // ---- usage/rate limits (codex /api/codex/usage) ----
@@ -373,9 +351,9 @@ export default Plugin.define({
       if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
     const refreshModels = () => {
-      if (codexModelsEndpoint === undefined && modelsEndpoint === undefined) return Promise.resolve()
-      // Both listings need the folder (header or URI): without it the API
-      // answers with an error, so skip the round trip and wait for the folder.
+      if (codexModelsEndpoint === undefined) return Promise.resolve()
+      // The listing needs the folder (its header): without it the API answers
+      // with an error, so skip the round trip and wait for the folder.
       if (!folderId) return Promise.resolve()
       inventoryInflight ??= (async () => {
         let token = manager.peek() ?? stored?.token
@@ -389,43 +367,23 @@ export default Plugin.define({
           // 401/403 from YC usually means the cached IAM token is stale even
           // if our TTL math still considers it valid (restored from storage
           // after the real token already expired). Self-heal: force a fresh
-          // `yc iam create-token` and retry both listings once.
-          const fetchAll = async () => {
-            let codex: readonly CodexCatalogModel[] = []
-            if (codexModelsEndpoint !== undefined) {
-              codex = await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder })
-            }
-            let remote: readonly { id: string }[] = []
-            if (modelsEndpoint !== undefined) {
-              remote = await fetchModels(modelsEndpoint, currentToken, { folderId: folder })
-            }
-            return { codex, remote }
-          }
-          let fetched: Awaited<ReturnType<typeof fetchAll>>
+          // `yc iam create-token` and retry the listing once.
+          const fetchCatalog = async () =>
+            allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder }))
+          let curated: readonly CodexCatalogModel[]
           try {
-            fetched = await fetchAll()
+            curated = await fetchCatalog()
           } catch (err) {
-            // 401/403 from YC usually means the cached IAM token is stale even
-            // if our TTL math still considers it valid (restored from storage
-            // after the real token already expired). Self-heal: force a fresh
-            // `yc iam create-token` and retry both listings once.
             if (!(err instanceof ApiHttpError) || (err.status !== 401 && err.status !== 403)) throw err
             token = (await manager.force()).token
             currentToken = token
-            fetched = await fetchAll()
+            curated = await fetchCatalog()
           }
-          const { codex, remote } = fetched
 
-          // Merge: curated codex info wins; raw-listing models not in the
-          // catalog are appended (filtered to chat-capable `gpt://` ids).
-          const exactIds = new Map<string, string>()
-          for (const m of remote) {
-            exactIds.set(shortModelName(m.id), m.id)
-          }
-          const curated = allCodex(codex)
-          const covered = new Set(curated.map((m) => m.slug))
+          // The catalog lists the chat models that can be called via the API;
+          // the option `models` is layered on top of them.
           const catalogModels = curated.map((m) => {
-            const id = exactIds.get(m.slug) ?? m.id
+            const id = m.id
             const model = {
               ...Model.Info.default(providerID, Model.ID.make(id)),
               // Pretty display name from the catalog (already curated).
@@ -451,19 +409,9 @@ export default Plugin.define({
             }
             return model
           })
-          const extraModels = remote
-            .filter((m) => exactIds.get(shortModelName(m.id)) === m.id) // dedup by slug
-            .filter((m) => modelPrefixes.some((p) => m.id.startsWith(p)))
-            .filter((m) => !covered.has(shortModelName(m.id)))
-            .map((m) => ({
-              ...Model.Info.default(providerID, Model.ID.make(m.id)),
-              // gpt://<folder>/<name>/latest → <name>
-              name: shortModelName(m.id),
-            }))
-
           const seen = new Set(configured.map((m) => String(m.id)))
-          if (catalogModels.length + extraModels.length > 0) {
-            inventory.models = [...catalogModels, ...extraModels].filter((m) => !seen.has(String(m.id)))
+          if (catalogModels.length > 0) {
+            inventory.models = catalogModels.filter((m) => !seen.has(String(m.id)))
             inventory.checkedAt = Date.now()
             inventory.folder = folder
             inventory.saved = false
@@ -500,9 +448,9 @@ export default Plugin.define({
     })
 
     // ---- start refresh flow in the background; never block setup() ----
-    if (codexModelsEndpoint === undefined && modelsEndpoint === undefined && configured.length === 0) {
+    if (codexModelsEndpoint === undefined && configured.length === 0) {
       console.warn(
-        "yandex-ai-studio: both listings are switched off (codexModelsEndpoint=null, modelsEndpoint=null) and the models option is empty: the provider has no models",
+        "yandex-ai-studio: the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models",
       )
     }
     const kickRefresh = () =>
@@ -548,7 +496,7 @@ export default Plugin.define({
               }
             }
           }
-          // Without the folder nothing can be fetched (the listings need it),
+          // Without the folder nothing can be fetched (the listing needs it),
           // and the warning below says so: the saved list is not offered either.
           if (!folderId && inventory.folder !== undefined) dropInventory()
           if (!folderId && !folderWarningShown) {
@@ -558,10 +506,7 @@ export default Plugin.define({
               "warning",
             )
           }
-          if (
-            (codexModelsEndpoint !== undefined || modelsEndpoint !== undefined) &&
-            Date.now() - inventory.checkedAt > modelsCacheMs
-          ) {
+          if (codexModelsEndpoint !== undefined && Date.now() - inventory.checkedAt > modelsCacheMs) {
             await refreshModels()
           }
           void refreshUsage()
@@ -572,7 +517,7 @@ export default Plugin.define({
         })
     // `yc` gives the folder in the background: the provider is already
     // registered, and a reload adds the folder to its settings as soon as it is
-    // known. The first round starts after that: the listings need the folder.
+    // known. The first round starts after that: the listing needs the folder.
     const firstRefresh = folderFromYc
       ? folderFromYc
           .then((fromYc) => {
@@ -590,7 +535,7 @@ export default Plugin.define({
     // part and may take minutes) and never for long, because a slow token
     // refresh or an unreachable API must not hold the application back. The
     // refresh itself always continues in the background.
-    if (codexModelsEndpoint !== undefined || modelsEndpoint !== undefined) {
+    if (codexModelsEndpoint !== undefined) {
       let stopWaiting: ReturnType<typeof setTimeout> | undefined
       const limit = new Promise<void>((resolve) => {
         stopWaiting = setTimeout(resolve, FIRST_LISTING_WAIT_MS)
