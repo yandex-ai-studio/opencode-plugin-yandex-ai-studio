@@ -554,3 +554,159 @@ describe("cleanup", () => {
     expect(context.reloads()).toBe(reloads)
   })
 })
+
+// ---- the saved model list ----
+
+const INVENTORY_KEY = "model-inventory"
+const MINUTE_MS = 60_000
+const idsOf = (context: FakeContext) => lastProvider(context).models.map((m) => String(m.id))
+const pathsCalled = () => http.calls.map((c) => c.url.slice(ENDPOINT.length))
+
+type SavedList = { baseURL: string; providerID: string; folderId: string; checkedAt: number; models: { id: string; modelID: string }[] }
+/** The model list as a later run finds it in storage. */
+const savedList = (storage: Record<string, unknown>) => storage[INVENTORY_KEY] as SavedList
+/** The saved list as the plugin of a test has left it. */
+const savedIn = (context: FakeContext) => context.storage.get(INVENTORY_KEY) as SavedList
+
+let afterFirstRun: Promise<Record<string, unknown>> | undefined
+/** A fresh copy of the storage of a run that fetched the model list: what a reload starts from. */
+const storageWithSavedList = async (): Promise<Record<string, unknown>> => {
+  afterFirstRun ??= (async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    return Object.fromEntries(context.storage)
+  })()
+  return structuredClone(await afterFirstRun)
+}
+
+/** A saved list with the ids of `folder` instead of the fixture folder. */
+async function savedListOf(folder: string): Promise<Record<string, unknown>> {
+  const storage = structuredClone(await storageWithSavedList())
+  const record = savedList(storage)
+  record.folderId = folder
+  for (const model of record.models) {
+    model.id = model.id.replace(FOLDER, folder)
+    model.modelID = model.id
+  }
+  return storage
+}
+
+const noListing = (): Reply => ({ status: 500, body: "boom" })
+
+describe("the saved model list", () => {
+  test("is saved after a successful listing", async () => {
+    const storage = await storageWithSavedList()
+    const record = savedList(storage)
+    expect(record).toMatchObject({ baseURL: BASE, providerID: "yandex-ai-studio", folderId: FOLDER })
+    expect(Date.now() - record.checkedAt).toBeLessThan(MINUTE_MS)
+    const ids = record.models.map((m) => m.id)
+    expect(ids.length).toBeGreaterThan(4)
+    // Every id of the list is the id of a model the provider offers.
+    for (const id of ids) expect(id).toMatch(/^gpt:\/\//)
+    expect(record.models.map((m) => m.modelID)).toEqual(ids)
+  })
+
+  test("a fresh list is not fetched again", async () => {
+    const savedIds = savedList(await storageWithSavedList()).models.map((m) => m.id)
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, await storageWithSavedList())
+    expect(idsOf(context)).toEqual(savedIds)
+    await settle(context)
+    expect(idsOf(context)).toEqual(savedIds)
+    expect(pathsCalled()).toEqual(["/api/codex/usage"])
+  })
+
+  test("an older list is offered at once and fetched again", async () => {
+    const storage = await storageWithSavedList()
+    const ids = savedList(storage).models.map((m) => m.id)
+    savedList(storage).checkedAt = Date.now() - 11 * MINUTE_MS
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
+    expect(idsOf(context)).toEqual(ids)
+    await settle(context)
+    expect(pathsCalled()).toContain("/models-codex")
+    expect(savedIn(context).checkedAt).toBeGreaterThan(Date.now() - MINUTE_MS)
+  })
+
+  test("stays with the provider when the listing fails", async () => {
+    const storage = await storageWithSavedList()
+    const ids = savedList(storage).models.map((m) => m.id)
+    savedList(storage).checkedAt = Date.now() - 11 * MINUTE_MS
+    const before = structuredClone(savedList(storage))
+    overrides["/models-codex"] = noListing
+    overrides["/models"] = noListing
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
+    await settle(context)
+    expect(pathsCalled()).toContain("/models-codex")
+    expect(consoleOutput.error.join("\n")).toContain("model catalog failed")
+    expect(idsOf(context)).toEqual(ids)
+    // The failed round leaves the saved list as it was.
+    expect(savedIn(context)).toEqual(before)
+  })
+
+  test("is not used for another base URL, provider or folder", async () => {
+    for (const options of [{ baseURL: "https://other.example/v1" }, { providerID: "other-studio" }, { folderId: "another-folder" }]) {
+      const context = await start({ baseURL: BASE, folderId: FOLDER, ...options }, structuredClone(await storageWithSavedList()))
+      expect(context.providerAdds[0].models).toEqual([])
+    }
+  })
+
+  test("is not used when it is too old, or stamped in the future", async () => {
+    for (const checkedAt of [Date.now() - 8 * 24 * 60 * MINUTE_MS, Date.now() + MINUTE_MS]) {
+      const storage = await storageWithSavedList()
+      savedList(storage).checkedAt = checkedAt
+      const context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
+      expect(context.providerAdds[0].models).toEqual([])
+    }
+  })
+
+  test("is not used when the record is damaged", async () => {
+    const good = savedList(await storageWithSavedList())
+    const damaged = [
+      "nonsense",
+      { ...good, folderId: undefined },
+      { ...good, checkedAt: "yesterday" },
+      { ...good, models: "x" },
+      { ...good, models: [] },
+      { ...good, models: [{ id: "" }, good.models[1]] },
+      { ...good, models: [null, good.models[1]] },
+    ]
+    for (const record of damaged) {
+      const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState(), [INVENTORY_KEY]: record })
+      expect(context.providerAdds[0].models).toEqual([])
+    }
+  })
+
+  test("is dropped when the subscriptions bring another folder", async () => {
+    // The folder is unknown at startup, so the saved list is offered first.
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, await savedListOf("folder-old"))
+    // Offered at the first registration, while the folder is still unknown.
+    expect(String(context.providerAdds[0].models[0].id)).toContain("/folder-old/")
+    await settle(context)
+    // Model ids carry the folder: a list of another folder must not stay.
+    expect(idsOf(context).length).toBeGreaterThan(0)
+    for (const id of idsOf(context)) expect(id).toContain(`/${FOLDER}/`)
+    expect(savedIn(context).folderId).toBe(FOLDER)
+  })
+
+  test("is not offered when no folder is found at all", async () => {
+    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, await storageWithSavedList())
+    expect(context.providerAdds[0].models.length).toBeGreaterThan(0)
+    await settle(context)
+    expect(lastProvider(context).models).toEqual([])
+    expect(reports(context, "warning")).toHaveLength(1)
+  })
+
+  test.skipIf(!POSIX)("is there before `yc` has told the folder", async () => {
+    // `yc` is slow to answer; the provider must not wait for it.
+    process.env.FAKE_YC_CONFIG_DELAY_MS = "600"
+    process.env.FAKE_YC_FOLDER = FOLDER
+    const ids = savedList(await storageWithSavedList()).models.map((m) => m.id)
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC, subscriptionsEndpoint: null }, await storageWithSavedList())
+    // The first registration: the saved models, and no folder yet.
+    expect(context.providerAdds[0].models.map((m) => String(m.id))).toEqual(ids)
+    expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    expect(idsOf(context)).toEqual(ids)
+  })
+})
