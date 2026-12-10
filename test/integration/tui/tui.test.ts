@@ -54,6 +54,13 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expectNetworkIsolated()
   })
 
+  test("the indicator is in the status line from the start, without /yc-usage", async () => {
+    // The server part has usually sent the usage before the interface part
+    // listens for it, and the event is not repeated.
+    const screen = await openTui()
+    await screen.waitFor("YC[29%/35%]")
+  }, TIMEOUT)
+
   test("/yc-usage shows the quota as a toast and in the status line", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
@@ -155,8 +162,9 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    const toast = await screen.waitFor("YC[100%/35%]")
-    expect(toast.some((line) => line.includes("Limit reached!"))).toBe(true)
+    // The indicator shows the same numbers from the start, so the toast is waited for by its own words.
+    const toast = await screen.waitFor("Limit reached!")
     expect(toast.some((line) => line.includes("5h window: 100%"))).toBe(true)
+    await screen.waitFor("YC[100%/35%]")
   }, TIMEOUT)
 })
