@@ -4,9 +4,12 @@ import { fetchCodexModels, fetchCodexUsage, fetchModels, fetchSubscriptions, Api
 import { QUOTA_WARN_PERCENT, YandexAuth } from "./rpc.js"
 import {
   cleanYcEnv,
+  DEFAULT_INTERACTIVE_TIMEOUT_MS,
+  DEFAULT_QUIET_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
+  redact,
   TokenManager,
   type TokenState,
 } from "./token.js"
@@ -177,6 +180,8 @@ export default Plugin.define({
     // API. `yc` may take seconds, and the provider must not wait for it: the
     // provider is registered now and re-registered once `yc` has answered.
     let folderId = o.folderId
+    /** Where the folder came from, for the `/yc-debug` window. */
+    let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
     const folderFromYc = o.folderId ? undefined : resolveFolderId(o, profile, ycBin)
 
     const subscriptionsEndpoint =
@@ -188,20 +193,60 @@ export default Plugin.define({
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         const s = manager.status()
-        const state: string = s.refreshing
-          ? "refreshing"
-          : s.expired
-            ? s.expiresAt === undefined
-              ? "missing"
-              : "expired"
-            : "valid"
+        const state: string = tokenState()
         const out: { state: string; profile?: string; expiresAt?: number } = { state }
         if (profile !== undefined) out.profile = profile
         if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
         return out
       },
       usage: async () => usage.snapshot ?? null,
+      debug: async () => {
+        const status = manager.status()
+        const token = manager.peek()
+        return {
+          options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
+          settings: {
+            providerID,
+            providerName: o.providerName ?? "Yandex AI Studio",
+            baseURL,
+            ...(profile !== undefined ? { profile } : {}),
+            ycBin,
+            ...(folderId !== undefined ? { folderId } : {}),
+            ...(folderSource !== undefined ? { folderSource } : {}),
+            modelsCodexEndpoint: codexModelsEndpoint ?? null,
+            modelsEndpoint: modelsEndpoint ?? null,
+            subscriptionsEndpoint: subscriptionsEndpoint ?? null,
+            usageEndpoint: usageEndpoint ?? null,
+            modelsCacheMs,
+            refreshIntervalMs,
+            quietTimeoutMs: o.quietTimeoutMs ?? DEFAULT_QUIET_TIMEOUT_MS,
+            interactiveTimeoutMs: o.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
+            tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
+            safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
+          },
+          token: {
+            state: tokenState(),
+            refreshing: status.refreshing,
+            ...(status.expiresAt !== undefined ? { expiresAt: status.expiresAt } : {}),
+            ...(token !== undefined ? { preview: redact(token) } : {}),
+          },
+          models: {
+            total: configured.length + inventory.models.length,
+            configured: configured.length,
+            remote: inventory.models.length,
+            fromSavedList: inventory.saved === true,
+            ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
+          },
+          usage: usage.snapshot ?? null,
+        }
+      },
     })
+
+    /** The token state as the contract names it. */
+    const tokenState = (): "valid" | "refreshing" | "expired" | "missing" => {
+      const s = manager.status()
+      return s.refreshing ? "refreshing" : s.expired ? (s.expiresAt === undefined ? "missing" : "expired") : "valid"
+    }
 
     /** Report via a TUI toast (usage.report event), not a synthetic session
      * message: the report must never become a prompt the agent answers to. */
@@ -311,7 +356,7 @@ export default Plugin.define({
 
     // Remote inventory: the curated Codex catalog (`/v1/models-codex`),
     // fetched with the IAM token, cached, single-flight, keeps the last good list.
-    const inventory: { models: InventoryModel[]; checkedAt: number; folder?: string } = { models: [], checkedAt: 0 }
+    const inventory: { models: InventoryModel[]; checkedAt: number; folder?: string; saved?: boolean } = { models: [], checkedAt: 0 }
     // The list of the previous run is there from the first registration on,
     // until the API brings a fresh one. `folder` is the folder of its model ids.
     const saved = await loadInventory(ctx.storage, { baseURL, providerID, folderId })
@@ -319,6 +364,7 @@ export default Plugin.define({
       inventory.models = saved.models
       inventory.checkedAt = saved.checkedAt
       inventory.folder = saved.folderId
+      inventory.saved = true
     }
     const allCodex = (pages: readonly CodexCatalogModel[]) => pages.filter((m) => m.visible && m.supportedInApi)
     let inventoryInflight: Promise<void> | undefined
@@ -330,9 +376,10 @@ export default Plugin.define({
     }
     /** The one place where the folder becomes known or changes. A list built
      * for another folder has ids of that folder and is dropped. */
-    const adoptFolder = (next: string | undefined) => {
+    const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc") => {
       if (folderId === next) return
       folderId = next
+      folderSource = next === undefined ? undefined : source
       folderWarningShown = false
       if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
@@ -430,6 +477,7 @@ export default Plugin.define({
             inventory.models = [...catalogModels, ...extraModels].filter((m) => !seen.has(String(m.id)))
             inventory.checkedAt = Date.now()
             inventory.folder = folder
+            inventory.saved = false
             void saveInventory(ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
           }
         } catch (err) {
@@ -490,7 +538,7 @@ export default Plugin.define({
                   console.log(
                     `yandex-ai-studio: folder-id от подписки ${first.folderId} (тариф ${first.tariffId ?? "?"})`,
                   )
-                  adoptFolder(first.folderId)
+                  adoptFolder(first.folderId, "subscriptions")
                 }
               }
             } catch (err) {

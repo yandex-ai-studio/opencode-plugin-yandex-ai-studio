@@ -36,7 +36,7 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "usage"])
+    expect(METHODS).toEqual(["status", "usage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
   })
 
@@ -67,6 +67,48 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
     expect(validateSchema(usage, { planType: "pro" })).not.toEqual([])
+  })
+
+  test("the debug report takes what the window shows and no token", () => {
+    const debug = method("debug").output as Schema
+    const settings = {
+      providerID: "yandex-ai-studio",
+      providerName: "Yandex AI Studio",
+      baseURL: "https://api.example/v1/",
+      ycBin: "yc",
+      modelsCodexEndpoint: null,
+      modelsEndpoint: null,
+      subscriptionsEndpoint: null,
+      usageEndpoint: null,
+      modelsCacheMs: 1,
+      refreshIntervalMs: 1,
+      quietTimeoutMs: 1,
+      interactiveTimeoutMs: 1,
+      tokenTtlMs: 1,
+      safetyMs: 1,
+    }
+    const report = {
+      options: {},
+      settings,
+      token: { state: "missing", refreshing: false },
+      models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
+      usage: null,
+    }
+    expect(validateSchema(debug, report)).toEqual([])
+    const full = {
+      ...report,
+      options: { profile: "sandbox", modelPrefixes: ["gpt://"] },
+      settings: { ...settings, profile: "sandbox", folderId: "b1g", folderSource: "yc" },
+      token: { state: "expired", refreshing: true, expiresAt: 1, preview: "t0ken-…(31)" },
+      models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
+      usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
+    }
+    expect(validateSchema(debug, full)).toEqual([])
+    // An unknown origin of the folder, a token in full, and a section left out are rejected.
+    expect(validateSchema(debug, { ...full, settings: { ...settings, folderSource: "guess" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
+    const { usage: _usage, ...withoutUsage } = full
+    expect(validateSchema(debug, withoutUsage)).not.toEqual([])
   })
 
   test("token events conform once the lifecycle discriminator is removed", async () => {

@@ -12,6 +12,7 @@ import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
 const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
+const DEBUG_DESCRIPTION = "Настройки, токен, модели и квота"
 
 describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   let studio: ReturnType<typeof startFakeStudio>
@@ -62,6 +63,38 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(toast.some((line) => line.includes("Окно 7д: 35%"))).toBe(true)
 
     await screen.waitFor("YC[29%/35%]")
+  }, TIMEOUT)
+
+  test("/yc-debug opens a window with the settings and the token state, and Esc closes it", async () => {
+    const screen = await openTui()
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+
+    const window = await screen.waitFor("Yandex AI Studio — отладка")
+    expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
+    expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
+    expect(window.some((line) => /Состояние\s+действует/.test(line))).toBe(true)
+    // The end of the window is on the screen, not below it.
+    expect(window.some((line) => line.includes("└"))).toBe(true)
+    // The token is shown by its beginning only.
+    expect(window.join("\n")).not.toContain(TOKEN)
+
+    screen.write("\x1b")
+    for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio — отладка")); i++) {
+      await Bun.sleep(100)
+    }
+    expect(screen.lines().some((line) => line.includes("Yandex AI Studio — отладка"))).toBe(false)
+  }, TIMEOUT)
+
+  test("the command palette offers the same window under its name", async () => {
+    const screen = await openTui()
+    screen.write("\x10")
+    await screen.waitFor("Search commands")
+    screen.write("отладка")
+    await screen.waitFor("Yandex AI Studio: отладка")
+    screen.write("\r")
+
+    const window = await screen.waitFor("Yandex AI Studio — отладка")
+    expect(window.some((line) => line.includes("Как плагин их понял"))).toBe(true)
   }, TIMEOUT)
 
   test("the status line shows a window that is almost exhausted", async () => {

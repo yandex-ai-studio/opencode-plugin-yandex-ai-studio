@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { shortModelName } from "../../src/index.js"
-import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
 import {
+  agoText,
   authSucceededMessage,
   authWaitingMessage,
+  debugLines,
+  durationText,
   footerFeedback,
   footerText,
   limitReachedMessage,
@@ -65,5 +68,176 @@ describe("shortModelName", () => {
     expect(shortModelName("gpt://folder/")).toBe("gpt://folder/")
     // Only the trailing `/latest` of a full id is removed.
     expect(shortModelName("gpt://folder/latest")).toBe("latest")
+  })
+})
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+/** The parts of a report that a test changes; a part is changed as a whole or by some of its fields. */
+type Changes = { [K in keyof DebugReport]?: Partial<DebugReport[K]> }
+
+/** A report of the `debug` method with the common values; tests change what they need. */
+function report(changes: Changes = {}): DebugReport {
+  const full: DebugReport = {
+    options: { baseURL: "https://api.example/v1/", folderId: "b1gfolder00000000000", profile: "sandbox" },
+    settings: {
+      providerID: "yandex-ai-studio",
+      providerName: "Yandex AI Studio",
+      baseURL: "https://api.example/v1/",
+      profile: "sandbox",
+      ycBin: "yc",
+      folderId: "b1gfolder00000000000",
+      folderSource: "option",
+      modelsCodexEndpoint: "https://api.example/v1/models-codex",
+      modelsEndpoint: "https://api.example/v1/models",
+      subscriptionsEndpoint: "https://other.example/subscriptions",
+      usageEndpoint: "https://api.example/v1/api/codex/usage",
+      modelsCacheMs: 10 * MINUTE,
+      refreshIntervalMs: 30 * MINUTE,
+      quietTimeoutMs: 10_000,
+      interactiveTimeoutMs: 5 * MINUTE,
+      tokenTtlMs: 12 * HOUR,
+      safetyMs: HOUR,
+    },
+    token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)" },
+    models: { total: 13, configured: 2, remote: 11, fromSavedList: false, remoteCheckedAt: Date.now() - 5 * MINUTE },
+    usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
+  }
+  return {
+    ...full,
+    ...changes,
+    settings: { ...full.settings, ...changes.settings },
+    token: { ...full.token, ...changes.token },
+    models: { ...full.models, ...changes.models },
+  } as DebugReport
+}
+
+/** `label → text` of the rows at a given time; a heading becomes `# text`. */
+const rowsAt = (value: DebugReport, now = Date.UTC(2026, 11, 10, 12)) =>
+  Object.fromEntries(debugLines(value, now).map((line) => [line.kind === "heading" ? `# ${line.text}` : line.label, line.text]))
+/** The same with the common time of these tests. */
+const rows = (value: DebugReport) => rowsAt(value, Date.UTC(2026, 11, 10, 12))
+
+/** `label → feedback` of the rows that have one. */
+const colours = (value: DebugReport) =>
+  Object.fromEntries(
+    debugLines(value)
+      .filter((line) => line.feedback !== undefined)
+      .map((line) => [line.label, line.feedback]),
+  )
+
+describe("the /yc-debug window", () => {
+  test("shows the options, then what the plugin made of them, the token, the models and the usage", () => {
+    const lines = rows(report())
+    expect(Object.keys(lines).filter((key) => key.startsWith("# "))).toEqual([
+      "# Загруженные настройки",
+      "# Как плагин их понял",
+      "# Токен",
+      "# Модели",
+      "# Квота",
+    ])
+    expect(lines).toMatchObject({
+      baseURL: "https://api.example/v1/",
+      folderId: "b1gfolder00000000000",
+      profile: "sandbox",
+    })
+    expect(lines).toMatchObject({
+      Провайдер: "yandex-ai-studio («Yandex AI Studio»)",
+      "Адрес API": "https://api.example/v1/",
+      folder: "b1gfolder00000000000 (из опций)",
+      "Программа yc": "yc",
+      "Кэш списка": "10 мин, проверка каждые 30 мин",
+      Таймауты: "тихий вход 10 с · вход в браузере 5 мин · срок токена 12 ч · запас 1 ч",
+      Состояние: "действует",
+      Токен: "t0ken-…(31)",
+      Всего: "13: из опций 2, из API 11",
+      План: "enterprise",
+      Окна: "5ч 29% · 7д 35%",
+    })
+    // The token is drawn by its beginning only.
+    expect(lines["Токен"]).toBe("t0ken-…(31)")
+    // Nothing stands out in this report: the only coloured row is the token state.
+    expect(colours(report())).toEqual({ Состояние: "success" })
+  })
+
+  test("an endpoint under the base address is shown by its path, another one by its address, a switched-off one by name", () => {
+    const lines = rows(report())
+    expect(lines["Листинги моделей"]).toBe("каталог /models-codex · список /models")
+    expect(lines["Подписки и квота"]).toBe("подписки https://other.example/subscriptions · квота /api/codex/usage")
+    expect(
+      rows(report({ settings: { modelsCodexEndpoint: null, modelsEndpoint: null, subscriptionsEndpoint: null } }))[
+        "Подписки и квота"
+      ],
+    ).toBe("подписки выключены · квота /api/codex/usage")
+  })
+
+  test("says so when no options are set and shows a list of several values as JSON", () => {
+    expect(debugLines(report({ options: {} }))[1]).toMatchObject({ kind: "row", label: "", text: "нет: плагин работает со значениями по умолчанию" })
+    const withList = rows(report({ options: { modelPrefixes: ["gpt://"], usageEndpoint: null } }))
+    expect(withList.modelPrefixes).toBe('["gpt://"]')
+    expect(withList.usageEndpoint).toBe("null")
+  })
+
+  test("the token state is named and coloured by its meaning", () => {
+    expect(colours(report({ token: { state: "refreshing", refreshing: true } }))).toMatchObject({ Состояние: "warning" })
+    expect(rows(report({ token: { state: "refreshing", refreshing: true } })).Состояние).toBe("обновляется")
+    expect(colours(report({ token: { state: "missing", refreshing: false } }))).toMatchObject({ Состояние: "error" })
+    expect(rows(report({ token: { state: "missing", refreshing: false, preview: undefined } }))).not.toHaveProperty("Токен")
+    // A refresh running under a state of its own is named by both.
+    expect(rows(report({ token: { state: "valid", refreshing: true } })).Состояние).toBe("действует, обновляется")
+  })
+
+  test("a folder that is not found, an empty model list and a used-up quota stand out", () => {
+    const noFolder = report({ settings: { folderId: undefined, folderSource: undefined } })
+    expect(rows(noFolder).folder).toBe("не найден")
+    expect(colours(noFolder).folder).toBe("warning")
+
+    const empty = report({ models: { total: 0, configured: 0, remote: 0, fromSavedList: false, remoteCheckedAt: undefined } })
+    expect(rows(empty).Список).toBe("пуст")
+    expect(colours(empty).Список).toBe("warning")
+
+    expect(colours(report({ usage: { planType: "pro", primaryPercent: QUOTA_WARN_PERCENT, secondaryPercent: 0, limitReached: false } })).Окна).toBe("warning")
+    expect(colours(report({ usage: { planType: "pro", primaryPercent: 100, secondaryPercent: 0, limitReached: true } })).Окна).toBe("error")
+  })
+
+  test("a saved model list and the time of the last check are named", () => {
+    const now = Date.UTC(2026, 11, 10, 12)
+    const saved = rowsAt(report({ models: { fromSavedList: true, remoteCheckedAt: now - 3 * DAY } }), now)
+    expect(saved.Список).toBe("сохранённый от прошлого запуска, проверен 3 дн назад")
+    const fresh = report({ models: { remoteCheckedAt: now - 30_000 } })
+    expect(rowsAt(fresh, now).Список).toBe("свежий ответ API, проверен только что")
+    expect(rowsAt(fresh, now + HOUR).Список).toBe("свежий ответ API, проверен 1 ч назад")
+  })
+
+  test("says when the usage has not been fetched yet", () => {
+    const lines = rows(report({ usage: null }))
+    expect(lines[""]).toBe("ещё нет")
+    expect(lines).not.toHaveProperty("Окна")
+  })
+})
+
+describe("durationText and agoText", () => {
+  test.each([
+    [1_500, "2 с"],
+    [10_000, "10 с"],
+    [90_000, "90 с"],
+    [10 * MINUTE, "10 мин"],
+    [5 * MINUTE, "5 мин"],
+    [12 * HOUR, "12 ч"],
+    [7 * DAY, "7 д"],
+  ])("%i ms → %s", (ms, expected) => {
+    expect(durationText(ms)).toBe(expected)
+  })
+
+  test.each([
+    [0, "только что"],
+    [59_000, "только что"],
+    [5 * MINUTE, "5 мин назад"],
+    [3 * HOUR, "3 ч назад"],
+    [2 * DAY, "2 дн назад"],
+  ])("%i ms ago → %s", (age, expected) => {
+    expect(agoText(Date.now() - age, Date.now())).toBe(expected)
   })
 })
