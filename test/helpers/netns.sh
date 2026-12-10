@@ -19,8 +19,9 @@ if [ "$interfaces" = "lo" ]; then
   exec "$@"
 fi
 
-if ! unshare --map-root-user --net true 2>/dev/null; then
+if ! error=$(unshare --map-root-user --net true 2>&1); then
   echo "netns.sh: cannot create a network namespace; the tests would reach the network." >&2
+  echo "netns.sh: unshare: $error" >&2
   echo "netns.sh: unprivileged user namespaces must be allowed (sysctl kernel.unprivileged_userns_clone, or AppArmor on Ubuntu 24.04)." >&2
   exit 70
 fi
