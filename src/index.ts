@@ -75,6 +75,62 @@ export function shortModelName(id: string): string {
 }
 
 const STORAGE_KEY = "iam-token"
+/**
+ * The model list of the previous run. A plugin reload does not wait for
+ * `setup()`, and the API has not answered yet when the new instance registers
+ * the provider: without the saved list the provider stays without models for
+ * that time and the next step of a session fails with "Model unavailable".
+ */
+const INVENTORY_KEY = "model-inventory"
+/** How long the saved list is used at startup. */
+const INVENTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/** A model of the provider: `Model.Info` with a plain display name. */
+type InventoryModel = Omit<ReturnType<typeof Model.Info.default>, "name"> & { name: string }
+
+/** The saved list: what it was built for and when. */
+interface InventoryRecord {
+  baseURL: string
+  providerID: string
+  folderId: string
+  checkedAt: number
+  models: InventoryModel[]
+}
+
+/**
+ * The saved list for this provider, or undefined when there is none, it is too
+ * old or damaged, or it was built for another base URL, provider or folder.
+ *
+ * Model ids carry the folder, so a list of another folder is of no use. The
+ * folder may still be unknown at startup (`yc` and the subscriptions are asked
+ * in the background): then the list is used and dropped later if the folder
+ * turns out to be another one.
+ */
+async function loadInventory(
+  storage: Plugin.Context["storage"],
+  expected: { baseURL: string; providerID: string; folderId: string | undefined },
+): Promise<InventoryRecord | undefined> {
+  const record = (await storage.get(INVENTORY_KEY)) as Partial<InventoryRecord> | undefined
+  if (record === undefined || typeof record !== "object") return undefined
+  if (record.baseURL !== expected.baseURL || record.providerID !== expected.providerID) return undefined
+  if (typeof record.folderId !== "string" || record.folderId === "") return undefined
+  if (expected.folderId !== undefined && record.folderId !== expected.folderId) return undefined
+  const age = Date.now() - (typeof record.checkedAt === "number" ? record.checkedAt : Number.NaN)
+  if (!(age >= 0 && age <= INVENTORY_TTL_MS)) return undefined
+  const { models } = record
+  if (!Array.isArray(models) || models.length === 0) return undefined
+  if (!models.every((model) => typeof model?.id === "string" && model.id !== "")) return undefined
+  return record as InventoryRecord
+}
+
+/** Saves the list; a failure is reported and leaves the served list alone. */
+async function saveInventory(storage: Plugin.Context["storage"], record: InventoryRecord): Promise<void> {
+  try {
+    await storage.set(INVENTORY_KEY, record as unknown as Parameters<typeof storage.set>[1])
+  } catch (err) {
+    console.warn("yandex-ai-studio: could not save the model list:", (err as Error).message)
+  }
+}
 
 /**
  * folderId precedence: plugin option → `yc config get folder-id --profile`.
@@ -117,9 +173,11 @@ export default Plugin.define({
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
     const ycBin = o.ycBin ?? "yc"
 
-    /** Explicit option wins; otherwise fall back to the yc profile's folder-id
-     * (the subscriptions API discovery happens later, once a token exists). */
-    let folderId = await resolveFolderId(o, profile, ycBin)
+    // The folder comes from the option, the `yc` profile or the subscriptions
+    // API. `yc` may take seconds, and the provider must not wait for it: the
+    // provider is registered now and re-registered once `yc` has answered.
+    let folderId = o.folderId
+    const folderFromYc = o.folderId ? undefined : resolveFolderId(o, profile, ycBin)
 
     const subscriptionsEndpoint =
       o.subscriptionsEndpoint === null
@@ -253,10 +311,31 @@ export default Plugin.define({
 
     // Remote inventory: the curated Codex catalog (`/v1/models-codex`),
     // fetched with the IAM token, cached, single-flight, keeps the last good list.
-    const inventory = { models: [] as typeof configured, checkedAt: 0 }
+    const inventory: { models: InventoryModel[]; checkedAt: number; folder?: string } = { models: [], checkedAt: 0 }
+    // The list of the previous run is there from the first registration on,
+    // until the API brings a fresh one. `folder` is the folder of its model ids.
+    const saved = await loadInventory(ctx.storage, { baseURL, providerID, folderId })
+    if (saved) {
+      inventory.models = saved.models
+      inventory.checkedAt = saved.checkedAt
+      inventory.folder = saved.folderId
+    }
     const allCodex = (pages: readonly CodexCatalogModel[]) => pages.filter((m) => m.visible && m.supportedInApi)
     let inventoryInflight: Promise<void> | undefined
     let folderWarningShown = false
+    const dropInventory = () => {
+      inventory.models = []
+      inventory.checkedAt = 0
+      inventory.folder = undefined
+    }
+    /** The one place where the folder becomes known or changes. A list built
+     * for another folder has ids of that folder and is dropped. */
+    const adoptFolder = (next: string | undefined) => {
+      if (folderId === next) return
+      folderId = next
+      folderWarningShown = false
+      if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
+    }
     const refreshModels = () => {
       if (codexModelsEndpoint === undefined && modelsEndpoint === undefined) return Promise.resolve()
       // Both listings need the folder (header or URI): without it the API
@@ -265,6 +344,9 @@ export default Plugin.define({
       inventoryInflight ??= (async () => {
         let token = manager.peek() ?? stored?.token
         if (!token) return
+        // The folder of this round: it goes to the requests and to the saved list.
+        const folder = folderId
+        if (!folder) return
         // TS: a local copy keeps the non-undefined narrowing inside closures.
         let currentToken = token
         try {
@@ -275,11 +357,11 @@ export default Plugin.define({
           const fetchAll = async () => {
             let codex: readonly CodexCatalogModel[] = []
             if (codexModelsEndpoint !== undefined) {
-              codex = await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId })
+              codex = await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder })
             }
             let remote: readonly { id: string }[] = []
             if (modelsEndpoint !== undefined) {
-              remote = await fetchModels(modelsEndpoint, currentToken, { folderId })
+              remote = await fetchModels(modelsEndpoint, currentToken, { folderId: folder })
             }
             return { codex, remote }
           }
@@ -347,6 +429,8 @@ export default Plugin.define({
           if (catalogModels.length + extraModels.length > 0) {
             inventory.models = [...catalogModels, ...extraModels].filter((m) => !seen.has(String(m.id)))
             inventory.checkedAt = Date.now()
+            inventory.folder = folder
+            void saveInventory(ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
           }
         } catch (err) {
           // Keep the last successful inventory through transient outages.
@@ -406,8 +490,7 @@ export default Plugin.define({
                   console.log(
                     `yandex-ai-studio: folder-id от подписки ${first.folderId} (тариф ${first.tariffId ?? "?"})`,
                   )
-                  folderId = first.folderId
-                  folderWarningShown = false
+                  adoptFolder(first.folderId)
                 }
               }
             } catch (err) {
@@ -427,6 +510,9 @@ export default Plugin.define({
               }
             }
           }
+          // Without the folder nothing can be fetched (the listings need it),
+          // and the warning below says so: the saved list is not offered either.
+          if (!folderId && inventory.folder !== undefined) dropInventory()
           if (!folderId && !folderWarningShown) {
             folderWarningShown = true
             void report(
@@ -446,7 +532,18 @@ export default Plugin.define({
         .catch((err: Error) => {
           console.error("yandex-ai-studio: token refresh failed:", err.message)
         })
-    const firstRefresh = kickRefresh()
+    // `yc` gives the folder in the background: the provider is already
+    // registered, and a reload adds the folder to its settings as soon as it is
+    // known. The first round starts after that: the listings need the folder.
+    const firstRefresh = folderFromYc
+      ? folderFromYc
+          .then((fromYc) => {
+            const wasKnown = folderId !== undefined
+            adoptFolder(fromYc)
+            return wasKnown || fromYc === undefined ? undefined : ctx.provider.reload()
+          })
+          .then(kickRefresh)
+      : kickRefresh()
 
     // `opencode run -m <provider>/<model>` looks the model up as soon as the
     // plugins are loaded. Until the first listing arrives the provider has no

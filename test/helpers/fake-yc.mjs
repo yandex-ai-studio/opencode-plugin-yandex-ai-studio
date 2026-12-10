@@ -10,7 +10,8 @@
 //   FAKE_YC_TOKENS       comma-separated tokens, one per call (the last one repeats)
 //   FAKE_YC_TOKENS       comma-separated tokens, one per call (the last one repeats)
 //   FAKE_YC_LOG          file that receives one JSON line per call
-//   FAKE_YC_DELAY_MS     makes `yc` slow
+//   FAKE_YC_DELAY_MS     makes `yc iam create-token` slow
+//   FAKE_YC_CONFIG_DELAY_MS  makes `yc config get folder-id` slow
 //   FAKE_YC_INTERACTIVE  when set, `yc` prints the browser-login marker and then waits
 import { appendFileSync, readFileSync } from "node:fs"
 
@@ -19,6 +20,7 @@ const env = process.env
 if (env.FAKE_YC_LOG) appendFileSync(env.FAKE_YC_LOG, JSON.stringify({ args }) + "\n")
 
 if (args[0] === "config") {
+  await new Promise((resolve) => setTimeout(resolve, Number(env.FAKE_YC_CONFIG_DELAY_MS ?? 0)))
   process.stdout.write(env.FAKE_YC_FOLDER ?? "")
 } else if (args[0] === "iam") {
   // With FAKE_YC_TOKENS every call prints the next token; the log (written
