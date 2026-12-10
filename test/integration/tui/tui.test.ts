@@ -12,7 +12,7 @@ import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
 const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
-const DEBUG_DESCRIPTION = "Настройки, токен, модели и квота"
+const DEBUG_DESCRIPTION = "Options, token, models and quota"
 
 describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   let studio: ReturnType<typeof startFakeStudio>
@@ -59,8 +59,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
     const toast = await screen.waitFor("Yandex AI Studio")
-    expect(toast.some((line) => line.includes("Окно 5ч: 29%"))).toBe(true)
-    expect(toast.some((line) => line.includes("Окно 7д: 35%"))).toBe(true)
+    expect(toast.some((line) => line.includes("5h window: 29%"))).toBe(true)
+    expect(toast.some((line) => line.includes("7d window: 35%"))).toBe(true)
 
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
@@ -69,57 +69,57 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     const screen = await openTui()
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
 
-    const window = await screen.waitFor("Yandex AI Studio — отладка")
-    expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
+    const window = await screen.waitFor("Yandex AI Studio: debug")
+    expect(window.some((line) => line.includes("Options"))).toBe(true)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
-    expect(window.some((line) => /b1gfixtures000000000 \(из опций\)/.test(line))).toBe(true)
-    expect(window.some((line) => /Состояние\s+действует/.test(line))).toBe(true)
-    expect(window.some((line) => /Окна\s+5ч 29% · 7д 35%/.test(line))).toBe(true)
+    expect(window.some((line) => /b1gfixtures000000000 \(from the options\)/.test(line))).toBe(true)
+    expect(window.some((line) => /State\s+valid/.test(line))).toBe(true)
+    expect(window.some((line) => /Windows\s+5h 29% · 7d 35%/.test(line))).toBe(true)
     // The whole window is on the screen: the last section and the footer with the keys.
     const lines = window
-    const quota = lines.findIndex((line) => line.includes("5ч 29% · 7д 35%"))
+    const quota = lines.findIndex((line) => line.includes("5h 29% · 7d 35%"))
     expect(quota).toBeGreaterThan(0)
-    expect(lines.slice(quota + 1).some((line) => /копировать\s+c$/.test(line))).toBe(true)
+    expect(lines.slice(quota + 1).some((line) => /copy\s+c$/.test(line))).toBe(true)
     // The token is shown by its beginning only.
     expect(window.join("\n")).not.toContain(TOKEN)
 
     screen.write("\x1b")
-    for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio — отладка")); i++) {
+    for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio: debug")); i++) {
       await Bun.sleep(100)
     }
-    expect(screen.lines().some((line) => line.includes("Yandex AI Studio — отладка"))).toBe(false)
+    expect(screen.lines().some((line) => line.includes("Yandex AI Studio: debug"))).toBe(false)
   }, TIMEOUT)
 
   test("the command palette offers the same window under its name", async () => {
     const screen = await openTui()
     screen.write("\x10")
     await screen.waitFor("Search commands")
-    screen.write("отладка")
-    await screen.waitFor("Yandex AI Studio: отладка")
+    screen.write("yandex ai studio: debug")
+    await screen.waitFor("Yandex AI Studio: debug")
     screen.write("\r")
 
-    const window = await screen.waitFor("Yandex AI Studio — отладка")
-    expect(window.some((line) => line.includes("Загруженные настройки"))).toBe(true)
+    const window = await screen.waitFor("Yandex AI Studio: debug")
+    expect(window.some((line) => line.includes("Options"))).toBe(true)
   }, TIMEOUT)
 
   test("c hands the window as text to the terminal and says so", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-    await screen.waitFor("Состояние")
+    await screen.waitFor("State")
 
     // The test interface has no display, so the clipboard of the system is out of
     // reach and only the terminal is left. The window must say which of the two it was.
     screen.write("c")
-    const window = await screen.waitFor("✓ скопировано")
-    expect(window.some((line) => line.includes("Сведения переданы терминалу"))).toBe(true)
+    const window = await screen.waitFor("✓ copied")
+    expect(window.some((line) => line.includes("Debug info handed to the terminal"))).toBe(true)
 
     // The terminal gets the text of the window, without the token in full.
     const copied = screen.copied()
     expect(copied).toHaveLength(1)
-    expect(copied[0]).toContain("Загруженные настройки")
+    expect(copied[0]).toContain("Options")
     expect(copied[0]).toContain(`folderId: ${FOLDER}`)
-    expect(copied[0]).toContain("Состояние: действует")
-    expect(copied[0]).toContain("Окна: 5ч 29% · 7д 35%")
+    expect(copied[0]).toContain("State: valid")
+    expect(copied[0]).toContain("Windows: 5h 29% · 7d 35%")
     expect(copied[0]).not.toContain(TOKEN)
   }, TIMEOUT)
 
@@ -136,7 +136,7 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
     const toast = await screen.waitFor("Yandex AI Studio")
-    expect(toast.some((line) => line.includes("Окно 5ч: 85%"))).toBe(true)
+    expect(toast.some((line) => line.includes("5h window: 85%"))).toBe(true)
     await screen.waitFor("YC[85%/35%]")
   }, TIMEOUT)
 
@@ -153,7 +153,7 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
     const toast = await screen.waitFor("YC[100%/35%]")
-    expect(toast.some((line) => line.includes("Лимит исчерпан!"))).toBe(true)
-    expect(toast.some((line) => line.includes("Окно 5ч: 100%"))).toBe(true)
+    expect(toast.some((line) => line.includes("Limit reached!"))).toBe(true)
+    expect(toast.some((line) => line.includes("5h window: 100%"))).toBe(true)
   }, TIMEOUT)
 })

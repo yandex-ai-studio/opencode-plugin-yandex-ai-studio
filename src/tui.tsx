@@ -40,7 +40,7 @@ export default Plugin.define({
         message: authWaitingMessage(data.profile, data.timeoutMs),
         variant: "warning",
       })
-      notify("OpenCode ждёт входа в Yandex Cloud", "yc открыл браузер для авторизации")
+      notify("OpenCode is waiting for a sign-in to Yandex Cloud", "yc opened a browser for you to log in")
     })
 
     const stopSucceeded = auth.events.on("auth.succeeded", (event) => {
@@ -63,7 +63,7 @@ export default Plugin.define({
         variant: "error",
       })
       if (data.timedOut) {
-        notify("Не удалось обновить YC-токен", "Вход в браузере не был завершён вовремя")
+        notify("Could not refresh the YC token", "The browser sign-in was not completed in time")
       }
     })
 
@@ -125,8 +125,8 @@ export default Plugin.define({
       commands: [
         {
           id: "yandex-ai-studio.debug",
-          title: "Yandex AI Studio: отладка",
-          description: "Настройки, токен, модели и квота",
+          title: "Yandex AI Studio: debug",
+          description: "Options, token, models and quota",
           group: "Yandex AI Studio",
           slash: { name: "yc-debug" },
           palette: true,

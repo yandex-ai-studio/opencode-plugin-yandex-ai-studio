@@ -24,7 +24,7 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
   const [copied, setCopied] = createSignal(false)
 
   // The server part may still be loading when the window is opened, so the
-  // first failure is retried; "Собираем сведения…" stays until the last attempt.
+  // first failure is retried; "Collecting debug info…" stays until the last attempt.
   let open = true
   onCleanup(() => {
     open = false
@@ -72,19 +72,19 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
     try {
       result = await clipboard.writeText(debugText(value), { destination: "all-available", selection: "clipboard" })
     } catch (error) {
-      props.context.ui.toast.show({ message: `Не удалось скопировать сведения: ${error instanceof Error ? error.message : String(error)}`, variant: "error" })
+      props.context.ui.toast.show({ message: `Could not copy the debug info: ${error instanceof Error ? error.message : String(error)}`, variant: "error" })
       return
     }
     const copiedToSystem = result.host.status === "written"
     // "attempted" only means the text was handed to the terminal.
     if (!copiedToSystem && result.terminal.status !== "attempted") {
       const reason = result.host.status === "failed" ? `: ${result.host.error.message}` : ""
-      props.context.ui.toast.show({ message: `Не удалось скопировать сведения${reason}`, variant: "error" })
+      props.context.ui.toast.show({ message: `Could not copy the debug info${reason}`, variant: "error" })
       return
     }
     setCopied(true)
     props.context.ui.toast.show({
-      message: copiedToSystem ? "Сведения скопированы в буфер обмена" : "Сведения переданы терминалу: вставит ли он их, зависит от настроек терминала",
+      message: copiedToSystem ? "Debug info copied to the clipboard" : "Debug info handed to the terminal; whether it is pasted depends on the terminal",
       variant: "info",
     })
     setTimeout(() => setCopied(false), 2_000)
@@ -96,20 +96,20 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
     enabled: () => open,
     priority: 1000,
     commands: [
-      { id: "yandex-ai-studio.debug.copy", title: "Yandex AI Studio: скопировать сведения", bind: "c", run: copy },
-      { id: "yandex-ai-studio.debug.up", title: "Yandex AI Studio: строка вверх", bind: "up", run: by(-1) },
-      { id: "yandex-ai-studio.debug.down", title: "Yandex AI Studio: строка вниз", bind: "down", run: by(1) },
-      { id: "yandex-ai-studio.debug.page-up", title: "Yandex AI Studio: страница вверх", bind: "pageup", run: by(-20) },
-      { id: "yandex-ai-studio.debug.page-down", title: "Yandex AI Studio: страница вниз", bind: "pagedown", run: by(20) },
+      { id: "yandex-ai-studio.debug.copy", title: "Yandex AI Studio: copy debug info", bind: "c", run: copy },
+      { id: "yandex-ai-studio.debug.up", title: "Yandex AI Studio: line up", bind: "up", run: by(-1) },
+      { id: "yandex-ai-studio.debug.down", title: "Yandex AI Studio: line down", bind: "down", run: by(1) },
+      { id: "yandex-ai-studio.debug.page-up", title: "Yandex AI Studio: page up", bind: "pageup", run: by(-20) },
+      { id: "yandex-ai-studio.debug.page-down", title: "Yandex AI Studio: page down", bind: "pagedown", run: by(20) },
       {
         id: "yandex-ai-studio.debug.top",
-        title: "Yandex AI Studio: к началу",
+        title: "Yandex AI Studio: to the start",
         bind: "home",
         run: () => scroller()?.scrollTo(0),
       },
       {
         id: "yandex-ai-studio.debug.bottom",
-        title: "Yandex AI Studio: к концу",
+        title: "Yandex AI Studio: to the end",
         bind: "end",
         run: () => {
           const box = scroller()
@@ -148,17 +148,17 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
     <box paddingLeft={INSET} paddingRight={INSET} paddingBottom={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={2}>
         <text attributes={TextAttributes.BOLD} fg={props.context.theme.text.base}>
-          Yandex AI Studio — отладка
+          Yandex AI Studio: debug
         </text>
         <text fg={props.context.theme.text.muted} flexShrink={0}>
           esc
         </text>
       </box>
       <Show when={failure() !== undefined}>
-        <text fg={props.context.theme.text.feedback.error.base}>Не удалось собрать сведения: {failure()}</text>
+        <text fg={props.context.theme.text.feedback.error.base}>Could not collect the debug info: {failure()}</text>
       </Show>
       <Show when={failure() === undefined && report() === undefined}>
-        <text fg={props.context.theme.text.muted}>Собираем сведения…</text>
+        <text fg={props.context.theme.text.muted}>Collecting debug info…</text>
       </Show>
       <scrollbox
         ref={setScroller}
@@ -169,10 +169,10 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
         <For each={lines()}>{(line) => drawLine(line)}</For>
       </scrollbox>
       <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
-        <text fg={props.context.theme.text.muted}>{scrollable() ? "прокрутка ↑/↓" : ""}</text>
+        <text fg={props.context.theme.text.muted}>{scrollable() ? "scroll ↑/↓" : ""}</text>
         <box flexDirection="row" gap={1}>
           <text fg={copied() ? props.context.theme.text.feedback.success.base : props.context.theme.text.muted}>
-            {copied() ? "✓ скопировано" : "копировать"}
+            {copied() ? "✓ copied" : "copy"}
           </text>
           <text fg={props.context.theme.text.muted}>c</text>
         </box>

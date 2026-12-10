@@ -21,27 +21,27 @@ const usage = (primaryPercent: number, secondaryPercent = 0) => ({ primaryPercen
 describe("auth toasts", () => {
   test("waiting for the browser login names the profile and the time limit", () => {
     expect(authWaitingMessage("sandbox", 5 * 60_000)).toBe(
-      "Требуется вход в Yandex Cloud (профиль «sandbox»): откройте браузер и авторизуйтесь. Ждём до 5 мин.",
+      "Sign in to Yandex Cloud (profile \"sandbox\"): a browser is open for you to log in. Waiting up to 5 min.",
     )
     expect(authWaitingMessage(undefined, 90_000)).toBe(
-      "Требуется вход в Yandex Cloud (профиль по умолчанию): откройте браузер и авторизуйтесь. Ждём до 2 мин.",
+      "Sign in to Yandex Cloud (the default profile): a browser is open for you to log in. Waiting up to 2 min.",
     )
   })
 
   test("success shows the time of day the token is valid until", () => {
-    expect(authSucceededMessage(0, "12:34:56")).toBe("IAM-токен обновлён (до 12:34:56)")
+    expect(authSucceededMessage(0, "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
-    expect(authSucceededMessage(expiresAt)).toBe(`IAM-токен обновлён (до ${new Date(expiresAt).toLocaleTimeString()})`)
+    expect(authSucceededMessage(expiresAt)).toBe(`IAM token refreshed (valid until ${new Date(expiresAt).toLocaleTimeString()})`)
   })
 })
 
 describe("usage toasts", () => {
   test("an exhausted limit names both windows", () => {
-    expect(limitReachedMessage(usage(100, 57))).toBe("Лимит подписки исчерпан (100% окна 5ч / 57% недели)")
+    expect(limitReachedMessage(usage(100, 57))).toBe("Subscription limit reached (100% of the 5h window / 57% of the week)")
   })
 
   test("the warning names the short window", () => {
-    expect(quotaWarningMessage(usage(83))).toBe("Квота почти исчерпана: 83% окна 5ч")
+    expect(quotaWarningMessage(usage(83))).toBe("Quota almost exhausted: 83% of the 5h window")
   })
 })
 
@@ -125,87 +125,87 @@ describe("the /yc-debug window", () => {
   test("shows the options, then the folder, the token, the models and the usage", () => {
     const lines = rows(report())
     expect(Object.keys(lines).filter((key) => key.startsWith("# "))).toEqual([
-      "# Загруженные настройки",
+      "# Options",
       "# folder",
-      "# Токен",
-      "# Модели",
-      "# Квота",
+      "# Token",
+      "# Models",
+      "# Quota",
     ])
     // Every option as it came: strings as they are, a list as JSON, a switched-off endpoint by name.
     expect(lines).toMatchObject({
       baseURL: "https://api.example/v1/",
       folderId: "b1gfolder00000000000",
       profile: "sandbox",
-      usageEndpoint: "выключено",
+      usageEndpoint: "off",
       modelPrefixes: '["gpt://"]',
     })
     // Nothing else repeats the options.
-    expect(Object.keys(lines)).not.toContain("Адрес API")
-    expect(Object.keys(lines)).not.toContain("Провайдер")
+    expect(Object.keys(lines)).not.toContain("API address")
+    expect(Object.keys(lines)).not.toContain("Provider")
 
-    expect(lines[""]).toBe("b1gfolder00000000000 (из опций)")
+    expect(lines[""]).toBe("b1gfolder00000000000 (from the options)")
     expect(lines).toMatchObject({
-      Состояние: "действует",
-      "Начало токена": "t0ken-…(31)",
-      Всего: "13: из опций 2, из API 11",
-      "Список": "свежий ответ API, проверен 5 мин назад",
-      План: "enterprise",
-      Окна: "5ч 29% · 7д 35%",
+      State: "valid",
+      "Token": "t0ken-…(31)",
+      Total: "13: 2 from the options, 11 from the API",
+      "List": "a fresh API response, checked 5 min ago",
+      Plan: "enterprise",
+      Windows: "5h 29% · 7d 35%",
     })
   })
 
   test("says so when no options are set", () => {
     const lines = debugLines(report({ options: {} }), NOW)
-    expect(lines[0]).toMatchObject({ kind: "heading", text: "Загруженные настройки" })
-    expect(lines[1]).toMatchObject({ kind: "row", label: "", text: "нет: плагин работает со значениями по умолчанию" })
+    expect(lines[0]).toMatchObject({ kind: "heading", text: "Options" })
+    expect(lines[1]).toMatchObject({ kind: "row", label: "", text: "none: the plugin runs with its default values" })
   })
 
   test("names where the folder came from, and when it is not found", () => {
-    expect(rows(report({ folder: { id: "b1g", source: "yc" } }))[""]).toBe("b1g (из профиля yc)")
-    expect(rows(report({ folder: { id: "b1g", source: "subscriptions" } }))[""]).toBe("b1g (из подписки)")
+    expect(rows(report({ folder: { id: "b1g", source: "yc" } }))[""]).toBe("b1g (from the yc profile)")
+    expect(rows(report({ folder: { id: "b1g", source: "subscriptions" } }))[""]).toBe("b1g (from the subscription)")
     const none = report({ folder: null })
-    expect(rows(none)[""]).toBe("не найден")
+    expect(rows(none)[""]).toBe("not found")
     expect(colours(none)[""]).toBe("warning")
   })
 
   test("the token state is named and coloured by its meaning; the token by its beginning only", () => {
-    expect(colours(report())).toEqual({ Состояние: "success" })
-    expect(rows(report({ token: { state: "refreshing", refreshing: true } })).Состояние).toBe("обновляется")
-    expect(colours(report({ token: { state: "refreshing", refreshing: true } })).Состояние).toBe("warning")
-    expect(rows(report({ token: { state: "expired" } })).Состояние).toBe("истёк")
+    expect(colours(report())).toEqual({ State: "success" })
+    expect(rows(report({ token: { state: "refreshing", refreshing: true } })).State).toBe("refreshing")
+    expect(colours(report({ token: { state: "refreshing", refreshing: true } })).State).toBe("warning")
+    expect(rows(report({ token: { state: "expired" } })).State).toBe("expired")
     const missing = report({ token: { state: "missing", refreshing: false, preview: undefined, expiresAt: undefined } })
-    expect(rows(missing).Состояние).toBe("нет")
-    expect(colours(missing).Состояние).toBe("error")
-    expect(rows(missing)).not.toHaveProperty("Начало токена")
-    expect(rows(missing)).not.toHaveProperty("Действует до")
+    expect(rows(missing).State).toBe("missing")
+    expect(colours(missing).State).toBe("error")
+    expect(rows(missing)).not.toHaveProperty("Token")
+    expect(rows(missing)).not.toHaveProperty("Valid until")
   })
 
   test("an empty model list and a used-up quota stand out", () => {
     const empty = report({ models: { total: 0, configured: 0, remote: 0, fromSavedList: false, remoteCheckedAt: undefined } })
-    expect(rows(empty).Список).toBe("пуст")
-    expect(colours(empty).Список).toBe("warning")
+    expect(rows(empty).List).toBe("empty")
+    expect(colours(empty).List).toBe("warning")
     // Nothing stands out in the common report besides the token state.
-    expect(Object.keys(colours(report()))).toEqual(["Состояние"])
+    expect(Object.keys(colours(report()))).toEqual(["State"])
     const warn = report({ usage: { planType: "pro", primaryPercent: QUOTA_WARN_PERCENT, secondaryPercent: 0, limitReached: false } })
-    expect(colours(warn).Окна).toBe("warning")
+    expect(colours(warn).Windows).toBe("warning")
     const reached = report({ usage: { planType: "pro", primaryPercent: 100, secondaryPercent: 0, limitReached: true } })
-    expect(colours(reached).Окна).toBe("error")
+    expect(colours(reached).Windows).toBe("error")
   })
 
   test("a saved model list and the time of the last check are named", () => {
     const saved = report({ models: { fromSavedList: true, remoteCheckedAt: NOW - 3 * DAY } })
-    expect(rows(saved).Список).toBe("сохранённый от прошлого запуска, проверен 3 дн назад")
+    expect(rows(saved).List).toBe("saved from the previous run, checked 3 d ago")
     const fresh = report({ models: { remoteCheckedAt: NOW - 30_000 } })
-    expect(rows(fresh).Список).toBe("свежий ответ API, проверен только что")
-    expect(debugLines(fresh, NOW + HOUR).find((line) => line.label === "Список")?.text).toBe(
-      "свежий ответ API, проверен 1 ч назад",
+    expect(rows(fresh).List).toBe("a fresh API response, checked just now")
+    expect(debugLines(fresh, NOW + HOUR).find((line) => line.label === "List")?.text).toBe(
+      "a fresh API response, checked 1 h ago",
     )
   })
 
   test("says when the usage has not been fetched yet", () => {
     const lines = rows(report({ usage: null }))
-    expect(lines[""]).toBe("ещё нет")
-    expect(lines).not.toHaveProperty("Окна")
+    expect(lines[""]).toBe("not fetched yet")
+    expect(lines).not.toHaveProperty("Windows")
   })
 })
 
@@ -215,24 +215,24 @@ describe("debugText: the window for copy c", () => {
       debugText(report({ options: { profile: "sandbox" }, models: { remoteCheckedAt: NOW - 5 * MINUTE } }), NOW),
     ).toBe(
       [
-        "Загруженные настройки",
+        "Options",
         "  profile: sandbox",
         "",
         "folder",
-        "  b1gfolder00000000000 (из опций)",
+        "  b1gfolder00000000000 (from the options)",
         "",
-        "Токен",
-        "  Состояние: действует",
-        `  Действует до: ${new Date(Date.UTC(2026, 11, 10, 15, 30)).toLocaleString()}`,
-        "  Начало токена: t0ken-…(31)",
+        "Token",
+        "  State: valid",
+        `  Valid until: ${new Date(Date.UTC(2026, 11, 10, 15, 30)).toLocaleString()}`,
+        "  Token: t0ken-…(31)",
         "",
-        "Модели",
-        "  Всего: 13: из опций 2, из API 11",
-        "  Список: свежий ответ API, проверен 5 мин назад",
+        "Models",
+        "  Total: 13: 2 from the options, 11 from the API",
+        "  List: a fresh API response, checked 5 min ago",
         "",
-        "Квота",
-        "  План: enterprise",
-        "  Окна: 5ч 29% · 7д 35%",
+        "Quota",
+        "  Plan: enterprise",
+        "  Windows: 5h 29% · 7d 35%",
       ].join("\n"),
     )
   })
@@ -240,11 +240,11 @@ describe("debugText: the window for copy c", () => {
 
 describe("agoText", () => {
   test.each([
-    [0, "только что"],
-    [59_000, "только что"],
-    [5 * MINUTE, "5 мин назад"],
-    [3 * HOUR, "3 ч назад"],
-    [2 * DAY, "2 дн назад"],
+    [0, "just now"],
+    [59_000, "just now"],
+    [5 * MINUTE, "5 min ago"],
+    [3 * HOUR, "3 h ago"],
+    [2 * DAY, "2 d ago"],
   ])("%i ms ago → %s", (age, expected) => {
     expect(agoText(Date.now() - age, Date.now())).toBe(expected)
   })
