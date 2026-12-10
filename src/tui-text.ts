@@ -37,8 +37,15 @@ export function footerText(usage: UsagePercentages): string {
   return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`
 }
 
-/** Footer color: red from the warning threshold in either window, green otherwise. */
-export function footerColor(usage: UsagePercentages): "red" | "green" {
+/** The kinds of feedback the theme of OpenCode has colours for (the kinds of the toasts). */
+export type Feedback = "success" | "warning" | "error"
+
+/**
+ * Feedback of the footer: error from the warning threshold in either window,
+ * success otherwise. The colour is the theme's own (see `renderStatus` in
+ * `tui.tsx`), so the indicator follows the theme the user has chosen.
+ */
+export function footerFeedback(usage: UsagePercentages): Feedback {
   const exhausted = usage.primaryPercent >= QUOTA_WARN_PERCENT || usage.secondaryPercent >= QUOTA_WARN_PERCENT
-  return exhausted ? "red" : "green"
+  return exhausted ? "error" : "success"
 }

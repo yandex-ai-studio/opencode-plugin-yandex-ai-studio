@@ -4,7 +4,7 @@ import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
 import {
   authSucceededMessage,
   authWaitingMessage,
-  footerColor,
+  footerFeedback,
   footerText,
   limitReachedMessage,
   quotaWarningMessage,
@@ -44,10 +44,10 @@ describe("footer", () => {
     expect(footerText(usage(28, 34))).toBe("YC[28%/34%]")
   })
 
-  test("turns red from the warning threshold in either window", () => {
-    expect(footerColor(usage(QUOTA_WARN_PERCENT - 1, QUOTA_WARN_PERCENT - 1))).toBe("green")
-    expect(footerColor(usage(QUOTA_WARN_PERCENT, 0))).toBe("red")
-    expect(footerColor(usage(0, QUOTA_WARN_PERCENT))).toBe("red")
+  test("shows an error from the warning threshold in either window, success otherwise", () => {
+    expect(footerFeedback(usage(QUOTA_WARN_PERCENT - 1, QUOTA_WARN_PERCENT - 1))).toBe("success")
+    expect(footerFeedback(usage(QUOTA_WARN_PERCENT, 0))).toBe("error")
+    expect(footerFeedback(usage(0, QUOTA_WARN_PERCENT))).toBe("error")
   })
 })
 
