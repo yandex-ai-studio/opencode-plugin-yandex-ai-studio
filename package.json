@@ -26,8 +26,8 @@
   "homepage": "https://github.com/yandex-ai-studio/opencode-plugin-yandex-ai-studio#readme",
   "scripts": {
     "test": "bun test test/setup test/unit test/integration/lock",
-    "test:integration": "bun test test/integration/opencode-run",
-    "test:tui": "bun test test/integration/tui",
+    "test:integration": "sh test/helpers/netns.sh bun test test/integration/opencode-run",
+    "test:tui": "sh test/helpers/netns.sh bun test test/integration/tui",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "check": "npm run typecheck && npm test && npm run test:integration && npm run test:tui"
   },

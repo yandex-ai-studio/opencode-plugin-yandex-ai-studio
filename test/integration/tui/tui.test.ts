@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
 import { CAN_RUN, startTui, type Tui } from "./helpers.js"
+import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
 const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
@@ -47,6 +48,10 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     studio.close()
     box.cleanup()
   }, TIMEOUT)
+
+  test("the tests run without access to the network", () => {
+    expectNetworkIsolated()
+  })
 
   test("/yc-usage shows the quota as a toast and in the status line", async () => {
     const screen = await openTui()
