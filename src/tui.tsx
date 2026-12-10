@@ -7,8 +7,10 @@ import {
   authWaitingMessage,
   footerFeedback,
   footerText,
+  askUntil,
   limitReachedMessage,
   quotaWarningMessage,
+  type UsagePercentages,
 } from "./tui-text.js"
 
 /**
@@ -101,6 +103,15 @@ export default Plugin.define({
       })
     })
 
+    // The footer learns the usage from the event `usage.updated`, and an event
+    // is not repeated: when this part starts after the server part has sent it
+    // (a new window, a reload of the plugin), the indicator would stay empty
+    // until the next fetch. So the current snapshot is asked for as well, calmly.
+    let alive = true
+    void askUntil(() => auth.usage({}) as Promise<UsagePercentages | null>, { alive: () => alive }).then((snapshot) => {
+      if (snapshot) setUsage({ primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent })
+    })
+
     // Persistent status in the footer: waiting for the browser login, or the
     // usage snapshot once known (primary window % / weekly window %).
     // Two claims: the home screen footer and the in-session prompt footer.
@@ -145,6 +156,7 @@ export default Plugin.define({
       stopUsage()
       stopReport()
       setWaiting(false)
+      alive = false
     }
   },
 })

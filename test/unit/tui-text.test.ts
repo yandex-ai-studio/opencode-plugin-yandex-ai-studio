@@ -10,6 +10,9 @@ import {
   footerText,
   limitReachedMessage,
   quotaWarningMessage,
+  askUntil,
+  USAGE_POLL_LIMIT_MS,
+  USAGE_POLL_PAUSES_MS,
   withRetries,
   DEBUG_RETRY_LIMIT_MS,
   DEBUG_RETRY_PAUSES_MS,
@@ -355,3 +358,85 @@ describe("withRetries: the window of /yc-debug asks again", () => {
     expect(h.pauses).toEqual([])
   })
 });
+
+describe("askUntil: the footer asks for the usage when the interface part starts", () => {
+  /** A clock and a sleep that advance the clock instead of waiting. */
+  function harness() {
+    let clock = 0
+    const pauses: number[] = []
+    const sleep = async (ms: number) => {
+      pauses.push(ms)
+      clock += ms
+    }
+    return { pauses, sleep, now: () => clock }
+  }
+
+  test("stops at the first ask that brings a value", async () => {
+    const h = harness()
+    const result = await askUntil(async () => "value", { sleep: h.sleep, now: h.now })
+    expect(result).toBe("value")
+    expect(h.pauses).toEqual([])
+  })
+
+  test("asks again with a growing pause while there is no snapshot yet", async () => {
+    const h = harness()
+    let calls = 0
+    const result = await askUntil(
+      async () => (++calls < 4 ? null : "value"),
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toBe("value")
+    expect(calls).toBe(4)
+    expect(h.pauses).toEqual([...USAGE_POLL_PAUSES_MS])
+  })
+
+  test("an ask that fails counts as not yet", async () => {
+    const h = harness()
+    let calls = 0
+    const result = await askUntil(
+      async () => {
+        calls++
+        if (calls === 1) throw new Error("the server part is not loaded yet")
+        return "value"
+      },
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toBe("value")
+    expect(calls).toBe(2)
+  })
+
+  test("gives up after the limit and not before", async () => {
+    const h = harness()
+    let calls = 0
+    const result = await askUntil(
+      async () => {
+        calls++
+        return null
+      },
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toBeUndefined()
+    // The sum of the pauses stays within the limit, and the last ask is close to it.
+    const total = h.pauses.reduce((sum, ms) => sum + ms, 0)
+    expect(total).toBeLessThanOrEqual(USAGE_POLL_LIMIT_MS)
+    expect(total + USAGE_POLL_PAUSES_MS.at(-1)!).toBeGreaterThan(USAGE_POLL_LIMIT_MS)
+    expect(calls).toBe(h.pauses.length + 1)
+  })
+
+  test("asks no more once the part is gone", async () => {
+    const h = harness()
+    let alive = true
+    let calls = 0
+    const result = await askUntil(
+      async () => {
+        calls++
+        alive = false
+        return null
+      },
+      { sleep: h.sleep, now: h.now, alive: () => alive },
+    )
+    expect(result).toBeUndefined()
+    expect(calls).toBe(1)
+    expect(h.pauses).toEqual([])
+  })
+})
