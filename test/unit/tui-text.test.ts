@@ -11,6 +11,9 @@ import {
   footerText,
   limitReachedMessage,
   quotaWarningMessage,
+  withRetries,
+  DEBUG_RETRY_LIMIT_MS,
+  DEBUG_RETRY_PAUSES_MS,
 } from "../../src/tui-text.js"
 
 const usage = (primaryPercent: number, secondaryPercent = 0) => ({ primaryPercent, secondaryPercent })
@@ -239,5 +242,90 @@ describe("durationText and agoText", () => {
     [2 * DAY, "2 дн назад"],
   ])("%i ms ago → %s", (age, expected) => {
     expect(agoText(Date.now() - age, Date.now())).toBe(expected)
+  })
+})
+
+describe("withRetries: the window of /yc-debug asks again", () => {
+  /** A clock and a sleep that advance the clock instead of waiting. */
+  function harness() {
+    let clock = 0
+    const pauses: number[] = []
+    const sleep = async (ms: number) => {
+      pauses.push(ms)
+      clock += ms
+    }
+    return { pauses, sleep, now: () => clock, advance: (ms: number) => (clock += ms) }
+  }
+
+  test("does not ask again when the first attempt succeeds", async () => {
+    const h = harness()
+    const result = await withRetries(async () => "value", { sleep: h.sleep, now: h.now })
+    expect(result).toEqual({ ok: true, value: "value" })
+    expect(h.pauses).toEqual([])
+  })
+
+  test("asks again with a growing pause until the server part answers", async () => {
+    const h = harness()
+    let calls = 0
+    const result = await withRetries(
+      async () => {
+        calls++
+        if (calls < 4) throw new Error("no answer yet")
+        return "value"
+      },
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toEqual({ ok: true, value: "value" })
+    expect(calls).toBe(4)
+    expect(h.pauses).toEqual([250, 500, 1_000])
+  })
+
+  test("gives up after the limit and returns the last error", async () => {
+    const h = harness()
+    let calls = 0
+    const result = await withRetries(
+      async () => {
+        calls++
+        throw new Error(`failure ${calls}`)
+      },
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toEqual({ ok: false, error: `failure ${calls}` })
+    // No pause reaches past the limit.
+    expect(h.pauses.at(-1)).toBe(DEBUG_RETRY_PAUSES_MS.at(-1))
+    expect(h.pauses.reduce((sum, ms) => sum + ms, 0) + DEBUG_RETRY_PAUSES_MS.at(-1)!).toBeGreaterThan(DEBUG_RETRY_LIMIT_MS)
+    expect(h.pauses.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(DEBUG_RETRY_LIMIT_MS)
+  })
+
+  test("the time the attempts themselves take counts toward the limit", async () => {
+    const h = harness()
+    // Each attempt takes 9 s to fail.
+    const result = await withRetries(
+      async () => {
+        h.advance(9_000)
+        throw new Error("timeout")
+      },
+      { sleep: h.sleep, now: h.now },
+    )
+    expect(result).toEqual({ ok: false, error: "timeout" })
+    // Two more attempts start, the third would run past the limit.
+    expect(h.pauses).toEqual([250, 500])
+  })
+
+  test("stops asking as soon as the window is closed", async () => {
+    const h = harness()
+    let alive = true
+    let calls = 0
+    const result = await withRetries(
+      async () => {
+        calls++
+        alive = false
+        throw new Error("no answer")
+      },
+      { sleep: h.sleep, now: h.now, alive: () => alive },
+    )
+    expect(result).toEqual({ ok: false, error: "no answer" })
+    expect(calls).toBe(1)
+    expect(h.pauses).toEqual([])
   })
 })

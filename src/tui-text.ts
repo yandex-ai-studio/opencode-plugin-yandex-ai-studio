@@ -52,6 +52,53 @@ export function footerFeedback(usage: UsagePercentages): Feedback {
 
 // ---- the `/yc-debug` window ----
 
+/** The pause before the second attempt, the third one and so on; the last one is repeated. */
+export const DEBUG_RETRY_PAUSES_MS: readonly number[] = [250, 500, 1_000, 2_000]
+/** How long to keep asking in total before the window reports a failure. */
+export const DEBUG_RETRY_LIMIT_MS = 20_000
+
+/** The outcome of `withRetries`: the value, or the text of the last error. */
+export type Attempt<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string }
+
+/**
+ * Runs `load` and, when it fails, runs it again after a growing pause.
+ *
+ * The server part of the plugin may still be loading when the window is
+ * first opened: its first request gets no answer, and the next one does. So
+ * one failure is not a failure. After `limitMs` in total the last error is
+ * returned. Nothing more is run once `alive` says the window is gone.
+ */
+export async function withRetries<T>(
+  load: () => Promise<T>,
+  options: {
+    readonly limitMs?: number
+    readonly pausesMs?: readonly number[]
+    readonly sleep?: (ms: number) => Promise<void>
+    readonly now?: () => number
+    readonly alive?: () => boolean
+  } = {},
+): Promise<Attempt<T>> {
+  const limitMs = options.limitMs ?? DEBUG_RETRY_LIMIT_MS
+  const pausesMs = options.pausesMs ?? DEBUG_RETRY_PAUSES_MS
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  const alive = options.alive ?? (() => true)
+  const startedAt = now()
+  for (let attempt = 0; ; attempt++) {
+    let error: unknown
+    try {
+      return { ok: true, value: await load() }
+    } catch (caught) {
+      error = caught
+    }
+    const pauseMs = pausesMs[Math.min(attempt, pausesMs.length - 1)]
+    if (!alive() || now() + pauseMs - startedAt > limitMs) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    await sleep(pauseMs)
+  }
+}
+
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS

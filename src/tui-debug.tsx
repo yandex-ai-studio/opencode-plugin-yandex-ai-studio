@@ -1,7 +1,7 @@
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
-import { debugLines, type DebugLine } from "./tui-text.js"
+import { debugLines, type DebugLine, withRetries } from "./tui-text.js"
 import type { DebugReport } from "./rpc.js"
 
 /** The narrowest the names of the values are; a longer name widens the column. */
@@ -20,7 +20,18 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
   const [failure, setFailure] = createSignal<string>()
   const [scroller, setScroller] = createSignal<ScrollBoxRenderable>()
   const [rows, setRows] = createSignal(props.context.renderer.height)
-  props.load().then(setReport, (err: unknown) => setFailure(err instanceof Error ? err.message : String(err)))
+
+  // The server part may still be loading when the window is opened, so the
+  // first failure is retried; "Собираем сведения…" stays until the last attempt.
+  let open = true
+  onCleanup(() => {
+    open = false
+  })
+  void withRetries(props.load, { alive: () => open }).then((attempt) => {
+    if (!open) return
+    if (attempt.ok) setReport(attempt.value)
+    else setFailure(attempt.error)
+  })
 
   const lines = createMemo(() => {
     const value = report()
@@ -39,10 +50,6 @@ export function DebugDialog(props: { context: Plugin.Context; load: () => Promis
 
   // Scrolling keys while the window is open. They act only here: the layer is
   // modal, and it is switched off as soon as the window is gone.
-  let open = true
-  onCleanup(() => {
-    open = false
-  })
   const by = (linesToScroll: number) => () => scroller()?.scrollBy(linesToScroll)
   props.context.keymap.layer(() => ({
     mode: "modal",
