@@ -27,8 +27,9 @@
   "scripts": {
     "test": "bun test test/setup test/unit test/integration/lock",
     "test:integration": "bun test test/integration/opencode-run",
+    "test:tui": "bun test test/integration/tui",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
-    "check": "npm run typecheck && npm test && npm run test:integration"
+    "check": "npm run typecheck && npm test && npm run test:integration && npm run test:tui"
   },
   "dependencies": {
     "@opencode/plugin": "latest"
@@ -36,9 +37,11 @@
   "devDependencies": {
     "@opentui/core": "^0.8.4",
     "@opentui/solid": "^0.8.4",
+    "@xterm/headless": "^6.0.0",
     "@types/bun": "^1.4.5",
     "@types/node": "^22.0.0",
     "bun": "^1.4.5",
+    "bun-pty": "^0.6.2",
     "solid-js": "*",
     "typescript": "^5.7.0"
   },

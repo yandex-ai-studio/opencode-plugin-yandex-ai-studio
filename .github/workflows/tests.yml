@@ -76,3 +76,34 @@ jobs:
         if: matrix.opencode == 'latest'
       - run: opencode --version
       - run: npm run test:integration
+
+  # The plugin under the real `opencode` interface, once per OpenCode version.
+  # Its own job, so a failure here does not hide the `opencode run` results.
+  opencode-tui:
+    name: opencode ${{ matrix.opencode }}.* TUI on linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        opencode: ["2.0", "2.1", "2.2", "2.3", "2.4", "2.5", latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: npm ci
+      - name: Install OpenCode and the plugin SDK of this cell
+        run: |
+          npm install --no-save "@opencode/plugin@${{ matrix.opencode }}.*"
+          npm install --global "@opencode/cli@${{ matrix.opencode }}.*"
+        if: matrix.opencode != 'latest'
+      - name: Install OpenCode and the plugin SDK of this cell
+        run: |
+          npm install --no-save "@opencode/plugin@latest"
+          npm install --global "@opencode/cli@latest"
+        if: matrix.opencode == 'latest'
+      - run: opencode --version
+      - run: npm run test:tui
