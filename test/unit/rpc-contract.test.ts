@@ -105,6 +105,10 @@ describe("YandexAuth contract", () => {
       usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
     }
     expect(validateSchema(debug, full)).toEqual([])
+    // While the folder is still being looked for, the report says so next to `folder: null`.
+    expect(validateSchema(debug, { ...full, subscription: { folder: null, folderPending: true } })).toEqual([])
+    // The mark says "still looking": it is a boolean.
+    expect(validateSchema(debug, { ...full, subscription: { folder: null, folderPending: "yes" } })).not.toEqual([])
     // A folder of an unknown origin or without an id, a token in full, a state that does not
     // exist, a leftover of the options repeated in a section, and a section left out are rejected.
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "guess" } } })).not.toEqual([])
