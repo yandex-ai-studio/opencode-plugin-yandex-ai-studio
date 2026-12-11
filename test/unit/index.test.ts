@@ -208,7 +208,7 @@ describe("setup()", () => {
     expect(context.integration.described).toEqual([{ id: "yandex-ai-studio-yc", name: "My Studio" }])
   })
 
-  test("without a sign-in made earlier the plugin asks for no connection", async () => {
+  test.skipIf(!POSIX)("without a sign-in made earlier the plugin asks for no connection", async () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     const context = await start({ baseURL: BASE, folderId: FOLDER })
     await settle(context)
@@ -216,6 +216,15 @@ describe("setup()", () => {
     // The token that `yc` has just issued is not a sign-in made earlier.
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
     expect(context.integration.connects).toEqual([])
+  })
+
+  test("without a token and without yc the plugin asks for no connection", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here") })
+    // There is no token, so nothing is re-registered: wait only for the failed attempt.
+    await until("the failed refresh", () => consoleOutput.error.some((line) => line.includes("token refresh failed")))
+
+    expect(context.integration.connects).toEqual([])
+    expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
   })
 
   test("works in an OpenCode without the screen of connections", async () => {
