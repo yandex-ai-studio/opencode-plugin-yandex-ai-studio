@@ -19,7 +19,7 @@ import {
   withRetries,
   DEBUG_RETRY_LIMIT_MS,
   DEBUG_RETRY_PAUSES_MS,
-} from "../../src/tui-text.js"
+} from "../../src/tui/text.js"
 
 const usage = (primaryPercent: number, secondaryPercent = 0) => ({ primaryPercent, secondaryPercent })
 

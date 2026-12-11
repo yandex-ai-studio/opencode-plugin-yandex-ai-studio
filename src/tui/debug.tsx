@@ -1,8 +1,8 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, onCleanup } from "solid-js"
-import { debugLines, debugText, withRetries, type WindowLine } from "./tui-text.js"
-import type { DebugReport } from "./rpc.js"
-import { Window } from "./tui-window.js"
+import { debugLines, debugText, withRetries, type WindowLine } from "./text.js"
+import type { DebugReport } from "../rpc.js"
+import { Window } from "./window.js"
 
 /**
  * The window of `/yc-debug`: what the plugin received and what it made of it.
