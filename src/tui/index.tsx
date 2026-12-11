@@ -72,6 +72,10 @@ export default Plugin.define({
       }
     })
 
+    // While the window of `/yc-usage` is open it shows the quota itself, with
+    // the warning colour and the line about an exhausted limit, so the toasts
+    // stay out of its way; the footer indicator is updated as usual.
+    let usageWindowOpen = false
     const stopUsage = auth.events.on("usage.updated", (event) => {
       const data = event.data as {
         primaryPercent: number
@@ -79,6 +83,7 @@ export default Plugin.define({
         limitReached: boolean
       }
       setUsage({ primaryPercent: data.primaryPercent, secondaryPercent: data.secondaryPercent })
+      if (usageWindowOpen) return
       if (data.limitReached) {
         context.ui.toast.show({
           title: "Yandex AI Studio",
@@ -157,8 +162,15 @@ export default Plugin.define({
           slash: { name: "yc-usage" },
           palette: true,
           run() {
+            usageWindowOpen = true
             context.ui.dialog.show(() => (
-              <UsageDialog context={context} load={() => auth.refreshUsage({}) as Promise<UsageRefresh>} />
+              <UsageDialog
+                context={context}
+                load={() => auth.refreshUsage({}) as Promise<UsageRefresh>}
+                onClose={() => {
+                  usageWindowOpen = false
+                }}
+              />
             ))
             context.ui.dialog.set({ size: "large" })
           },

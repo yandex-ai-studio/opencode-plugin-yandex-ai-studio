@@ -178,4 +178,28 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(window.some((line) => /Limit reached!\s*$/.test(line))).toBe(true)
     await screen.waitFor("YC[100%/35%]")
   }, TIMEOUT)
+
+  test("an exhausted limit does not also come as a toast over the window", async () => {
+    const screen = await openTui({
+      plan_type: "enterprise",
+      rate_limit: {
+        allowed: false,
+        limit_reached: true,
+        primary_window: { used_percent: 100, reset_after_seconds: 60, reset_at: Date.now() / 1000 + 60 },
+        secondary_window: { used_percent: 35, reset_after_seconds: 600, reset_at: Date.now() / 1000 + 600 },
+      },
+    })
+    const aboutLimit = (line: string) => line.includes("Subscription limit reached")
+    // The quota read at the start may report the limit with a toast; it goes away by itself.
+    const gone = Date.now() + 20_000
+    while (screen.lines().some(aboutLimit) && Date.now() < gone) await Bun.sleep(100)
+    expect(screen.lines().some(aboutLimit)).toBe(false)
+
+    await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
+    const window = await screen.waitFor("Limit reached!")
+    expect(window.some((line) => line.includes("Yandex AI Studio: usage"))).toBe(true)
+    // The window has the numbers of its own refresh, so the event of that refresh has come and gone.
+    await Bun.sleep(1_000)
+    expect(screen.lines().some(aboutLimit)).toBe(false)
+  }, TIMEOUT)
 })
