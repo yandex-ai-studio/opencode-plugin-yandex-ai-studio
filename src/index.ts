@@ -175,6 +175,10 @@ export default Plugin.define({
         : o.subscriptionsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/subscriptions`
 
     // ---- RPC contract: auth events for the TUI part ----
+    /** True once the first round is over: the folder is looked for in the
+     * profile of `yc` and then in the subscriptions, so before that "no
+     * folder" does not mean "not found". */
+    let firstRoundDone = false
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         const s = manager.status()
@@ -207,6 +211,7 @@ export default Plugin.define({
           // finds it in the profile of `yc` or in the subscriptions.
           subscription: {
             folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
+            ...(folderId === undefined && !firstRoundDone ? { folderPending: true } : {}),
             ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
           },
           token: {
@@ -248,6 +253,10 @@ export default Plugin.define({
     })
 
     // ---- token manager: single-flight refresh around `yc iam create-token` ----
+    // The transform is replayed synchronously on every reload(); it must read
+    // the *current* token from the manager, so after a successful refresh we
+    // call ctx.provider.reload() to re-register with the fresh apiKey.
+    const stored = (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined
     const manager = new TokenManager(
       {
         profile,
@@ -256,6 +265,10 @@ export default Plugin.define({
         interactiveTimeoutMs: o.interactiveTimeoutMs,
         tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
         safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
+        // The manager knows the saved token from the start, not from the first
+        // refresh: that one waits for `yc` to tell the folder, and the state
+        // of the token must be right meanwhile.
+        initial: stored,
       },
       {
         load: async () => (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined,
@@ -284,10 +297,6 @@ export default Plugin.define({
     )
 
     // ---- provider registration ----
-    // The transform is replayed synchronously on every reload(); it must read
-    // the *current* token from the manager, so after a successful refresh we
-    // call ctx.provider.reload() to re-register with the fresh apiKey.
-    const stored = (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined
 
     const codexModelsEndpoint =
       o.codexModelsEndpoint === null
@@ -550,6 +559,10 @@ export default Plugin.define({
           })
           .then(kickRefresh)
       : kickRefresh()
+    const firstRoundOver = () => {
+      firstRoundDone = true
+    }
+    void firstRefresh.then(firstRoundOver, firstRoundOver)
 
     // `opencode run -m <provider>/<model>` looks the model up as soon as the
     // plugins are loaded. Until the first listing arrives the provider has no

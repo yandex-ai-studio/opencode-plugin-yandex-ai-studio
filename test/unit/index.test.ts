@@ -779,6 +779,29 @@ describe("the saved model list", () => {
     expect(reports(context, "warning")).toHaveLength(1)
   })
 
+  test.skipIf(!POSIX)("reports the saved token from the start, before `yc` has answered", async () => {
+    // `yc` is slow to tell the folder, so the first round has not started yet.
+    process.env.FAKE_YC_CONFIG_DELAY_MS = "600"
+    const context = await start(
+      { baseURL: BASE, ycBin: FAKE_YC, codexModelsEndpoint: null, models: ["m1"], subscriptionsEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+
+    // The token is saved and valid: it is reported as that, not as missing.
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "valid" })
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.token).toMatchObject({ state: "valid", refreshing: false, preview: `${STORED.slice(0, 6)}…(${STORED.length})` })
+    // The folder is still being looked for: it is not "not found" yet.
+    expect(report.subscription).toEqual({ folder: null, folderPending: true })
+
+    // After the first round the folder is nowhere: now it is not found, and nothing is pending.
+    const subscriptionAfterTheRound = async () =>
+      ((await context.handlers.debug(undefined as never)) as DebugReport).subscription
+    for (let i = 0; i < 1_000 && (await subscriptionAfterTheRound()).folderPending !== undefined; i++) await sleep(5)
+    expect(await subscriptionAfterTheRound()).toEqual({ folder: null })
+    expect(context.contractViolations).toEqual([])
+  })
+
   test.skipIf(!POSIX)("is there before `yc` has told the folder", async () => {
     // `yc` is slow to answer; the provider must not wait for it.
     process.env.FAKE_YC_CONFIG_DELAY_MS = "600"

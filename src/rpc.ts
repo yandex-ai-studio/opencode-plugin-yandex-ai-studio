@@ -23,6 +23,8 @@ export interface DebugReport {
       readonly id: string
       readonly source: "option" | "yc" | "subscriptions"
     } | null
+    /** True while the plugin is still looking for the folder (`folder` is `null` then). */
+    readonly folderPending?: boolean
     /** The subscription the folder is taken from, with every field the API gave; absent otherwise. */
     readonly selected?: Readonly<Record<string, string>>
   }
@@ -162,6 +164,8 @@ export const YandexAuth = Rpc.define({
                 required: ["id", "source"],
                 additionalProperties: false,
               },
+              /** True while the plugin is still looking for the folder (`folder` is `null` then). */
+              folderPending: { type: "boolean" },
               /** The subscription the folder is taken from, with every field the API gave. */
               selected: { type: "object", additionalProperties: { type: "string" } },
             },

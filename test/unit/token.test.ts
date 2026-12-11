@@ -85,6 +85,32 @@ describe("TokenManager", () => {
     expect(manager.isExpired()).toBe(false)
   })
 
+  test("the initial state is the manager's from the start, before any refresh", async () => {
+    // The first refresh may wait for `yc`; the state of the token is known before it.
+    const saved = freshToken("t0ken-saved-0123456789")
+    const { manager, yc } = managerWith(fakeHost().host, { initial: saved })
+
+    expect(manager.peek()).toBe("t0ken-saved-0123456789")
+    expect(manager.status()).toEqual({ refreshing: false, expired: false, expiresAt: saved.expiresAt })
+    // The saved token is used as the one loaded from the storage would be.
+    expect((await manager.ensure()).token).toBe("t0ken-saved-0123456789")
+    expect(yc.calls).toHaveLength(0)
+  })
+
+  test("an expired initial token is reported as expired, not as missing", () => {
+    const expired = { token: "t0ken-old-0123456789", expiresAt: Date.now() - 1_000 }
+    const { manager } = managerWith(fakeHost().host, { initial: expired })
+
+    expect(manager.status()).toEqual({ refreshing: false, expired: true, expiresAt: expired.expiresAt })
+  })
+
+  test("without an initial state nothing is reported as present", () => {
+    const { manager } = managerWith(fakeHost().host)
+
+    expect(manager.peek()).toBeUndefined()
+    expect(manager.status()).toEqual({ refreshing: false, expired: true })
+  })
+
   test("without a token it runs `yc iam create-token`, saves the token and reports success", async () => {
     const { host, store, events } = fakeHost()
     const { manager, yc } = managerWith(host)

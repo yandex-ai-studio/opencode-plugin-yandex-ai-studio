@@ -220,9 +220,11 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
       : entries.map(([name, value]) => row(name, optionText(value)))),
     heading("Subscription Info"),
     // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
-    ...(folder === null
-      ? [row("Folder", "not found", "warning")]
-      : [row("Folder", folder.id), row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source")]),
+    ...(folder !== null
+      ? [row("Folder", folder.id), row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source")]
+      : report.subscription.folderPending === true
+        ? [row("Folder", "still being looked up")]
+        : [row("Folder", "not found", "warning")]),
     // The subscription the folder comes from, with every field the API gave.
     ...Object.entries(report.subscription.selected ?? {}).map(([field, value]) => row(SUBSCRIPTION_FIELD[field] ?? field, value)),
     // The plan and the windows are the quota of this subscription.
