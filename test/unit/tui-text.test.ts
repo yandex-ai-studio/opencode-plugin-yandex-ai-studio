@@ -158,6 +158,13 @@ describe("the /yc-debug window", () => {
     expect(rows(none).Folder).toBe("not found")
     expect(rows(none)).not.toHaveProperty("Folder source")
     expect(colours(none).Folder).toBe("warning")
+    // Before the first round is over the folder is still being looked for: no warning yet.
+    const pending = report({ subscription: { folder: null, folderPending: true } })
+    expect(rows(pending).Folder).toBe("still being looked up")
+    expect(colours(pending).Folder).toBeUndefined()
+    expect(rows(pending)).not.toHaveProperty("Folder source")
+    // The text of the copy command names it the same way.
+    expect(debugText(pending)).toContain("Folder: still being looked up")
   })
 
   test("shows the chosen subscription with every field the API gave, after the folder", () => {

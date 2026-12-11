@@ -113,6 +113,12 @@ export interface TokenManagerOptions {
   readonly lockPath?: string
   /** How `yc` is started (default: `child_process.spawn`). Tests inject a fake. */
   readonly spawn?: typeof nodeSpawn
+  /**
+   * The token state saved earlier. The manager takes it as its own from the
+   * start, so its state is known before the first refresh: the first refresh
+   * may wait for `yc`, and until then the manager would report no token.
+   */
+  readonly initial?: TokenState
 }
 
 export interface TokenManagerHost {
@@ -152,6 +158,7 @@ export class TokenManager {
     this.lockPath = options.lockPath
     this.spawn = options.spawn ?? nodeSpawn
     this.host = host
+    this.state = options.initial
   }
 
   /** True when the cached token is fresh enough to use. */
