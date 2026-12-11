@@ -1,0 +1,224 @@
+/**
+ * The interface part of the plugin outside OpenCode: what it shows when the
+ * server part sends an event, read from a fake context. The real interface
+ * is covered by the tests in `test/integration/tui`; these run in milliseconds.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import tui from "../../src/tui/index.js"
+import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
+import { authSucceededMessage, authWaitingMessage, limitReachedMessage, quotaWarningMessage } from "../../src/tui/text.js"
+import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
+
+const TITLE = "Yandex AI Studio"
+/** Unix seconds; a fixed moment, so the message of success can be compared. */
+const EXPIRES_AT = Date.UTC(2026, 11, 11, 14, 30) / 1000
+const fiveMinutes = 5 * 60_000
+
+describe("the interface part of the plugin", () => {
+  let fake: FakeTuiContext
+  let stop: () => void
+
+  beforeEach(async () => {
+    fake = fakeTuiContext()
+    stop = await startInterfacePart(fake, tui)
+  })
+  afterEach(() => {
+    // Every event the test sent has to be one the contract allows.
+    expect(fake.contractViolations).toEqual([])
+    stop()
+  })
+
+  /** The event of the server part about the quota: the short window, and the week at 35%. */
+  const quota = (primaryPercent: number, changes: Record<string, unknown> = {}) =>
+    fake.emit("usage.updated", { planType: "pro", primaryPercent, secondaryPercent: 35, limitReached: false, ...changes })
+
+  /** Starts the part again, with the given answers of the server part. */
+  const restart = async (answers: Record<string, () => unknown>) => {
+    stop()
+    fake = fakeTuiContext()
+    Object.assign(fake.answers, answers)
+    stop = await startInterfacePart(fake, tui)
+  }
+
+  /** Waits until the indicator in the footer shows the text. */
+  const footerBecomes = async (expected: string, limitMs = 3_000) => {
+    const limit = Date.now() + limitMs
+    while (Date.now() < limit) {
+      if ((await fake.footer()) === expected) return
+      await Bun.sleep(20)
+    }
+    throw new Error(`the footer did not show "${expected}" within ${limitMs} ms`)
+  }
+
+  test("nothing is shown before the server part says anything", async () => {
+    expect(fake.toasts).toEqual([])
+    expect(fake.notifications).toEqual([])
+    expect(await fake.footer()).toBe("")
+  })
+
+  describe("sign-in through the browser", () => {
+    test("waiting brings a warning, a notification, and the indicator in the footer", async () => {
+      fake.emit("auth.waiting", { profile: "default", timeoutMs: fiveMinutes })
+
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: authWaitingMessage("default", fiveMinutes), variant: "warning" },
+      ])
+      expect(fake.notifications).toEqual([
+        {
+          title: "OpenCode is waiting for a sign-in to Yandex Cloud",
+          message: "yc opened a browser for you to log in",
+          notification: { when: "always" },
+        },
+      ])
+      expect(await fake.footer()).toBe("YC[AUTH…]")
+    })
+
+    test("without the profile option the message does not name one", () => {
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+
+      expect(fake.toasts[0]?.message).toBe(authWaitingMessage(undefined, fiveMinutes))
+    })
+
+    test("the sign-in succeeded: a success message for three seconds, and the indicator is gone", async () => {
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+
+      expect(fake.toasts[1]).toEqual({
+        title: TITLE,
+        message: authSucceededMessage(EXPIRES_AT),
+        variant: "success",
+        duration: 3_000,
+      })
+      expect(await fake.footer()).toBe("")
+    })
+
+    test("the sign-in failed: an error message, and the indicator is gone", async () => {
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+      fake.emit("auth.failed", { profile: "default", reason: "The sign-in window was closed", timedOut: false })
+
+      expect(fake.toasts[1]).toEqual({ title: TITLE, message: "The sign-in window was closed", variant: "error" })
+      expect(fake.notifications).toHaveLength(1)
+      expect(await fake.footer()).toBe("")
+    })
+
+    test("a sign-in that ran out of time also brings a notification", () => {
+      fake.emit("auth.failed", { reason: "Timed out", timedOut: true })
+
+      expect(fake.notifications).toEqual([
+        {
+          title: "Could not refresh the YC token",
+          message: "The browser sign-in was not completed in time",
+          notification: { when: "always" },
+        },
+      ])
+    })
+
+    test("while the sign-in is waited for, the indicator keeps its place over the quota", async () => {
+      fake.emit("usage.updated", { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false })
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+
+      expect(await fake.footer()).toBe("YC[AUTH…]")
+    })
+  })
+
+  describe("the quota", () => {
+    test("a quota below the warning threshold is silent, and the indicator shows both windows", async () => {
+      quota(QUOTA_WARN_PERCENT - 1)
+
+      expect(fake.toasts).toEqual([])
+      expect(fake.notifications).toEqual([])
+      expect(await fake.footer()).toBe(`YC[${QUOTA_WARN_PERCENT - 1}%/35%]`)
+    })
+
+    test("from the warning threshold on comes a warning", () => {
+      quota(QUOTA_WARN_PERCENT)
+
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: quotaWarningMessage({ primaryPercent: QUOTA_WARN_PERCENT, secondaryPercent: 35 }), variant: "warning" },
+      ])
+    })
+
+    test("an exhausted limit is an error", async () => {
+      quota(100, { limitReached: true })
+
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: limitReachedMessage({ primaryPercent: 100, secondaryPercent: 35 }), variant: "error" },
+      ])
+      expect(await fake.footer()).toBe("YC[100%/35%]")
+    })
+
+    test("the indicator follows every event, whatever the message", async () => {
+      quota(10, { secondaryPercent: 20 })
+      quota(40, { secondaryPercent: 50 })
+
+      expect(await fake.footer()).toBe("YC[40%/50%]")
+    })
+
+    test("the quota read at the start is shown without a message", async () => {
+      await restart({ usage: () => ({ planType: "pro", primaryPercent: 85, secondaryPercent: 35 }) })
+
+      expect(await fake.footer()).toBe("YC[85%/35%]")
+      expect(fake.toasts).toEqual([])
+    })
+
+    test("while there is no quota at the start, the interface part keeps asking for it", async () => {
+      let reads = 0
+      await restart({
+        usage: () => (++reads < 3 ? null : { primaryPercent: 29, secondaryPercent: 35 }),
+      })
+
+      expect(await fake.footer()).toBe("")
+      await footerBecomes("YC[29%/35%]")
+      expect(reads).toBe(3)
+    })
+  })
+
+  test("the result of /yc-auth is shown as a message that stays for ten seconds", () => {
+    fake.emit("usage.report", { text: "IAM token refreshed (valid until 14:30:00)", variant: "success" })
+
+    expect(fake.toasts).toEqual([
+      { title: TITLE, message: "IAM token refreshed (valid until 14:30:00)", variant: "success", duration: 10_000 },
+    ])
+  })
+
+  describe("the windows", () => {
+    test("/yc-debug and /yc-usage open a window each, here and in the command palette", async () => {
+      expect(fake.commands.map((command) => [command.id, command.slash?.name])).toEqual([
+        ["yandex-ai-studio.debug", "yc-debug"],
+        ["yandex-ai-studio.usage", "yc-usage"],
+      ])
+
+      await fake.runCommand("yandex-ai-studio.usage")
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.dialogSize()).toBe("large")
+      fake.closeDialog()
+      expect(fake.dialogOpen()).toBe(false)
+
+      await fake.runCommand("yandex-ai-studio.debug")
+      expect(fake.dialogSize()).toBe("xlarge")
+    })
+
+    test("while the window of /yc-usage is open the quota brings no message, and after the window is closed they come back", async () => {
+      await fake.runCommand("yandex-ai-studio.usage")
+      quota(100, { limitReached: true })
+      quota(85)
+      expect(fake.toasts).toEqual([])
+      expect(await fake.footer()).toBe("YC[85%/35%]")
+
+      fake.closeDialog()
+      quota(85)
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: quotaWarningMessage({ primaryPercent: 85, secondaryPercent: 35 }), variant: "warning" },
+      ])
+    })
+  })
+
+  test("once the part is stopped, the events of the server part show nothing", async () => {
+    stop()
+
+    fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    quota(100, { limitReached: true })
+    expect(fake.toasts).toEqual([])
+    expect(await fake.footer()).toBe("")
+  })
+})
