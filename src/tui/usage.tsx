@@ -10,11 +10,17 @@ import { Window } from "./window.js"
  * is asked for when the window opens, so the numbers are fresh; when the API
  * does not answer, the window says so and stays open.
  */
-export function UsageDialog(props: { context: Plugin.Context; load: () => Promise<UsageRefresh> }) {
+export function UsageDialog(props: {
+  context: Plugin.Context
+  load: () => Promise<UsageRefresh>
+  /** Called when the window is closed. */
+  onClose: () => void
+}) {
   const [result, setResult] = createSignal<UsageRefresh>()
   let open = true
   onCleanup(() => {
     open = false
+    props.onClose()
   })
   const failed = (error: unknown) => ({ usage: null, error: `Could not get the usage data: ${describe(error)}` })
   void props.load().then(
