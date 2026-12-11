@@ -190,6 +190,45 @@ describe("setup()", () => {
     })
   })
 
+  test("is on the screen of connections of OpenCode, and the sign-in made earlier is carried over", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+
+    expect(context.contractViolations).toEqual([])
+    expect(context.integration.described).toEqual([{ id: "yandex-ai-studio-yc", name: "Yandex AI Studio" }])
+    expect(context.integration.methods.map((entry) => entry.method.type)).toEqual(["external"])
+    expect(context.integration.connects).toEqual([{ integrationID: "yandex-ai-studio-yc", methodID: "yc" }])
+    // The token itself stays in the storage of the plugin.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED })
+  })
+
+  test("the integration on the screen of connections has the name of the provider", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, providerName: "My Studio" }, { [STORAGE_KEY]: storedState() })
+
+    expect(context.integration.described).toEqual([{ id: "yandex-ai-studio-yc", name: "My Studio" }])
+  })
+
+  test("without a sign-in made earlier the plugin asks for no connection", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
+    const context = await start({ baseURL: BASE, folderId: FOLDER })
+    await settle(context)
+
+    // The token that `yc` has just issued is not a sign-in made earlier.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
+    expect(context.integration.connects).toEqual([])
+  })
+
+  test("works in an OpenCode without the screen of connections", async () => {
+    const context = fakeContext({ ycBin: FAKE_YC, baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    context.withoutIntegration()
+    cleanups.push(await startPlugin(plugin, context))
+    await settle(context)
+
+    expect(context.contractViolations).toEqual([])
+    expect(String(lastProvider(context).info.id)).toBe("yandex-ai-studio")
+    expect(settings(context).apiKey).toBe(STORED)
+  })
+
   test("configured models come first and are not replaced by remote ones", async () => {
     const context = await start(
       {

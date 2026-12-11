@@ -61,6 +61,22 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
 
+  test("the plugin is on the screen of connections of OpenCode", async () => {
+    const screen = await openTui()
+    await screen.waitFor("YC[29%/35%]")
+    // The command is submitted with one Enter: a second one would pick the first row of the list.
+    screen.write("/connect")
+    await screen.waitFor("Connect an integration")
+    await Bun.sleep(400)
+    screen.write("\r")
+    await screen.waitFor("Search")
+    // The list is long; the plugin is found through the search.
+    screen.write("yandex")
+    const list = await screen.waitFor("Yandex AI Studio")
+    // The row of the plugin: its name on the screen of connections.
+    expect(list.some((line) => line.includes("Yandex AI Studio"))).toBe(true)
+  }, TIMEOUT)
+
   test("/yc-usage opens a window with the quota, and c copies it", async () => {
     const screen = await openTui()
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)

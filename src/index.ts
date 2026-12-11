@@ -1,5 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
+import { registerConnection } from "./connection.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { type UsageRefresh, YandexAuth } from "./rpc.js"
 import {
@@ -446,6 +447,14 @@ export default Plugin.define({
         }
       })()
       return inventoryInflight
+    }
+
+    // The plugin on the screen of connections of OpenCode, with the sign-in
+    // made earlier carried over. A failure here must not take the provider down.
+    try {
+      await registerConnection(ctx, { name: o.providerName ?? "Yandex AI Studio", hasToken: stored !== undefined })
+    } catch (error) {
+      console.warn("yandex-ai-studio: the screen of connections of OpenCode is unavailable:", error)
     }
 
     await ctx.provider.transform((editor) => {

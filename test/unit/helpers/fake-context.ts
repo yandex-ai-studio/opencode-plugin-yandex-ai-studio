@@ -49,8 +49,31 @@ export interface FakeContext {
   readonly handlers: Record<string, (input: never) => Promise<unknown>>
   /** How many times the plugin asked for a provider reload. */
   reloads(): number
+  /** The screen of connections of OpenCode. */
+  readonly integration: FakeIntegration
+  /** Makes the context the one of an OpenCode without the screen of connections. */
+  withoutIntegration(): void
   /** The object to pass to `plugin.setup()`. */
   ctx(): Plugin.Context
+}
+
+/** A connection on the screen of connections of OpenCode. */
+export interface FakeConnection {
+  readonly type: "credential"
+  readonly id: string
+  readonly label: string
+  readonly method: "key" | "oauth" | "external"
+}
+
+export interface FakeIntegration {
+  /** The id and the name of every integration the plugin described, in order. */
+  readonly described: readonly { readonly id: string; readonly name: string }[]
+  /** Every method the plugin registered, in order. */
+  readonly methods: readonly { readonly integrationID: string; readonly method: { readonly id: string; readonly type: string; readonly label: string } }[]
+  /** The connections the screen keeps for the plugin; a test may fill it in before `setup()`. */
+  connections: FakeConnection[]
+  /** Every connection the plugin asked the screen to create. */
+  readonly connects: readonly { readonly integrationID: string; readonly methodID: string }[]
 }
 
 const registration = { dispose: async () => {} }
@@ -66,6 +89,11 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
   let definition: Definition | undefined
   let reloads = 0
   const transforms: ((editor: ProviderEditorLike) => void)[] = []
+
+  const described: { id: string; name: string }[] = []
+  const methods: { integrationID: string; method: { id: string; type: string; label: string } }[] = []
+  const connects: { integrationID: string; methodID: string }[] = []
+  const integration: FakeIntegration = { described, methods, connects, connections: [] }
 
   const providerEditor: ProviderEditorLike = {
     list: () => [],
@@ -134,6 +162,37 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
         return registration
       },
     },
+    integration: {
+      transform: async (callback: (editor: IntegrationEditorLike) => void) => {
+        callback({
+          update: (id: string, update: (integration: { id: string; name: string }) => void) => {
+            const current = described.find((item) => item.id === id) ?? { id, name: id }
+            update(current)
+            current.id = id
+            if (!described.includes(current)) described.push(current)
+          },
+          method: {
+            update: (input: { integrationID: string; method: { id: string; type: string; label: string } }) => {
+              methods.push(input)
+            },
+          },
+        })
+        return registration
+      },
+      get: async () => ({ data: { connections: [...integration.connections] } }),
+      connect: {
+        // The host creates the connection at once for a method of type `external`.
+        external: async (input: { integrationID: string; methodID: string }) => {
+          connects.push(input)
+          integration.connections.push({
+            type: "credential",
+            id: `cred_${connects.length}`,
+            label: "Yandex Cloud CLI (yc)",
+            method: "external",
+          })
+        },
+      },
+    },
   }
 
   return {
@@ -145,8 +204,19 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
     commands,
     hooks,
     handlers,
+    integration,
+    withoutIntegration: () => {
+      delete (ctx as Partial<typeof ctx>).integration
+    },
     reloads: () => reloads,
     ctx: () => ctx as unknown as Plugin.Context,
+  }
+}
+
+interface IntegrationEditorLike {
+  update(id: string, update: (integration: { id: string; name: string }) => void): void
+  method: {
+    update(input: { integrationID: string; method: { id: string; type: string; label: string } }): void
   }
 }
 

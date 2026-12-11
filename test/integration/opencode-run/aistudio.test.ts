@@ -97,6 +97,9 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     // The saved list is what OpenCode keeps between runs: the same sandbox,
     // a new process. Both runs talk to the same address: the saved list
     // belongs to the base URL it was built for.
+    // The later run also starts with a saved sign-in, so the plugin has a
+    // connection on the screen of connections: the token must still reach the
+    // request.
     let listingsFail = false
     let listingsAsked = 0
     const listing = (file: string) => () => {
