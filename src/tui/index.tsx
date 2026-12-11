@@ -163,15 +163,13 @@ export default Plugin.define({
           palette: true,
           run() {
             usageWindowOpen = true
-            context.ui.dialog.show(() => (
-              <UsageDialog
-                context={context}
-                load={() => auth.refreshUsage({}) as Promise<UsageRefresh>}
-                onClose={() => {
-                  usageWindowOpen = false
-                }}
-              />
-            ))
+            // The host calls the second argument when the dialog is closed.
+            context.ui.dialog.show(
+              () => <UsageDialog context={context} load={() => auth.refreshUsage({}) as Promise<UsageRefresh>} />,
+              () => {
+                usageWindowOpen = false
+              },
+            )
             context.ui.dialog.set({ size: "large" })
           },
         },
