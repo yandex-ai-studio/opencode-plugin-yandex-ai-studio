@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
-import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport, type UsageRefresh } from "../rpc.js"
+import { YandexAuth, type DebugReport, type UsageRefresh } from "../rpc.js"
 import { DebugDialog } from "./debug.js"
 import { UsageDialog } from "./usage.js"
 import {
@@ -10,7 +10,6 @@ import {
   footerText,
   askUntil,
   limitReachedMessage,
-  quotaWarningMessage,
   type UsagePercentages,
 } from "./text.js"
 
@@ -72,10 +71,19 @@ export default Plugin.define({
       }
     })
 
-    // While the window of `/yc-usage` is open it shows the quota itself, with
-    // the warning colour and the line about an exhausted limit, so the toasts
-    // stay out of its way; the footer indicator is updated as usual.
+    // The quota above the warning threshold is reported by the footer indicator
+    // alone (it turns to the error colour from 80% in either window): there is
+    // no toast for it, it would come back with every update of the quota.
+    // An exhausted limit is told by a toast, once per period of exhaustion:
+    // the quota is updated every 5 minutes and after every retry of a 429, and
+    // a toast on each of these updates is a stream of the same message. The
+    // memory lives in this part, so a new period is told again, and a reload
+    // of the plugin too.
+    // While the window of `/yc-usage` is open it shows the line about the
+    // exhausted limit itself, so the toast stays out of its way; the footer
+    // indicator is updated as usual.
     let usageWindowOpen = false
+    let limitTold = false
     const stopUsage = auth.events.on("usage.updated", (event) => {
       const data = event.data as {
         primaryPercent: number
@@ -83,20 +91,17 @@ export default Plugin.define({
         limitReached: boolean
       }
       setUsage({ primaryPercent: data.primaryPercent, secondaryPercent: data.secondaryPercent })
-      if (usageWindowOpen) return
-      if (data.limitReached) {
-        context.ui.toast.show({
-          title: "Yandex AI Studio",
-          message: limitReachedMessage(data),
-          variant: "error",
-        })
-      } else if (data.primaryPercent >= QUOTA_WARN_PERCENT) {
-        context.ui.toast.show({
-          title: "Yandex AI Studio",
-          message: quotaWarningMessage(data),
-          variant: "warning",
-        })
+      if (!data.limitReached) {
+        limitTold = false
+        return
       }
+      if (usageWindowOpen || limitTold) return
+      limitTold = true
+      context.ui.toast.show({
+        title: "Yandex AI Studio",
+        message: limitReachedMessage(data),
+        variant: "error",
+      })
     })
 
     // The result of /yc-auth: a toast, not a synthetic session message,

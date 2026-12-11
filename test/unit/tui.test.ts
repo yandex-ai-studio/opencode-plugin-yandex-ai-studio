@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import tui from "../../src/tui/index.js"
 import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
-import { authSucceededMessage, authWaitingMessage, limitReachedMessage, quotaWarningMessage } from "../../src/tui/text.js"
+import { authSucceededMessage, authWaitingMessage, limitReachedMessage } from "../../src/tui/text.js"
 import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
 
 const TITLE = "Yandex AI Studio"
@@ -130,12 +130,13 @@ describe("the interface part of the plugin", () => {
       expect(await fake.footer()).toBe(`YC[${QUOTA_WARN_PERCENT - 1}%/35%]`)
     })
 
-    test("from the warning threshold on comes a warning", () => {
+    test("from the warning threshold on there is no toast: the indicator alone reports the quota", async () => {
+      // The quota is updated every five minutes, and a toast on each update would be a stream of them.
       quota(QUOTA_WARN_PERCENT)
+      quota(99)
 
-      expect(fake.toasts).toEqual([
-        { title: TITLE, message: quotaWarningMessage({ primaryPercent: QUOTA_WARN_PERCENT, secondaryPercent: 35 }), variant: "warning" },
-      ])
+      expect(fake.toasts).toEqual([])
+      expect(await fake.footer()).toBe("YC[99%/35%]")
     })
 
     test("an exhausted limit is an error", async () => {
@@ -145,6 +146,23 @@ describe("the interface part of the plugin", () => {
         { title: TITLE, message: limitReachedMessage({ primaryPercent: 100, secondaryPercent: 35 }), variant: "error" },
       ])
       expect(await fake.footer()).toBe("YC[100%/35%]")
+    })
+
+    test("an exhausted limit is told once per period of exhaustion", async () => {
+      // The quota is updated every five minutes and after every retry of a 429:
+      // the same message on each of these updates would be a stream of toasts.
+      quota(100, { limitReached: true })
+      quota(100, { limitReached: true, secondaryPercent: 36 })
+      quota(100, { limitReached: true, secondaryPercent: 37 })
+      expect(fake.toasts).toHaveLength(1)
+
+      // The limit is gone: the next exhaustion is a new period, told again.
+      quota(100, { limitReached: false, secondaryPercent: 38 })
+      quota(100, { limitReached: true, secondaryPercent: 39 })
+      expect(fake.toasts).toHaveLength(2)
+      expect(fake.toasts[1]?.message).toBe(limitReachedMessage({ primaryPercent: 100, secondaryPercent: 39 }))
+      // Meanwhile the indicator follows every update.
+      expect(await fake.footer()).toBe("YC[100%/39%]")
     })
 
     test("the indicator follows every event, whatever the message", async () => {
@@ -198,7 +216,7 @@ describe("the interface part of the plugin", () => {
       expect(fake.dialogSize()).toBe("xlarge")
     })
 
-    test("while the window of /yc-usage is open the quota brings no message, and after the window is closed they come back", async () => {
+    test("while the window of /yc-usage is open the quota brings no toast, and the exhausted limit is told once the window is closed", async () => {
       await fake.runCommand("yandex-ai-studio.usage")
       quota(100, { limitReached: true })
       quota(85)
@@ -207,8 +225,12 @@ describe("the interface part of the plugin", () => {
 
       fake.closeDialog()
       quota(85)
+      quota(85)
+      expect(fake.toasts).toEqual([])
+      quota(100, { limitReached: true })
+      quota(100, { limitReached: true })
       expect(fake.toasts).toEqual([
-        { title: TITLE, message: quotaWarningMessage({ primaryPercent: 85, secondaryPercent: 35 }), variant: "warning" },
+        { title: TITLE, message: limitReachedMessage({ primaryPercent: 100, secondaryPercent: 35 }), variant: "error" },
       ])
     })
   })
