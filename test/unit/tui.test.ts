@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import tui from "../../src/tui/index.js"
 import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
-import { authSucceededMessage, authWaitingMessage, limitReachedMessage } from "../../src/tui/text.js"
+import { authSucceededMessage, authWaitingMessage, limitReachedMessage, NO_SIGN_IN } from "../../src/tui/text.js"
 import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
 
 const TITLE = "Yandex AI Studio"
@@ -188,6 +188,81 @@ describe("the interface part of the plugin", () => {
       expect(await fake.footer()).toBe("")
       await footerBecomes("YC[29%/35%]")
       expect(reads).toBe(3)
+    })
+  })
+
+  describe("without a sign-in", () => {
+    /** The answer of the server part about the state of the sign-in; `change` moves it later. */
+    const withStatus = (state: string) => {
+      let current = state
+      const answers = { status: () => ({ state: current }) }
+      return { answers, change: (next: string) => (current = next) }
+    }
+    /** Waits until the footer shows the advice. */
+    const adviceShown = async () => {
+      for (let i = 0; i < 200 && !(await fake.footer()).startsWith("YC["); i++) await Bun.sleep(20)
+      return fake.footer()
+    }
+
+    test("signed out: the indicator in red with the advice, instead of the quota; one toast", async () => {
+      const { answers } = withStatus("signed-out")
+      await restart({ ...answers, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
+
+      expect(await adviceShown()).toBe("YC[SIGN IN] Run /yc-auth")
+      await Bun.sleep(50)
+      // The whole sentence, once.
+      expect(fake.toasts).toEqual([{ title: TITLE, message: NO_SIGN_IN["signed-out"].toast, variant: "error" }])
+      expect(fake.notifications).toEqual([])
+    })
+
+    test("the advice takes the room each place has", async () => {
+      const { answers, change } = withStatus("signed-out")
+      await restart(answers)
+      await adviceShown()
+
+      // The row under the prompt input is shared with other things: the indicator alone.
+      expect(await fake.slotText("prompt.footer.status")).toBe("YC[SIGN IN]")
+      // Above the prompt input inside a session there is a line of its own: the whole sentence.
+      expect(await fake.slotText("session.composer.top")).toBe("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+      // With a sign-in the line is gone.
+      change("valid")
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      await Bun.sleep(30)
+      expect(await fake.slotText("session.composer.top")).toBe("")
+      expect(await fake.slotText("prompt.footer.status")).toBe("")
+    })
+
+    test("a failed attempt: another indicator and another advice", async () => {
+      const { answers } = withStatus("failed")
+      await restart(answers)
+
+      expect(await adviceShown()).toBe("YC[ERROR] Run /yc-auth")
+      await Bun.sleep(50)
+      expect(fake.toasts).toEqual([{ title: TITLE, message: NO_SIGN_IN.failed.toast, variant: "error" }])
+    })
+
+    test("the toast of the failed attempt is the one for entering the state: no second toast", async () => {
+      const { answers } = withStatus("signed-out")
+      await restart(answers)
+      expect(await adviceShown()).toContain("YC[SIGN IN]")
+      await Bun.sleep(50)
+      const before = fake.toasts.length
+
+      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true })
+      await Bun.sleep(50)
+      expect(fake.toasts.slice(before)).toEqual([
+        { title: TITLE, message: "The browser sign-in was not completed", variant: "error" },
+      ])
+    })
+
+    test("the quota gives way to the advice and comes back with a sign-in", async () => {
+      const { answers, change } = withStatus("failed")
+      await restart({ ...answers, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
+      expect(await adviceShown()).toContain("YC[ERROR]")
+
+      change("valid")
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      await footerBecomes("YC[29%/35%]")
     })
   })
 

@@ -207,6 +207,35 @@ describe("the /yc-debug window", () => {
     expect(colours(missing).State).toBe("error")
     expect(rows(missing)).not.toHaveProperty("Token")
     expect(rows(missing)).not.toHaveProperty("Valid until")
+    expect(rows(missing)).not.toHaveProperty("Error")
+  })
+
+  test("without a sign-in the state is named, and the reason follows it in full", () => {
+    // The browser sign-in was not completed.
+    const signedOut = report({ token: { state: "signed-out", refreshing: false, error: "The browser sign-in was not completed within 300 s" } })
+    expect(rows(signedOut).State).toBe("signed out")
+    expect(colours(signedOut).State).toBe("error")
+    expect(rows(signedOut).Error).toBe("The browser sign-in was not completed within 300 s")
+    expect(colours(signedOut).Error).toBe("error")
+    // The copy keeps the two lines next to each other.
+    expect(debugText(signedOut)).toMatch(/State: signed out\s+Error: The browser sign-in was not completed within 300 s/)
+    // The attempt broke before the browser: the output of `yc` may be several lines.
+    const failed = report({
+      token: {
+        state: "failed",
+        refreshing: false,
+        expiresAt: undefined,
+        error: "yc iam create-token exited with code 1: EWRONGPROFILE\n  profile not found\n",
+      },
+    })
+    expect(rows(failed).State).toBe("failed")
+    expect(colours(failed).State).toBe("error")
+    expect(rows(failed).Error).toBe("yc iam create-token exited with code 1: EWRONGPROFILE profile not found")
+    expect(rows(failed)).not.toHaveProperty("Valid until")
+    // The browser is open: the state is named, and there is no reason yet.
+    const interactive = report({ token: { state: "interactive", refreshing: true } })
+    expect(rows(interactive).State).toBe("waiting for the sign-in in the browser")
+    expect(rows(interactive)).not.toHaveProperty("Error")
   })
 
   test("an empty model list and a used-up quota stand out", () => {

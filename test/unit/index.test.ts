@@ -305,16 +305,57 @@ describe("setup()", () => {
     expect(context.handlers.usage).toBeDefined()
   })
 
-  test("without a token and without `yc` the plugin reports a failed login and stays usable", async () => {
+  test("without a token and without `yc` the plugin reports a failed sign-in, stops there and stays usable", async () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here") })
-    await until("the failed refresh", () => consoleOutput.error.some((line) => line.includes("token refresh failed")))
+    await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     expect(context.contractViolations).toEqual([])
     expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "missing" })
+    // The attempt broke before the browser was asked for: the state is `failed`, not `missing`.
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed" })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
     expect(failure.timedOut).toBe(false)
     expect(failure.reason).toContain("no-yc-here")
-    expect(consoleOutput.error.join("\n")).toContain("token refresh failed")
+    // The reason names the command, and the advice to the user follows it.
+    expect(failure.reason).toContain("/yc-auth")
+    // The failed attempt itself is reported once. What follows it is the settled
+    // state of the plugin, not a failure to report: the background causes add nothing.
+    expect(consoleOutput.error.join("\n").match(/token refresh failed/g)).toHaveLength(1)
+  })
+
+  test.skipIf(!POSIX)("after a failed attempt the background causes start no new one, and /yc-auth does", async () => {
+    // The fake `yc` answers with no token: the attempt fails.
+    process.env.FAKE_YC_TOKEN = ""
+    const ycLog = join(temp, "yc-stopped.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
+    // The periodic check runs every 20 ms, so the test sees what it starts.
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, refreshIntervalMs: 20, subscriptionsEndpoint: null })
+    await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
+    expect(calls()).toBe(1)
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed" })
+
+    // A request to the model is not retried: without a sign-in it would open the browser again.
+    await sleep(100)
+    const hook = context.hooks.get("retry") as (event: RetryEvent) => Promise<void>
+    const event: RetryEvent = {
+      model: { providerID: "yandex-ai-studio" },
+      error: { status: 401, message: "" },
+      attempt: 1,
+      decision: { retry: false },
+    }
+    await hook(event)
+    expect(event.decision).toEqual({ retry: false })
+    expect(calls()).toBe(1)
+    expect(consoleOutput.error.join("\n")).not.toContain("refresh during retry failed")
+    expect(context.contractViolations).toEqual([])
+
+    // The command /yc-auth is the way to a new attempt.
+    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
+    await context.commands.get("yc-auth")!()
+    expect(calls()).toBe(2)
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number) })
+    expect(reports(context, "success")).toHaveLength(1)
+    expect(settings(context).apiKey).toBe("t0ken-fresh-0123456789-abcdef")
   })
 
   test.skipIf(!POSIX)("a 401 from the listing forces a new `yc` login and retries with the fresh token", async () => {
@@ -488,7 +529,7 @@ describe("the debug method", () => {
 
     // The token is reported by its beginning and length only, never in full.
     const status = (await context.handlers.status(undefined as never)) as { state: string; expiresAt?: number }
-    expect(report.token.state).toBe(status.state)
+    expect(report.token.state).toBe(status.state as DebugReport["token"]["state"])
     expect(report.token.refreshing).toBe(false)
     expect(report.token.expiresAt).toBe(status.expiresAt)
     expect(report.token.preview).toBe(`${STORED.slice(0, 6)}…(${STORED.length})`)
@@ -531,10 +572,11 @@ describe("the debug method", () => {
       codexModelsEndpoint: null,
       modelsEndpoint: null,
     })
-    await until("the failed refresh", () => consoleOutput.error.some((line) => line.includes("token refresh failed")))
+    await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
-    expect(report.token).toEqual({ state: "missing", refreshing: false })
+    // No token, and the attempt to get one broke before the browser was asked for.
+    expect(report.token).toEqual({ state: "failed", refreshing: false, error: expect.stringContaining("no-yc-here") })
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
     expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })

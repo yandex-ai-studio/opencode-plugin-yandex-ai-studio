@@ -101,6 +101,13 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
               const schema = definition?.events[name]?.schema
               if (schema === undefined) contractViolations.push(`"${name}" is not part of the contract`)
               else contractViolations.push(...validateSchema(schema, payload, name))
+              // OpenCode rejects an event that carries a field without a value
+              // (for example `profile: undefined` without the option `profile`).
+              if (payload !== null && typeof payload === "object") {
+                for (const [field, value] of Object.entries(payload)) {
+                  if (value === undefined) contractViolations.push(`"${name}" carries "${field}" without a value`)
+                }
+              }
               emitted.push({ name, payload })
             },
           },
