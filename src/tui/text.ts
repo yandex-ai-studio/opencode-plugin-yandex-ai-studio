@@ -28,10 +28,6 @@ export function limitReachedMessage(usage: UsagePercentages): string {
   return `Subscription limit reached (${usage.primaryPercent}% of the 5h window / ${usage.secondaryPercent}% of the week)`
 }
 
-export function quotaWarningMessage(usage: UsagePercentages): string {
-  return `Quota almost exhausted: ${usage.primaryPercent}% of the 5h window`
-}
-
 /** Footer text: the usage of the short and of the weekly window. */
 export function footerText(usage: UsagePercentages): string {
   return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`

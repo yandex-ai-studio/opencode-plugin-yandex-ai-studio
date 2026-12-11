@@ -9,7 +9,6 @@ import {
   footerFeedback,
   footerText,
   limitReachedMessage,
-  quotaWarningMessage,
   resetText,
   usageLines,
   usageText,
@@ -43,10 +42,6 @@ describe("auth toasts", () => {
 describe("usage toasts", () => {
   test("an exhausted limit names both windows", () => {
     expect(limitReachedMessage(usage(100, 57))).toBe("Subscription limit reached (100% of the 5h window / 57% of the week)")
-  })
-
-  test("the warning names the short window", () => {
-    expect(quotaWarningMessage(usage(83))).toBe("Quota almost exhausted: 83% of the 5h window")
   })
 })
 
