@@ -1,8 +1,8 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, onCleanup } from "solid-js"
-import type { UsageRefresh } from "./rpc.js"
-import { usageLines, usageText } from "./tui-text.js"
-import { Window } from "./tui-window.js"
+import type { UsageRefresh } from "../rpc.js"
+import { usageLines, usageText } from "./text.js"
+import { Window } from "./window.js"
 
 /**
  * The window of `/yc-usage`: the plan of the subscription and how much of both

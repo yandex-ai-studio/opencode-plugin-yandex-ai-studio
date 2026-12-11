@@ -1,4 +1,4 @@
-import { QUOTA_WARN_PERCENT, type DebugReport, type UsageRefresh } from "./rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport, type UsageRefresh } from "../rpc.js"
 
 /**
  * Texts of the TUI part (toasts and footer), kept apart from the JSX so they
@@ -43,7 +43,7 @@ export type Feedback = "success" | "warning" | "error"
 /**
  * Feedback of the footer: error from the warning threshold in either window,
  * success otherwise. The colour is the theme's own (see `renderStatus` in
- * `tui.tsx`), so the indicator follows the theme the user has chosen.
+ * `index.tsx`), so the indicator follows the theme the user has chosen.
  */
 export function footerFeedback(usage: UsagePercentages): Feedback {
   const exhausted = usage.primaryPercent >= QUOTA_WARN_PERCENT || usage.secondaryPercent >= QUOTA_WARN_PERCENT

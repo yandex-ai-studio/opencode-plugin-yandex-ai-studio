@@ -1,7 +1,7 @@
 import { TextAttributes, createClipboard, createHostClipboard, createRendererClipboardAdapter, type ScrollBoxRenderable } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 import { For, Show, createSignal, onCleanup } from "solid-js"
-import type { WindowLine } from "./tui-text.js"
+import type { WindowLine } from "./text.js"
 
 /** The space on the left and on the right of the content; the dialogs of OpenCode use the same. */
 const INSET = 3
@@ -15,7 +15,7 @@ const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  * A window of the plugin (`/yc-debug`, `/yc-usage`), laid out like the `debug`
  * dialog of OpenCode: a header with the title and the way to close, rows of a
  * name and a value, and a footer with the keys. The lines come from
- * `src/tui-text.ts`, so they can be checked without the TUI runtime; this
+ * `text.ts`, so they can be checked without the TUI runtime; this
  * only draws them.
  *
  * The dialog of OpenCode starts a quarter down the screen and has no height

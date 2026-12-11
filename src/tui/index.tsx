@@ -1,8 +1,8 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
-import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport, type UsageRefresh } from "./rpc.js"
-import { DebugDialog } from "./tui-debug.js"
-import { UsageDialog } from "./tui-usage.js"
+import { QUOTA_WARN_PERCENT, YandexAuth, type DebugReport, type UsageRefresh } from "../rpc.js"
+import { DebugDialog } from "./debug.js"
+import { UsageDialog } from "./usage.js"
 import {
   authSucceededMessage,
   authWaitingMessage,
@@ -12,7 +12,7 @@ import {
   limitReachedMessage,
   quotaWarningMessage,
   type UsagePercentages,
-} from "./tui-text.js"
+} from "./text.js"
 
 /**
  * TUI part: surfaces the plugin auth lifecycle and subscription usage.
