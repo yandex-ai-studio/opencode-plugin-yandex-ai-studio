@@ -28,6 +28,20 @@ export function limitReachedMessage(usage: UsagePercentages): string {
   return `Subscription limit reached (${usage.primaryPercent}% of the 5h window / ${usage.secondaryPercent}% of the week)`
 }
 
+/**
+ * The window of attention: `yc` opened a browser and waits for the sign-in.
+ * The window opens when the browser opens and closes when the attempt ends;
+ * closing it cancels the sign-in.
+ */
+export const SIGN_IN_WINDOW = {
+  title: "Yandex AI Studio: sign-in",
+  lead: "yc opened a browser for you to sign in to Yandex Cloud.",
+  /** How long OpenCode waits, and what closing the window does. */
+  waiting: (timeoutMs: number) =>
+    `Finish the sign-in in the browser. OpenCode waits up to ${Math.round(timeoutMs / 60_000)} min; closing this window cancels the sign-in.`,
+  profile: (profile: string) => `Profile: ${profile}`,
+} as const
+
 /** Footer text: the usage of the short and of the weekly window. */
 export function footerText(usage: UsagePercentages): string {
   return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`

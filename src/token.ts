@@ -87,6 +87,20 @@ export class SignInStoppedError extends Error {
   }
 }
 
+/**
+ * What `yc` reported about a failed attempt: whether its browser was open,
+ * and what happened without the advice to the user.
+ */
+interface YcFailure {
+  readonly interactive: boolean
+  readonly detail: string
+}
+
+/** `err` is one of the three errors a run of `yc` ends with. */
+function isYcFailure(err: unknown): err is YcFailure {
+  return err instanceof YcTimeoutError || err instanceof YcExitError || err instanceof YcCancelledError
+}
+
 /** `yc` was killed because it did not produce a token in time. */
 export class YcTimeoutError extends Error {
   constructor(
@@ -117,6 +131,16 @@ export class YcExitError extends Error {
   }
 }
 
+/** `yc` was stopped because the user cancelled the sign-in in its browser. */
+export class YcCancelledError extends Error implements YcFailure {
+  readonly interactive = true
+  readonly detail = "The sign-in was cancelled"
+  constructor() {
+    super("Yandex AI Studio: the sign-in was cancelled. To sign in run the /yc-auth command, or start opencode again.")
+    this.name = "YcCancelledError"
+  }
+}
+
 /**
  * The state of the sign-in, the single place where it is named. Everything
  * the plugin reports about the sign-in (`status`, the window of `/yc-debug`,
@@ -127,14 +151,18 @@ export class YcExitError extends Error {
  * | `valid` | there is a token that can be used |
  * | `interactive` | `yc` has opened the browser and waits for the sign-in |
  * | `refreshing` | a quiet attempt to get a token is running |
- * | `signed-out` | there is no token: the browser was opened and the sign-in was not completed in time |
+ * | `signed-out` | there is no token: the browser was opened, and the sign-in was cancelled or not completed in time |
  * | `failed` | there is no token: the attempt broke before the browser was opened |
  * | `expired` | the saved token has expired and no attempt is running |
  * | `missing` | there is no token and no attempt is running |
  *
- * From `signed-out` and `failed` the plugin makes no attempt of its own:
- * only `force()` (the command `/yc-auth`) or a new start of OpenCode starts
- * one. While a token can still be used, a failed quiet refresh goes on being
+ * The two states without a sign-in remember the last attempt that failed.
+ * What the plugin does next depends on the option `autologin`:
+ * - `false`: it makes no attempt of its own. Only `force()` (the command
+ *   `/yc-auth`) or a new start of OpenCode starts one.
+ * - `true` (the default): a background cause (the periodic check, an answer
+ *   401) starts a new attempt, which may open the browser again.
+ * While a token can still be used, a failed quiet refresh goes on being
  * retried, and none of the two states is ever entered.
  */
 export type SignInState = "valid" | "interactive" | "signed-out" | "failed" | "refreshing" | "expired" | "missing"
@@ -170,6 +198,12 @@ export interface TokenManagerOptions {
    * may wait for `yc`, and until then the manager would report no token.
    */
   readonly initial?: TokenState
+  /**
+   * Whether the plugin asks for a sign-in by itself again after an attempt
+   * failed without a token (default: true). With `false` only `force()`
+   * (the command `/yc-auth`) or a new start of OpenCode starts a new attempt.
+   */
+  readonly autologin?: boolean
 }
 
 export interface TokenManagerHost {
@@ -191,6 +225,7 @@ export class TokenManager {
   private readonly tokenTtlMs: number
   private readonly safetyMs: number
   private readonly lockPath: string | undefined
+  private readonly autologin: boolean
   private readonly spawn: NonNullable<TokenManagerOptions["spawn"]>
   private readonly host: TokenManagerHost
 
@@ -199,13 +234,17 @@ export class TokenManager {
   private ignoreStorage = false
   private lastError: Error | undefined
   /**
-   * Set when an attempt failed without leaving a usable token: the plugin
-   * makes no attempt of its own until `force()` or a new start of OpenCode.
+   * The last attempt that failed without leaving a usable token. Whether the
+   * plugin then asks for a sign-in by itself is decided by `autologin`.
    * It lives in memory on purpose: a new start tries to sign in again.
    */
   private stopped: SignInFailure | undefined
   /** True while the running `yc` has opened the browser. */
   private browserOpen = false
+  /** Stops the running `yc` while its browser is open; undefined otherwise. */
+  private cancelOpen: (() => void) | undefined
+  /** True once the user cancelled the attempt that is running. */
+  private cancelled = false
 
   constructor(options: TokenManagerOptions, host: TokenManagerHost) {
     this.profile = options.profile
@@ -215,6 +254,7 @@ export class TokenManager {
     this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS
     this.safetyMs = options.safetyMs ?? DEFAULT_SAFETY_MS
     this.lockPath = options.lockPath
+    this.autologin = options.autologin ?? true
     this.spawn = options.spawn ?? nodeSpawn
     this.host = host
     this.state = options.initial
@@ -240,12 +280,13 @@ export class TokenManager {
    * in-flight refresh instead of spawning competing `yc` processes (and
    * competing browser tabs).
    *
-   * Once an attempt has failed without a token, this does not start another
-   * one: it throws `SignInStoppedError`. Only `force()` starts a new attempt.
+   * Once an attempt has failed without a token, this starts another one only
+   * while `autologin` is on. Otherwise it throws `SignInStoppedError`, and
+   * only `force()` starts a new attempt.
    */
   async ensure(): Promise<TokenState> {
     if (this.isValid()) return this.state!
-    if (this.stopped !== undefined) return this.pickUpOrStop()
+    if (this.stopped !== undefined && !this.autologin) return this.pickUpOrStop()
     this.inflight ??= this.doEnsure().finally(() => {
       this.inflight = undefined
     })
@@ -265,12 +306,25 @@ export class TokenManager {
   /**
    * A forced refresh for a token the API has just rejected. Unlike `force()`
    * it does not start an attempt once the plugin has stopped asking for a
-   * sign-in by itself: the answer 401 is then only a consequence of having
-   * no token.
+   * sign-in by itself (`autologin` is off): the answer 401 is then only a
+   * consequence of having no token.
    */
   async renew(): Promise<TokenState> {
-    if (this.stopped !== undefined) return this.pickUpOrStop()
+    if (this.stopped !== undefined && !this.autologin) return this.pickUpOrStop()
     return this.force()
+  }
+
+  /**
+   * Cancel the sign-in whose browser is open: `yc` is stopped, and the state
+   * becomes `signed-out`. Returns false when there is no such attempt (nothing
+   * is running, or its browser is not open); then nothing happens.
+   */
+  cancel(): boolean {
+    if (this.inflight === undefined || !this.browserOpen || this.cancelOpen === undefined) return false
+    this.cancelled = true
+    this.cancelOpen()
+    this.host.log("interactive re-auth: the sign-in was cancelled")
+    return true
   }
 
   /** The state of the sign-in (see `SignInState`). */
@@ -281,16 +335,21 @@ export class TokenManager {
     return this.state === undefined ? "missing" : "expired"
   }
 
+  /** How long the browser sign-in may take, in ms; for the window of the interface part. */
+  signInTimeoutMs(): number {
+    return this.interactiveTimeoutMs
+  }
+
   /** What made the plugin stop asking for a sign-in by itself; undefined while it goes on trying. */
   failure(): SignInFailure | undefined {
     return this.stopped
   }
 
   /**
-   * The plugin has stopped, but another instance of it (another window of
-   * OpenCode) may have signed in since: the token is shared through the
-   * storage. A usable token there is taken, and otherwise the answer is
-   * the refusal, without `yc` being started.
+   * The plugin does not ask for a sign-in by itself, but another instance of
+   * it (another window of OpenCode) may have signed in since: the token is
+   * shared through the storage. A usable token there is taken, and otherwise
+   * the answer is the refusal, without `yc` being started.
    */
   private async pickUpOrStop(): Promise<TokenState> {
     const stored = await this.host.load().catch(() => undefined)
@@ -384,10 +443,12 @@ export class TokenManager {
   /**
    * A failed attempt. The event tells the interface part. Without a usable
    * token (here or in the storage shared by all the instances of the plugin)
-   * the plugin stops asking for a sign-in by itself: the background causes
-   * (the periodic check, an answer 401) would open the browser again and
-   * again. While a token can still be used, the quiet refresh goes on being
-   * retried as before, so a working sign-in is never lost to one failure.
+   * the attempt is remembered as the failure of the sign-in: the state
+   * becomes `signed-out` or `failed`. Whether the background causes (the
+   * periodic check, an answer 401) then ask for a sign-in again is decided
+   * by `autologin`. While a token can still be used, the quiet refresh goes
+   * on being retried as before, so a working sign-in is never lost to one
+   * failure.
    */
   private async fail(err: Error): Promise<never> {
     const stored = await this.host.load().catch(() => undefined)
@@ -396,10 +457,9 @@ export class TokenManager {
       // A forced refresh discarded the token and failed: take the saved one back.
       this.state ??= usable
     } else {
-      const interactive = err instanceof YcTimeoutError || err instanceof YcExitError ? err.interactive : false
       this.stopped = {
-        kind: interactive ? "signed-out" : "failed",
-        reason: (err instanceof YcTimeoutError || err instanceof YcExitError ? err.detail : undefined) ?? err.message,
+        kind: isYcFailure(err) && err.interactive ? "signed-out" : "failed",
+        reason: isYcFailure(err) ? err.detail : err.message,
       }
     }
     this.lastError = err
@@ -482,6 +542,7 @@ export class TokenManager {
       env: cleanYcEnv(process.env),
     })
     this.browserOpen = false
+    this.cancelled = false
 
     let stdout = ""
     let stderr = ""
@@ -504,6 +565,9 @@ export class TokenManager {
       stderr += chunk.toString("utf8")
       if (!this.browserOpen && INTERACTIVE_MARKER.test(stderr)) {
         this.browserOpen = true
+        // From here the user may cancel the sign-in: the window of the
+        // interface part stops `yc` through this.
+        this.cancelOpen = kill
         this.host.log("interactive re-auth: browser opened, waiting for login", {
           timeoutMs: this.interactiveTimeoutMs,
         })
@@ -527,7 +591,10 @@ export class TokenManager {
         resolve(exitCode)
       })
     })
+    this.cancelOpen = undefined
 
+    // The user cancelled: whatever the exit code says, it is not a failure of `yc`.
+    if (this.cancelled) throw new YcCancelledError()
     if (killed) {
       // A failure of the attempt only: the report and the state of the sign-in are made by `fail()`.
       if (this.browserOpen) throw new YcTimeoutError(

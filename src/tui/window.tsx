@@ -4,7 +4,7 @@ import { For, Show, createSignal, onCleanup } from "solid-js"
 import type { WindowLine } from "./text.js"
 
 /** The space on the left and on the right of the content; the dialogs of OpenCode use the same. */
-const INSET = 3
+export const INSET = 3
 /** The width of the column of names: every value starts at the same place. */
 const LABEL_WIDTH = 20
 

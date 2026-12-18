@@ -36,7 +36,7 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "usage", "refreshUsage", "debug"])
+    expect(METHODS).toEqual(["status", "cancel", "usage", "refreshUsage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
   })
 
@@ -65,6 +65,10 @@ describe("YandexAuth contract", () => {
     // The two states without a sign-in are part of the contract; the first was never sent before.
     for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state })).toEqual([])
     expect(validateSchema(status, { state: "ready" })).not.toEqual([])
+    const cancel = method("cancel").output as Schema
+    expect(validateSchema(cancel, { cancelled: true })).toEqual([])
+    expect(validateSchema(cancel, { cancelled: false })).toEqual([])
+    expect(validateSchema(cancel, {})).not.toEqual([])
     const usage = method("usage").output as Schema
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])

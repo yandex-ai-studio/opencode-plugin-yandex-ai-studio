@@ -12,6 +12,7 @@ import {
   TokenManager,
   YcExitError,
   YcTimeoutError,
+  YcCancelledError,
   type TokenManagerHost,
   type TokenManagerOptions,
 } from "../../src/token.js"
@@ -291,9 +292,9 @@ describe("TokenManager", () => {
     expect(JSON.stringify(logs)).toContain(redact(TOKEN))
   })
 
-  test("a failed attempt without a token stops the plugin: ensure() starts nothing, force() starts a new attempt", async () => {
+  test("with autologin off a failed attempt without a token stops the plugin: ensure() starts nothing, force() starts a new attempt", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, yc } = managerWith(host, { autologin: false })
     const first = manager.ensure()
     await until(() => yc.calls.length === 1)
     yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
@@ -321,6 +322,66 @@ describe("TokenManager", () => {
     expect((await third).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
+  })
+
+  test("by default the plugin asks for a sign-in again after a failed attempt", async () => {
+    // The option `autologin` is on: a background cause starts a new attempt,
+    // as the plugin did before the states without a sign-in were named.
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const first = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.closeAfter(1)
+    await first.catch(() => {})
+    expect(manager.phase()).toBe("failed")
+
+    // The periodic check comes: a new attempt, and the state still tells of the failure until it ends.
+    const second = manager.ensure()
+    await until(() => yc.calls.length === 2)
+    expect(manager.phase()).toBe("refreshing")
+    yc.calls[1].child.succeed(TOKEN)
+    expect((await second).token).toBe(TOKEN)
+    expect(manager.phase()).toBe("valid")
+    expect(manager.failure()).toBeUndefined()
+  })
+
+  test("cancel() stops the sign-in whose browser is open and leaves the state signed-out", async () => {
+    const { host, events } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+
+    expect(manager.cancel()).toBe(true)
+    expect(await pending.catch((e: unknown) => e)).toBeInstanceOf(YcCancelledError)
+    expect(yc.calls[0].child.killed).toBe(true)
+    expect(manager.phase()).toBe("signed-out")
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
+    // The event tells the interface part; it is not a timeout, so no notification about the time is needed.
+    expect(events.at(-1)).toEqual({
+      type: "auth.failed",
+      profile: undefined,
+      reason: expect.stringContaining("cancelled"),
+      timedOut: false,
+    })
+    // Afterwards there is nothing to cancel, and the state does not change.
+    expect(manager.cancel()).toBe(false)
+    expect(manager.phase()).toBe("signed-out")
+  })
+
+  test("cancel() with no browser sign-in to cancel does nothing", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    expect(manager.cancel()).toBe(false)
+
+    // A quiet attempt is not the user's to cancel: it ends by itself.
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    expect(manager.cancel()).toBe(false)
+    yc.calls[0].child.succeed(TOKEN)
+    expect((await pending).token).toBe(TOKEN)
+    expect(manager.phase()).toBe("valid")
   })
 
   test("an unfinished browser login leaves the state signed-out with the reason", async () => {
@@ -376,9 +437,9 @@ describe("TokenManager", () => {
     expect(yc.calls).toHaveLength(1)
   })
 
-  test("while the plugin has stopped, a token signed in from another instance is taken from the storage", async () => {
+  test("with autologin off, while the plugin has stopped, a token signed in from another instance is taken from the storage", async () => {
     const { host, store } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, yc } = managerWith(host, { autologin: false })
     const pending = manager.ensure()
     await until(() => yc.calls.length === 1)
     yc.calls[0].child.closeAfter(1)
