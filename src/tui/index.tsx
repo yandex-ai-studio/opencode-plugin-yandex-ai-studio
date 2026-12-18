@@ -6,6 +6,7 @@ import { DebugDialog } from "./debug.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
+  adviceLine,
   authSucceededMessage,
   authWaitingMessage,
   footerFeedback,
@@ -266,8 +267,9 @@ export default Plugin.define({
     //   shared with the location label and the hints of the keys, and about
     //   20 columns are left for the plugin there in a terminal of 140;
     // - the line above the prompt input inside a session (`session.composer.top`,
-    //   the whole width): the indicator and the whole sentence. It is a line of
-    //   its own and goes away with the state.
+    //   the whole width): the indicator and the whole sentence, indented like the
+    //   messages of the session (`MESSAGE_INDENT`). It is a line of its own
+    //   and goes away with the state.
     context.ui.slot({ append: "home.footer.status", render: renderStatus(true) })
     context.ui.slot({ append: "prompt.footer.status", render: renderStatus(false) })
     context.ui.slot({
@@ -278,7 +280,7 @@ export default Plugin.define({
         const feedback = context.theme.text.feedback
         return (
           <text fg={feedback.error.base}>
-            {NO_SIGN_IN[absent].indicator} {NO_SIGN_IN[absent].toast}
+            {adviceLine(NO_SIGN_IN[absent].indicator, NO_SIGN_IN[absent].toast)}
           </text>
         )
       },
