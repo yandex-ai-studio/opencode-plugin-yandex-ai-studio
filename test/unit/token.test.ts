@@ -9,6 +9,7 @@ import {
   DEFAULT_TOKEN_TTL_MS,
   redact,
   SignInStoppedError,
+  SIGN_IN_ATTEMPTS_LIMIT,
   TokenManager,
   YcExitError,
   YcTimeoutError,
@@ -402,6 +403,111 @@ describe("TokenManager", () => {
     yc.calls[1].child.succeed(TOKEN)
     expect((await again).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
+  })
+
+  /**
+   * One attempt whose browser opens and never gets the sign-in: by a timeout,
+   * or by a cancel. It is started by a background cause, or by the user
+   * (`force`) when a usable token is already there.
+   */
+  const failsInBrowser = async (manager: TokenManager, yc: ReturnType<typeof fakeYc>, { cancel = false, force = false } = {}) => {
+    const call = yc.calls.length
+    const pending = (force ? manager.force() : manager.ensure()).catch((e: unknown) => e)
+    await until(() => yc.calls.length === call + 1)
+    yc.calls[call].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+    if (cancel) manager.cancel()
+    await pending
+  }
+
+  test("three browser sign-ins in a row without a sign-in stop the plugin asking by itself; /yc-auth starts again", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
+
+    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, yc)
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 0 s" })
+    expect(yc.calls).toHaveLength(2)
+
+    // The third one is the last the plugin starts by itself; the reason says what to do.
+    await failsInBrowser(manager, yc)
+    expect(manager.phase()).toBe("signed-out")
+    expect(manager.failure()).toEqual({
+      kind: "signed-out",
+      reason:
+        "The browser sign-in was not completed within 0 s. The browser sign-in did not end in a sign-in 3 times in a row: " +
+        "the plugin will not ask for a sign-in by itself again. Run the /yc-auth command, or start opencode again.",
+    })
+
+    // A background cause starts nothing now.
+    const refused = (await manager.ensure().catch((e: unknown) => e)) as SignInStoppedError
+    expect(refused).toBeInstanceOf(SignInStoppedError)
+    expect(yc.calls).toHaveLength(3)
+
+    // The user asks: the count starts again.
+    const again = manager.force()
+    await until(() => yc.calls.length === 4)
+    yc.calls[3].child.succeed(TOKEN)
+    expect((await again).token).toBe(TOKEN)
+    expect(manager.phase()).toBe("valid")
+    expect(manager.failure()).toBeUndefined()
+  })
+
+  test("a cancelled sign-in counts like one that was not completed", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+
+    await failsInBrowser(manager, yc, { cancel: true })
+    await failsInBrowser(manager, yc, { cancel: true })
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
+    await failsInBrowser(manager, yc, { cancel: true })
+    expect(manager.failure()?.reason).toContain("3 times in a row")
+    expect(await manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+  })
+
+  test("a sign-in that ends well starts the count again", async () => {
+    // The token lives for a moment only, so that the plugin asks again soon after the success.
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100, tokenTtlMs: 400, safetyMs: 100 })
+
+    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, yc)
+    const signedIn = manager.ensure()
+    await until(() => yc.calls.length === 3)
+    yc.calls[2].child.succeed(TOKEN)
+    await signedIn
+    expect(manager.phase()).toBe("valid")
+    await Bun.sleep(500)
+
+    // Two more are not the third in a row: had the count gone on, the first of them would have been the third.
+    await failsInBrowser(manager, yc)
+    expect(manager.failure()?.reason).not.toContain("3 times in a row")
+    await failsInBrowser(manager, yc)
+    expect(manager.failure()?.reason).not.toContain("3 times in a row")
+    await failsInBrowser(manager, yc)
+    expect(manager.failure()?.reason).toContain("3 times in a row")
+    expect(yc.calls).toHaveLength(6)
+    expect(await manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(yc.calls).toHaveLength(6)
+  })
+
+  test("attempts that broke before the browser was opened are not counted", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    // Each attempt fails at once; the user is asked for nothing.
+    for (let attempt = 0; attempt < SIGN_IN_ATTEMPTS_LIMIT + 2; attempt++) {
+      const pending = manager.ensure().catch((e: unknown) => e)
+      await until(() => yc.calls.length === attempt + 1)
+      yc.calls[attempt].child.closeAfter(1)
+      await pending
+    }
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "yc iam create-token exited with code 1" })
+
+    // The plugin goes on asking by itself, and the next attempt may succeed.
+    const next = manager.ensure()
+    await until(() => yc.calls.length === SIGN_IN_ATTEMPTS_LIMIT + 3)
+    yc.calls.at(-1)!.child.succeed(TOKEN)
+    expect((await next).token).toBe(TOKEN)
   })
 
   test("a failure after the browser was opened is a signed-out state, whatever the exit code says", async () => {
