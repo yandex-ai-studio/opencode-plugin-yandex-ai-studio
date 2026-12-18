@@ -211,9 +211,11 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     tui = startTui(box.env({ FAKE_YC_TOKEN: "", FAKE_YC_LOG: ycLog }), box.dir)
     await tui.waitFor("YC[ERROR]")
 
-    // The home screen: the indicator and the advice; the quota is not shown without a sign-in.
-    // (The version of OpenCode stands at the right end of the row.)
-    expect(tui.lines().some((text) => /\bYC\[ERROR\] Run \/yc-auth\b/.test(text))).toBe(true)
+    // The home screen: the indicator under the prompt input, and nowhere else: the footer of the home
+    // screen is not used any more, so the indicator is on the screen once. The quota is not shown
+    // without a sign-in. (The version of OpenCode stands at the right end of the row.)
+    expect(tui.lines().filter((text) => text.includes("YC[ERROR]"))).toHaveLength(1)
+    expect(tui.lines().some((text) => /\bYC\[ERROR\] Run \/yc-auth\b/.test(text))).toBe(false)
     expect(tui.lines().some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
     // The plugin made one attempt; the status line stays until the state changes.
     await Bun.sleep(1_500)
@@ -254,7 +256,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // the indicator of waiting is not looked for; the state after it is.
     await tui.waitFor("YC[SIGN IN]", 40_000)
 
-    expect(tui.lines().some((text) => /\bYC\[SIGN IN\] Run \/yc-auth\b/.test(text))).toBe(true)
+    // On the home screen the indicator is on the screen once: under the prompt input.
+    expect(tui.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
   }, TIMEOUT)
 
@@ -273,9 +276,9 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
 
       tui.write("\x1b")
       await tui.waitFor("YC[SIGN IN]", 40_000)
-      // The window is gone, and the browser is no longer waited for.
+      // The window is gone, the browser is no longer waited for, and the indicator is on the screen once.
       expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
-      expect(tui.lines().some((text) => /\bYC\[SIGN IN\] Run \/yc-auth\b/.test(text))).toBe(true)
+      expect(tui.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
       expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
     }, 120_000)
 })
