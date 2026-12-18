@@ -1,7 +1,9 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
+import { DEFAULT_INTERACTIVE_TIMEOUT_MS } from "../token.js"
 import { YandexAuth, type DebugReport, type UsageRefresh } from "../rpc.js"
 import { DebugDialog } from "./debug.js"
+import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
   authSucceededMessage,
@@ -19,6 +21,9 @@ import {
  * TUI part: surfaces the plugin auth lifecycle and subscription usage.
  *
  * - OS notification when `yc` opens the browser (you might be in another window)
+ * - a window while the browser waits for the sign-in (`signin.tsx`): says what
+ *   is waited for, and `enter` or Esc cancels the sign-in; it closes by
+ *   itself when the attempt ends
  * - toast on waiting / success / failure / rate limit
  * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise;
  *   without a sign-in YC[SIGN IN] or YC[ERROR] in red. The sentence that
@@ -44,9 +49,59 @@ export default Plugin.define({
      * after every event of the sign-in. */
     let alive = true
     const refreshStatus = () =>
-      askUntil(() => auth.status({}) as Promise<{ state: string }>, { alive: () => alive }).then((status) => {
-        if (status && alive) applyState(status.state)
+      askUntil(() => auth.status({}) as Promise<{ state: string; profile?: string; timeoutMs?: number }>, {
+        alive: () => alive,
+      }).then((status) => {
+        if (status && alive) applyState(status.state, status)
       })
+
+    // ---- the window of attention ----
+    // `yc` opened a browser and waits for the sign-in: the window says so and
+    // offers to cancel. It closes by itself when the attempt ends.
+    let attentionOpen = false
+    /** Asks the server part to stop the sign-in; the state then becomes `signed-out`. */
+    const cancelSignIn = () => {
+      if (!attentionOpen) return
+      attentionOpen = false
+      void auth.cancel({}).catch(() => {})
+    }
+    /** Closes the window because the attempt has ended: that is not a cancel. */
+    const closeAttention = () => {
+      if (!attentionOpen) return
+      attentionOpen = false
+      context.ui.dialog.clear()
+    }
+    /** The key of the action in the window: the window is still up, so it is closed here. */
+    const cancelFromWindow = () => {
+      cancelSignIn()
+      context.ui.dialog.clear()
+    }
+    const openAttention = (profile: string | undefined, timeoutMs: number) => {
+      if (attentionOpen) return
+      attentionOpen = true
+      context.ui.dialog.show(
+        () => <SignInWindow context={context} profile={profile} timeoutMs={timeoutMs} onCancel={cancelFromWindow} />,
+        () => {
+          // OpenCode calls this for every way the window goes away: Esc or
+          // Ctrl+C, another window taking its place, or this part itself. A
+          // window closed by this part is already marked closed; what is left
+          // is the user's doing, and that means cancel. The window is not
+          // touched here: another one may be in its place already.
+          if (attentionOpen) cancelSignIn()
+        },
+      )
+      context.ui.dialog.set({ size: "medium" })
+    }
+    /** The browser is open and waits for the sign-in. */
+    const beginWaiting = (profile: string | undefined, timeoutMs: number) => {
+      setWaiting(true)
+      openAttention(profile, timeoutMs)
+    }
+    /** The attempt is over, well or badly: there is nothing to wait for. */
+    const endWaiting = () => {
+      setWaiting(false)
+      closeAttention()
+    }
 
     // The advice to run `/yc-auth` stays in the status line all the time the
     // state lasts, so the toast about the state comes once, when it begins.
@@ -55,9 +110,11 @@ export default Plugin.define({
     let told: NoSignIn | undefined
     /** How many toasts of the event `auth.failed` have not been matched to a state report yet. */
     let toldByEvents = 0
-    const applyState = (state: string) => {
+    const applyState = (state: string, status: { profile?: string; timeoutMs?: number } = {}) => {
       // A browser that was opened before this part was running is known by the state alone.
-      if (state === "interactive") setWaiting(true)
+      if (state === "interactive") beginWaiting(status.profile, status.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS)
+      // The browser is no longer open, if it was: the attempt has ended.
+      else endWaiting()
       const next = state === "signed-out" || state === "failed" ? state : undefined
       setNoSignIn(next)
       if (next === undefined) {
@@ -85,7 +142,7 @@ export default Plugin.define({
 
     const stop = auth.events.on("auth.waiting", (event) => {
       const data = event.data as { profile?: string; timeoutMs: number }
-      setWaiting(true)
+      beginWaiting(data.profile, data.timeoutMs)
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: authWaitingMessage(data.profile, data.timeoutMs),
@@ -96,7 +153,7 @@ export default Plugin.define({
 
     const stopSucceeded = auth.events.on("auth.succeeded", (event) => {
       const data = event.data as { expiresAt: number }
-      setWaiting(false)
+      endWaiting()
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: authSucceededMessage(data.expiresAt),
@@ -108,7 +165,7 @@ export default Plugin.define({
 
     const stopFailed = auth.events.on("auth.failed", (event) => {
       const data = event.data as { reason: string; timedOut: boolean }
-      setWaiting(false)
+      endWaiting()
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: data.reason,
@@ -275,6 +332,8 @@ export default Plugin.define({
       stopFailed()
       stopUsage()
       stopReport()
+      // The part is gone: the window must not stay without the code that closes it.
+      closeAttention()
       setWaiting(false)
       alive = false
     }

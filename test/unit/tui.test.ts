@@ -33,9 +33,9 @@ describe("the interface part of the plugin", () => {
     fake.emit("usage.updated", { planType: "pro", primaryPercent, secondaryPercent: 35, limitReached: false, ...changes })
 
   /** Starts the part again, with the given answers of the server part. */
-  const restart = async (answers: Record<string, () => unknown>) => {
+  const restart = async (answers: Record<string, () => unknown>, options: { drawDialogs?: boolean } = {}) => {
     stop()
-    fake = fakeTuiContext()
+    fake = fakeTuiContext(options)
     Object.assign(fake.answers, answers)
     stop = await startInterfacePart(fake, tui)
   }
@@ -118,6 +118,102 @@ describe("the interface part of the plugin", () => {
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
 
       expect(await fake.footer()).toBe("YC[AUTH…]")
+    })
+  })
+
+  describe("the window of attention", () => {
+    /** Counts the asks of the interface part to cancel the sign-in. */
+    const cancels = () => {
+      let asked = 0
+      fake.answers.cancel = () => {
+        asked++
+        return { cancelled: true }
+      }
+      return () => asked
+    }
+
+    test("the event about the browser opens the window, and the end of the attempt closes it without a cancel", async () => {
+      const asked = cancels()
+      fake.emit("auth.waiting", { profile: "default", timeoutMs: fiveMinutes })
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.dialogSize()).toBe("medium")
+
+      // The sign-in succeeded: the window is closed by the part itself, and that is not a cancel.
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(0)
+    })
+
+    test("a failed attempt closes the window without a cancel as well", () => {
+      const asked = cancels()
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true })
+
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(0)
+    })
+
+    test("Esc closes the window, and that cancels the sign-in", () => {
+      const asked = cancels()
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+
+      fake.closeDialog()
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(1)
+    })
+
+    test("the window says what is waited for and how to cancel it; its key cancels the sign-in", async () => {
+      // The window is drawn, as in OpenCode: its key is registered when the window starts.
+      await restart({}, { drawDialogs: true })
+      const asked = cancels()
+      fake.emit("auth.waiting", { profile: "sandbox", timeoutMs: fiveMinutes })
+
+      const text = (await fake.dialogText()).join("\n")
+      expect(text).toContain("Yandex AI Studio: sign-in")
+      expect(text).toContain("waits up to 5 min")
+      // The window is drawn 80 columns wide, so the line is wrapped.
+      expect(text).toContain("OpenCode waits up to 5 min; closing")
+      expect(text).toContain("Profile: sandbox")
+      expect(text).toContain("window cancels the sign-in")
+      expect(text).toMatch(/\bcancel\b/)
+      expect(text).toMatch(/\benter\b/)
+
+      await fake.runCommand("yandex-ai-studio.sign-in.cancel")
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(1)
+      // Nothing is left to cancel: the key does nothing now.
+      await fake.runCommand("yandex-ai-studio.sign-in.cancel")
+      expect(asked()).toBe(1)
+    })
+
+    test("the window is open from the start when the sign-in is already waited for", async () => {
+      await restart({ status: () => ({ state: "interactive", profile: "default", timeoutMs: fiveMinutes }) })
+
+      expect(fake.dialogOpen()).toBe(true)
+    })
+
+    test("once the part is stopped, the window is closed and nothing is cancelled", () => {
+      const asked = cancels()
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+
+      stop()
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(0)
+    })
+
+    test("another window taking its place cancels the sign-in and stays open", () => {
+      const asked = cancels()
+      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+
+      // For example `/yc-debug` opened from the palette of commands.
+      fake.ctx().ui.dialog.show(() => null, undefined)
+      expect(asked()).toBe(1)
+      expect(fake.dialogOpen()).toBe(true)
+
+      // The answer of the server part about the cancelled attempt does not close that window.
+      fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false })
+      expect(fake.dialogOpen()).toBe(true)
+      expect(asked()).toBe(1)
     })
   })
 

@@ -55,6 +55,13 @@ export interface Options {
   interactiveTimeoutMs?: number
   tokenTtlMs?: number
   safetyMs?: number
+  /**
+   * Whether the plugin asks for a sign-in by itself again after an attempt
+   * failed without a token (default: `true`): a periodic check or an answer
+   * 401 may open the browser again. With `false` only the `/yc-auth` command
+   * or a new start of OpenCode starts a new attempt.
+   */
+  autologin?: boolean
 }
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
@@ -185,12 +192,16 @@ export default Plugin.define({
       status: async () => {
 
         const s = manager.status()
-        const out: { state: SignInState; profile?: string; expiresAt?: number } = { state: manager.phase() }
+        const out: { state: SignInState; profile?: string; expiresAt?: number; timeoutMs?: number } = { state: manager.phase() }
         if (profile !== undefined) out.profile = profile
         if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
+        // How long the browser sign-in may take, while it is waited for.
+        if (out.state === "interactive") out.timeoutMs = manager.signInTimeoutMs()
         return out
       },
       usage: async () => usage.snapshot ?? null,
+      /** Stops the sign-in whose browser is open; see `TokenManager.cancel()`. */
+      cancel: async () => ({ cancelled: manager.cancel() }),
       /** Asks the API for the quota right now, for the window of `/yc-usage`. */
       refreshUsage: async (): Promise<UsageRefresh> => {
         await refreshUsage(true)
@@ -222,7 +233,7 @@ export default Plugin.define({
             refreshing: status.refreshing,
             ...(status.expiresAt !== undefined ? { expiresAt: status.expiresAt } : {}),
             ...(token !== undefined ? { preview: redact(token) } : {}),
-            // Why there is no sign-in, once the plugin has stopped asking for one.
+            // Why there is no sign-in: the reason of the last attempt that failed.
             ...(failure !== undefined ? { error: failure.reason } : {}),
           },
           models: {
@@ -268,6 +279,7 @@ export default Plugin.define({
         // refresh: that one waits for `yc` to tell the folder, and the state
         // of the token must be right meanwhile.
         initial: stored,
+        autologin: o.autologin,
       },
       {
         load: async () => (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined,
@@ -551,8 +563,9 @@ export default Plugin.define({
           await ctx.provider.reload()
         })
         .catch((err: Error) => {
-          // Without a sign-in the plugin makes no attempt by itself: the
-          // periodic checks end here, and that is the settled state, not a failure to report.
+          // With `autologin` off the plugin makes no attempt by itself
+          // without a sign-in: the periodic checks end there, and that is
+          // the settled state, not a failure to report.
           if (err instanceof SignInStoppedError) return
           console.error("yandex-ai-studio: token refresh failed:", err.message)
         })
@@ -651,8 +664,9 @@ export default Plugin.define({
       }
       try {
         // Joins the in-flight refresh (may be the 5-minute interactive flow).
-        // Without a sign-in the plugin starts no new attempt: the request is
-        // not retried, and the status line keeps the advice to run `/yc-auth`.
+        // With `autologin` off the plugin starts no new attempt without a
+        // sign-in: the request is not retried, and the status line keeps the
+        // advice to run `/yc-auth`.
         await manager.ensure()
         await ctx.provider.reload()
         event.decision = { retry: true, delay: 500 }

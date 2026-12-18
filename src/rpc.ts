@@ -117,10 +117,26 @@ export const YandexAuth = Rpc.define({
         properties: {
           state: { type: "string", enum: ["valid", "refreshing", "interactive", "signed-out", "expired", "missing", "failed"] },
           expiresAt: { type: "number" },
+          /** How long the browser sign-in may take; only while the state is `interactive`. */
+          timeoutMs: { type: "number" },
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
         },
         required: ["state"],
+        additionalProperties: false,
+      },
+    },
+    /**
+     * Cancels the sign-in whose browser is open: `yc` is stopped and the
+     * state becomes `signed-out`. `cancelled` is false when there was no
+     * such sign-in to cancel; then nothing happened.
+     */
+    cancel: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { cancelled: { type: "boolean" } },
+        required: ["cancelled"],
         additionalProperties: false,
       },
     },

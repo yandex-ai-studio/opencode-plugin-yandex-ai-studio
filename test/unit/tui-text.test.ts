@@ -4,6 +4,7 @@ import {
   agoText,
   authSucceededMessage,
   authWaitingMessage,
+  SIGN_IN_WINDOW,
   debugLines,
   debugText,
   footerFeedback,
@@ -36,6 +37,19 @@ describe("auth toasts", () => {
     expect(authSucceededMessage(0, "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
     expect(authSucceededMessage(expiresAt)).toBe(`IAM token refreshed (valid until ${new Date(expiresAt).toLocaleTimeString()})`)
+  })
+})
+
+describe("the window of attention", () => {
+  test("says what is waited for, how long, and that closing the window cancels the sign-in", () => {
+    expect(SIGN_IN_WINDOW.title).toBe("Yandex AI Studio: sign-in")
+    expect(SIGN_IN_WINDOW.lead).toContain("browser")
+    expect(SIGN_IN_WINDOW.waiting(5 * 60_000)).toBe(
+      "Finish the sign-in in the browser. OpenCode waits up to 5 min; closing this window cancels the sign-in.",
+    )
+    expect(SIGN_IN_WINDOW.profile("sandbox")).toBe("Profile: sandbox")
+    expect(SIGN_IN_WINDOW.action).toBe("cancel")
+    expect(SIGN_IN_WINDOW.key).toBe("enter")
   })
 })
 
