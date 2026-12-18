@@ -59,8 +59,8 @@ export interface FakeTuiContext {
   dialogText(): Promise<string[]>
   /** Closes the open window, as Esc does. */
   closeDialog(): void
-  /** The indicator in the footer as text, for example "YC[29%/35%]"; empty when nothing is shown. */
-  footer(): Promise<string>
+  /** The row under the prompt input as text, for example "YC[29%/35%]"; empty when nothing is shown. */
+  promptFooter(): Promise<string>
   /** What a slot of the plugin shows as text: a path of a slot, for example `prompt.footer.status`. */
   slotText(path: string): Promise<string>
   /** The object to pass to the interface part's `setup()`. */
@@ -196,8 +196,8 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
       }
     },
     closeDialog: shut,
-    async footer() {
-      return this.slotText("home.footer.status")
+    async promptFooter() {
+      return this.slotText("prompt.footer.status")
     },
     /** What a slot of the status line shows, drawn by the test renderer. */
     async slotText(path: string) {

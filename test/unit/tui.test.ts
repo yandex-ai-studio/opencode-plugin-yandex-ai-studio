@@ -44,7 +44,7 @@ describe("the interface part of the plugin", () => {
   const footerBecomes = async (expected: string, limitMs = 3_000) => {
     const limit = Date.now() + limitMs
     while (Date.now() < limit) {
-      if ((await fake.footer()) === expected) return
+      if ((await fake.promptFooter()) === expected) return
       await Bun.sleep(20)
     }
     throw new Error(`the footer did not show "${expected}" within ${limitMs} ms`)
@@ -53,7 +53,7 @@ describe("the interface part of the plugin", () => {
   test("nothing is shown before the server part says anything", async () => {
     expect(fake.toasts).toEqual([])
     expect(fake.notifications).toEqual([])
-    expect(await fake.footer()).toBe("")
+    expect(await fake.promptFooter()).toBe("")
   })
 
   describe("sign-in through the browser", () => {
@@ -70,7 +70,7 @@ describe("the interface part of the plugin", () => {
           notification: { when: "always" },
         },
       ])
-      expect(await fake.footer()).toBe("YC[AUTH…]")
+      expect(await fake.promptFooter()).toBe("YC[AUTH…]")
     })
 
     test("without the profile option the message does not name one", () => {
@@ -89,7 +89,7 @@ describe("the interface part of the plugin", () => {
         variant: "success",
         duration: 3_000,
       })
-      expect(await fake.footer()).toBe("")
+      expect(await fake.promptFooter()).toBe("")
     })
 
     test("the sign-in failed: an error message, and the indicator is gone", async () => {
@@ -98,7 +98,7 @@ describe("the interface part of the plugin", () => {
 
       expect(fake.toasts[1]).toEqual({ title: TITLE, message: "The sign-in window was closed", variant: "error" })
       expect(fake.notifications).toHaveLength(1)
-      expect(await fake.footer()).toBe("")
+      expect(await fake.promptFooter()).toBe("")
     })
 
     test("a sign-in that ran out of time also brings a notification", () => {
@@ -117,7 +117,7 @@ describe("the interface part of the plugin", () => {
       fake.emit("usage.updated", { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false })
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
 
-      expect(await fake.footer()).toBe("YC[AUTH…]")
+      expect(await fake.promptFooter()).toBe("YC[AUTH…]")
     })
   })
 
@@ -223,7 +223,7 @@ describe("the interface part of the plugin", () => {
 
       expect(fake.toasts).toEqual([])
       expect(fake.notifications).toEqual([])
-      expect(await fake.footer()).toBe(`YC[${QUOTA_WARN_PERCENT - 1}%/35%]`)
+      expect(await fake.promptFooter()).toBe(`YC[${QUOTA_WARN_PERCENT - 1}%/35%]`)
     })
 
     test("from the warning threshold on there is no toast: the indicator alone reports the quota", async () => {
@@ -232,7 +232,7 @@ describe("the interface part of the plugin", () => {
       quota(99)
 
       expect(fake.toasts).toEqual([])
-      expect(await fake.footer()).toBe("YC[99%/35%]")
+      expect(await fake.promptFooter()).toBe("YC[99%/35%]")
     })
 
     test("an exhausted limit is an error", async () => {
@@ -241,7 +241,7 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toEqual([
         { title: TITLE, message: limitReachedMessage({ primaryPercent: 100, secondaryPercent: 35 }), variant: "error" },
       ])
-      expect(await fake.footer()).toBe("YC[100%/35%]")
+      expect(await fake.promptFooter()).toBe("YC[100%/35%]")
     })
 
     test("an exhausted limit is told once per period of exhaustion", async () => {
@@ -258,20 +258,20 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toHaveLength(2)
       expect(fake.toasts[1]?.message).toBe(limitReachedMessage({ primaryPercent: 100, secondaryPercent: 39 }))
       // Meanwhile the indicator follows every update.
-      expect(await fake.footer()).toBe("YC[100%/39%]")
+      expect(await fake.promptFooter()).toBe("YC[100%/39%]")
     })
 
     test("the indicator follows every event, whatever the message", async () => {
       quota(10, { secondaryPercent: 20 })
       quota(40, { secondaryPercent: 50 })
 
-      expect(await fake.footer()).toBe("YC[40%/50%]")
+      expect(await fake.promptFooter()).toBe("YC[40%/50%]")
     })
 
     test("the quota read at the start is shown without a message", async () => {
       await restart({ usage: () => ({ planType: "pro", primaryPercent: 85, secondaryPercent: 35 }) })
 
-      expect(await fake.footer()).toBe("YC[85%/35%]")
+      expect(await fake.promptFooter()).toBe("YC[85%/35%]")
       expect(fake.toasts).toEqual([])
     })
 
@@ -281,7 +281,7 @@ describe("the interface part of the plugin", () => {
         usage: () => (++reads < 3 ? null : { primaryPercent: 29, secondaryPercent: 35 }),
       })
 
-      expect(await fake.footer()).toBe("")
+      expect(await fake.promptFooter()).toBe("")
       await footerBecomes("YC[29%/35%]")
       expect(reads).toBe(3)
     })
@@ -294,17 +294,17 @@ describe("the interface part of the plugin", () => {
       const answers = { status: () => ({ state: current }) }
       return { answers, change: (next: string) => (current = next) }
     }
-    /** Waits until the footer shows the advice. */
-    const adviceShown = async () => {
-      for (let i = 0; i < 200 && !(await fake.footer()).startsWith("YC["); i++) await Bun.sleep(20)
-      return fake.footer()
+    /** Waits until the row under the prompt input shows the indicator. */
+    const indicatorShown = async () => {
+      for (let i = 0; i < 200 && !(await fake.promptFooter()).startsWith("YC["); i++) await Bun.sleep(20)
+      return fake.promptFooter()
     }
 
-    test("signed out: the indicator in red with the advice, instead of the quota; one toast", async () => {
+    test("signed out: the red indicator instead of the quota; one toast with the whole sentence", async () => {
       const { answers } = withStatus("signed-out")
       await restart({ ...answers, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
 
-      expect(await adviceShown()).toBe("YC[SIGN IN] Run /yc-auth")
+      expect(await indicatorShown()).toBe("YC[SIGN IN]")
       await Bun.sleep(50)
       // The whole sentence, once.
       expect(fake.toasts).toEqual([{ title: TITLE, message: NO_SIGN_IN["signed-out"].toast, variant: "error" }])
@@ -314,8 +314,11 @@ describe("the interface part of the plugin", () => {
     test("the advice takes the room each place has", async () => {
       const { answers, change } = withStatus("signed-out")
       await restart(answers)
-      await adviceShown()
+      await indicatorShown()
 
+      // The indicator has one place only: the footer of the home screen is not claimed,
+      // because that row showed it a second time next to the prompt.
+      expect(await fake.slotText("home.footer.status")).toBe("")
       // The row under the prompt input is shared with other things: the indicator alone.
       expect(await fake.slotText("prompt.footer.status")).toBe("YC[SIGN IN]")
       // Above the prompt input inside a session there is a line of its own: the whole sentence, indented like the messages of the session.
@@ -330,11 +333,11 @@ describe("the interface part of the plugin", () => {
       expect(await fake.slotText("prompt.footer.status")).toBe("")
     })
 
-    test("a failed attempt: another indicator and another advice", async () => {
+    test("a failed attempt: another indicator and another toast", async () => {
       const { answers } = withStatus("failed")
       await restart(answers)
 
-      expect(await adviceShown()).toBe("YC[ERROR] Run /yc-auth")
+      expect(await indicatorShown()).toBe("YC[ERROR]")
       await Bun.sleep(50)
       expect(fake.toasts).toEqual([{ title: TITLE, message: NO_SIGN_IN.failed.toast, variant: "error" }])
     })
@@ -342,7 +345,7 @@ describe("the interface part of the plugin", () => {
     test("the toast of the failed attempt is the one for entering the state: no second toast", async () => {
       const { answers } = withStatus("signed-out")
       await restart(answers)
-      expect(await adviceShown()).toContain("YC[SIGN IN]")
+      expect(await indicatorShown()).toContain("YC[SIGN IN]")
       await Bun.sleep(50)
       const before = fake.toasts.length
 
@@ -353,10 +356,10 @@ describe("the interface part of the plugin", () => {
       ])
     })
 
-    test("the quota gives way to the advice and comes back with a sign-in", async () => {
+    test("the quota gives way to the indicator and comes back with a sign-in", async () => {
       const { answers, change } = withStatus("failed")
       await restart({ ...answers, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
-      expect(await adviceShown()).toContain("YC[ERROR]")
+      expect(await indicatorShown()).toContain("YC[ERROR]")
 
       change("valid")
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
@@ -394,7 +397,7 @@ describe("the interface part of the plugin", () => {
       quota(100, { limitReached: true })
       quota(85)
       expect(fake.toasts).toEqual([])
-      expect(await fake.footer()).toBe("YC[85%/35%]")
+      expect(await fake.promptFooter()).toBe("YC[85%/35%]")
 
       fake.closeDialog()
       quota(85)
@@ -414,6 +417,6 @@ describe("the interface part of the plugin", () => {
     fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
     quota(100, { limitReached: true })
     expect(fake.toasts).toEqual([])
-    expect(await fake.footer()).toBe("")
+    expect(await fake.promptFooter()).toBe("")
   })
 })

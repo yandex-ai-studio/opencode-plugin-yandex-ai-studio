@@ -26,11 +26,11 @@ import {
  *   is waited for, and closing it (Esc) cancels the sign-in; it closes by
  *   itself when the attempt ends
  * - toast on waiting / success / failure / rate limit
- * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise;
- *   without a sign-in YC[SIGN IN] or YC[ERROR] in red. The sentence that
- *   explains what to do is a line of its own above the prompt input inside a
- *   session, and a toast once when the state begins: the row under the prompt
- *   input has no room for more than the indicator
+ * - persistent indicator under the prompt input: YC[AUTH…] while logging in,
+ *   YC[p%/w%] otherwise; without a sign-in YC[SIGN IN] or YC[ERROR] in red.
+ *   The sentence that explains what to do is a line of its own above the
+ *   prompt input inside a session, and a toast once when the state begins:
+ *   the row under the prompt input has no room for more than the indicator
  * - `/yc-usage` (and the same command in the command palette): a window with
  *   the plan of the subscription and both quota windows
  * - `/yc-debug` (and the same command in the command palette): a window with
@@ -231,47 +231,32 @@ export default Plugin.define({
       if (snapshot) setUsage({ primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent })
     })
 
-    // Persistent status in the footer: waiting for the browser login, the
-    // indicator when there is no sign-in, or the usage snapshot once known
-    // (primary window % / weekly window %).
+    // Persistent status under the prompt input: waiting for the browser
+    // login, the indicator when there is no sign-in, or the usage snapshot
+    // once known (primary window % / weekly window %).
     // The colours are the theme's: `context.theme` gives the current theme,
     // and it is read on every render, so a change of theme reaches the indicator.
-    const renderStatus = (withAdvice: boolean) => () => {
+    const renderStatus = () => {
       const feedback = context.theme.text.feedback
       if (waiting()) return <text fg={feedback.warning.base}>YC[AUTH…]</text>
       const absent = noSignIn()
-      if (absent !== undefined) {
-        const { indicator, advice } = NO_SIGN_IN[absent]
-        return (
-          <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
-            <text fg={feedback.error.base} flexShrink={0}>
-              {indicator}
-            </text>
-            {withAdvice ? (
-              <text fg={feedback.error.muted} wrapMode="none" truncate flexShrink={1} minWidth={0}>
-                {advice}
-              </text>
-            ) : null}
-          </box>
-        )
-      }
+      if (absent !== undefined) return <text fg={feedback.error.base}>{NO_SIGN_IN[absent].indicator}</text>
       const u = usage()
       if (!u) return null
-      return (
-        <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
-      )
+      return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
     }
-    // Three places, each with the room it has:
-    // - the footer of the home screen: the indicator and the short advice;
-    // - the footer under the prompt input: the indicator alone. That row is
-    //   shared with the location label and the hints of the keys, and about
-    //   20 columns are left for the plugin there in a terminal of 140;
+    // Two places, each with the room it has:
+    // - the row under the prompt input (`prompt.footer.status`): the indicator
+    //   alone. OpenCode draws that row on the home screen and inside a
+    //   session alike, and it is shared with the location label and the hints
+    //   of the keys: about 20 columns are left for the plugin there in a
+    //   terminal of 140. The footer of the home screen (`home.footer.status`)
+    //   is not used on purpose: it showed the same indicator a second time;
     // - the line above the prompt input inside a session (`session.composer.top`,
     //   the whole width): the indicator and the whole sentence, indented like the
     //   messages of the session (`MESSAGE_INDENT`). It is a line of its own
     //   and goes away with the state.
-    context.ui.slot({ append: "home.footer.status", render: renderStatus(true) })
-    context.ui.slot({ append: "prompt.footer.status", render: renderStatus(false) })
+    context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
     context.ui.slot({
       append: "session.composer.top",
       render() {
