@@ -162,7 +162,7 @@ describe("the interface part of the plugin", () => {
       expect(asked()).toBe(1)
     })
 
-    test("the window says what is waited for and how to cancel it; its key cancels the sign-in", async () => {
+    test("the window says what is waited for and how to cancel it, and has no key of its own", async () => {
       // The window is drawn, as in OpenCode: its key is registered when the window starts.
       await restart({}, { drawDialogs: true })
       const asked = cancels()
@@ -175,15 +175,15 @@ describe("the interface part of the plugin", () => {
       expect(text).toContain("OpenCode waits up to 5 min; closing")
       expect(text).toContain("Profile: sandbox")
       expect(text).toContain("window cancels the sign-in")
-      expect(text).toMatch(/\bcancel\b/)
-      expect(text).toMatch(/\benter\b/)
 
-      await fake.runCommand("yandex-ai-studio.sign-in.cancel")
-      expect(fake.dialogOpen()).toBe(false)
-      expect(asked()).toBe(1)
-      // Nothing is left to cancel: the key does nothing now.
-      await fake.runCommand("yandex-ai-studio.sign-in.cancel")
-      expect(asked()).toBe(1)
+      // The way to close the window is named once, in the header, as in the other windows.
+      expect(text.split("\n")[0]).toMatch(/sign-in\s+esc$/)
+      expect(text.match(/\besc\b/g)).toHaveLength(1)
+      expect(fake.dialogOpen()).toBe(true)
+
+      // No key of the window's own: `enter` is pressed by habit too easily to cancel a sign-in.
+      expect(JSON.stringify(fake.commands)).not.toContain("sign-in")
+      expect(asked()).toBe(0)
     })
 
     test("the window is open from the start when the sign-in is already waited for", async () => {

@@ -48,8 +48,6 @@ describe("the window of attention", () => {
       "Finish the sign-in in the browser. OpenCode waits up to 5 min; closing this window cancels the sign-in.",
     )
     expect(SIGN_IN_WINDOW.profile("sandbox")).toBe("Profile: sandbox")
-    expect(SIGN_IN_WINDOW.action).toBe("cancel")
-    expect(SIGN_IN_WINDOW.key).toBe("enter")
   })
 })
 

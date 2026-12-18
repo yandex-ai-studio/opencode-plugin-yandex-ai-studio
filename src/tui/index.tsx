@@ -22,7 +22,7 @@ import {
  *
  * - OS notification when `yc` opens the browser (you might be in another window)
  * - a window while the browser waits for the sign-in (`signin.tsx`): says what
- *   is waited for, and `enter` or Esc cancels the sign-in; it closes by
+ *   is waited for, and closing it (Esc) cancels the sign-in; it closes by
  *   itself when the attempt ends
  * - toast on waiting / success / failure / rate limit
  * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise;
@@ -71,16 +71,13 @@ export default Plugin.define({
       attentionOpen = false
       context.ui.dialog.clear()
     }
-    /** The key of the action in the window: the window is still up, so it is closed here. */
-    const cancelFromWindow = () => {
-      cancelSignIn()
-      context.ui.dialog.clear()
-    }
     const openAttention = (profile: string | undefined, timeoutMs: number) => {
       if (attentionOpen) return
       attentionOpen = true
+      // The window has no key of its own: OpenCode closes it by Esc or Ctrl+C
+      // and then reports that here.
       context.ui.dialog.show(
-        () => <SignInWindow context={context} profile={profile} timeoutMs={timeoutMs} onCancel={cancelFromWindow} />,
+        () => <SignInWindow context={context} profile={profile} timeoutMs={timeoutMs} />,
         () => {
           // OpenCode calls this for every way the window goes away: Esc or
           // Ctrl+C, another window taking its place, or this part itself. A

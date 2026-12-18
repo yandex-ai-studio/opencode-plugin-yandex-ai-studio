@@ -9,10 +9,13 @@ import { INSET } from "./window.js"
  * It says what is waited for and how to cancel it. The texts are in
  * `text.ts`, so they can be checked without the TUI runtime; this only draws.
  *
- * The window is closed by the caller when the attempt ends. Closing it in any
- * other way (`enter`, Esc, Ctrl+C, another window taking its place) means
- * the user cancels the sign-in: Esc and the others go through the callback
- * the caller gave to `dialog.show`, `enter` calls `onCancel` here.
+ * The window has no key of its own: `esc` in the header is the way to close
+ * it, as in the other windows, and the text says that closing cancels the
+ * sign-in. The window is closed by the caller when the attempt ends; closing
+ * it in any other way (Esc, Ctrl+C, another window taking its place) means
+ * the user cancels the sign-in, and that is told by the callback the caller
+ * gave to `dialog.show`. There is no `enter` on purpose: closing the window
+ * cancels the sign-in, and `enter` is pressed too easily by habit to do that.
  */
 export function SignInWindow(props: {
   context: Plugin.Context
@@ -20,25 +23,7 @@ export function SignInWindow(props: {
   profile?: string
   /** How long the browser sign-in may take. */
   timeoutMs: number
-  /** Cancels the sign-in and closes the window. */
-  onCancel: () => void
 }) {
-  // The key of the action acts only while the window is open: the layer is
-  // modal and lives as long as this component.
-  props.context.keymap.layer(() => ({
-    mode: "modal",
-    enabled: () => true,
-    priority: 1000,
-    commands: [
-      {
-        id: "yandex-ai-studio.sign-in.cancel",
-        title: "Yandex AI Studio: cancel the sign-in",
-        bind: SIGN_IN_WINDOW.key,
-        run: props.onCancel,
-      },
-    ],
-  }))
-
   // The theme is read on every render, so the colours follow the current one.
   const theme = () => props.context.theme
   return (
@@ -56,10 +41,6 @@ export function SignInWindow(props: {
       <Show when={props.profile !== undefined}>
         <text fg={theme().text.muted}>{SIGN_IN_WINDOW.profile(props.profile!)}</text>
       </Show>
-      <box flexDirection="row" gap={1} flexShrink={0}>
-        <text fg={theme().text.feedback.warning.base}>{SIGN_IN_WINDOW.action}</text>
-        <text fg={theme().text.muted}>{SIGN_IN_WINDOW.key}</text>
-      </box>
     </box>
   )
 }

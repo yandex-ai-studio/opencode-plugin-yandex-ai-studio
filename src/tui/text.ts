@@ -40,9 +40,6 @@ export const SIGN_IN_WINDOW = {
   waiting: (timeoutMs: number) =>
     `Finish the sign-in in the browser. OpenCode waits up to ${Math.round(timeoutMs / 60_000)} min; closing this window cancels the sign-in.`,
   profile: (profile: string) => `Profile: ${profile}`,
-  /** The action and its key; the action cancels the sign-in. */
-  action: "cancel",
-  key: "enter",
 } as const
 
 /** Footer text: the usage of the short and of the weekly window. */
