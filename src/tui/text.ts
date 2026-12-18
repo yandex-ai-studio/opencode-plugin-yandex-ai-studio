@@ -42,6 +42,22 @@ export const SIGN_IN_WINDOW = {
   profile: (profile: string) => `Profile: ${profile}`,
 } as const
 
+/**
+ * The column where the text of the messages starts inside a session: the
+ * messages of OpenCode stand in a box with this left padding. The line of the
+ * plugin above the prompt input is indented the same way, so it belongs to the
+ * text of the session and not to the frame around it. OpenCode 2.5.1 has this
+ * number as a literal in `packages/tui/src/routes/session/index.tsx` and
+ * exports no constant for it; the test in the real interface compares the
+ * columns of a message and of this line, so a change in OpenCode shows here.
+ */
+export const MESSAGE_INDENT = 3
+
+/** The line above the prompt input inside a session: indented like the messages of the session. */
+export function adviceLine(indicator: string, sentence: string): string {
+  return `${" ".repeat(MESSAGE_INDENT)}${indicator} ${sentence}`
+}
+
 /** Footer text: the usage of the short and of the weekly window. */
 export function footerText(usage: UsagePercentages): string {
   return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`

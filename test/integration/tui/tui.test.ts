@@ -230,6 +230,20 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     await tui.waitFor("YC[ERROR] Yandex AI Studio could not get a token. Run /yc-auth to try again.")
     expect(tui.lines().some((text) => /^\s*YC\[ERROR\] Yandex AI Studio could not get a token\. Run \/yc-auth to try again\./.test(text))).toBe(true)
     expect(tui.lines().some((text) => /\bYC\[ERROR\]\s+shift\+tab agents\s+ctrl\+p commands\b/.test(text))).toBe(true)
+    await Bun.sleep(1_500)
+
+    // The line is indented like the messages of the session: OpenCode puts the
+    // title of the answer and its text in one box with a left padding, and the
+    // line starts in the same column as the title. (The answer itself does not
+    // come in this scenario: without a sign-in the provider has no model, and
+    // the request goes to the model of OpenCode, which the network of the test
+    // does not reach.)
+    const column = (text: string) => text.length - text.trimStart().length
+    const advice = tui.lines().find((text) => text.includes("YC[ERROR] Yandex AI Studio could not get a token"))
+    const title = tui.lines().find((text) => text.trim() === "Build · Big Pickle")
+    expect(advice).toBeDefined()
+    expect(title).toBeDefined()
+    expect(column(advice!)).toBe(column(title!))
   }, TIMEOUT)
 
   test("a browser sign-in that is not completed in time leaves the advice to sign in", async () => {
