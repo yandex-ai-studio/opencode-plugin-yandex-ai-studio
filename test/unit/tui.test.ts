@@ -318,8 +318,10 @@ describe("the interface part of the plugin", () => {
 
       // The row under the prompt input is shared with other things: the indicator alone.
       expect(await fake.slotText("prompt.footer.status")).toBe("YC[SIGN IN]")
-      // Above the prompt input inside a session there is a line of its own: the whole sentence.
-      expect(await fake.slotText("session.composer.top")).toBe("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+      // Above the prompt input inside a session there is a line of its own: the whole sentence, indented like the messages of the session.
+      expect(await fake.slotText("session.composer.top")).toBe(
+        "   YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.",
+      )
       // With a sign-in the line is gone.
       change("valid")
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })

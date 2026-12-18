@@ -4,6 +4,8 @@ import {
   agoText,
   authSucceededMessage,
   authWaitingMessage,
+  MESSAGE_INDENT,
+  adviceLine,
   SIGN_IN_WINDOW,
   debugLines,
   debugText,
@@ -37,6 +39,13 @@ describe("auth toasts", () => {
     expect(authSucceededMessage(0, "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
     expect(authSucceededMessage(expiresAt)).toBe(`IAM token refreshed (valid until ${new Date(expiresAt).toLocaleTimeString()})`)
+  })
+})
+
+describe("the line above the prompt input", () => {
+  test("starts where the messages of the session start", () => {
+    expect(MESSAGE_INDENT).toBe(3)
+    expect(adviceLine("YC[SIGN IN]", "Run /yc-auth.")).toBe("   YC[SIGN IN] Run /yc-auth.")
   })
 })
 
