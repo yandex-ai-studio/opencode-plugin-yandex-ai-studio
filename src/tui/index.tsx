@@ -10,6 +10,8 @@ import {
   footerText,
   askUntil,
   limitReachedMessage,
+  NO_SIGN_IN,
+  type NoSignIn,
   type UsagePercentages,
 } from "./text.js"
 
@@ -18,7 +20,11 @@ import {
  *
  * - OS notification when `yc` opens the browser (you might be in another window)
  * - toast on waiting / success / failure / rate limit
- * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise
+ * - persistent footer indicator: YC[AUTH…] while logging in, YC[p%/w%] otherwise;
+ *   without a sign-in YC[SIGN IN] or YC[ERROR] in red. The sentence that
+ *   explains what to do is a line of its own above the prompt input inside a
+ *   session, and a toast once when the state begins: the row under the prompt
+ *   input has no room for more than the indicator
  * - `/yc-usage` (and the same command in the command palette): a window with
  *   the plan of the subscription and both quota windows
  * - `/yc-debug` (and the same command in the command palette): a window with
@@ -30,6 +36,47 @@ export default Plugin.define({
     const auth = context.client.rpc(YandexAuth)
     const [waiting, setWaiting] = createSignal(false)
     const [usage, setUsage] = createSignal<{ primaryPercent: number; secondaryPercent: number } | undefined>()
+    /** The state without a sign-in, when there is none; the server part says which. */
+    const [noSignIn, setNoSignIn] = createSignal<NoSignIn | undefined>()
+
+    /** The state of the sign-in as the server part reports it now. Asked at the
+     * start (the events may have been sent before this part was running) and
+     * after every event of the sign-in. */
+    let alive = true
+    const refreshStatus = () =>
+      askUntil(() => auth.status({}) as Promise<{ state: string }>, { alive: () => alive }).then((status) => {
+        if (status && alive) applyState(status.state)
+      })
+
+    // The advice to run `/yc-auth` stays in the status line all the time the
+    // state lasts, so the toast about the state comes once, when it begins.
+    // The event `auth.failed` brings its own toast with the reason: it is the
+    // one for entering the state.
+    let told: NoSignIn | undefined
+    /** How many toasts of the event `auth.failed` have not been matched to a state report yet. */
+    let toldByEvents = 0
+    const applyState = (state: string) => {
+      // A browser that was opened before this part was running is known by the state alone.
+      if (state === "interactive") setWaiting(true)
+      const next = state === "signed-out" || state === "failed" ? state : undefined
+      setNoSignIn(next)
+      if (next === undefined) {
+        told = undefined
+        return
+      }
+      if (toldByEvents > 0) {
+        toldByEvents--
+        told = next
+        return
+      }
+      if (told === next) return
+      told = next
+      context.ui.toast.show({
+        title: "Yandex AI Studio",
+        message: NO_SIGN_IN[next].toast,
+        variant: "error",
+      })
+    }
 
     const notify = (title: string, message: string) =>
       void context.attention
@@ -56,6 +103,7 @@ export default Plugin.define({
         variant: "success",
         duration: 3000,
       })
+      void refreshStatus()
     })
 
     const stopFailed = auth.events.on("auth.failed", (event) => {
@@ -69,6 +117,8 @@ export default Plugin.define({
       if (data.timedOut) {
         notify("Could not refresh the YC token", "The browser sign-in was not completed in time")
       }
+      toldByEvents++
+      void refreshStatus()
     })
 
     // The quota above the warning threshold is reported by the footer indicator
@@ -120,27 +170,65 @@ export default Plugin.define({
     // is not repeated: when this part starts after the server part has sent it
     // (a new window, a reload of the plugin), the indicator would stay empty
     // until the next fetch. So the current snapshot is asked for as well, calmly.
-    let alive = true
+    // The state of the sign-in is asked for the same way.
+    void refreshStatus()
     void askUntil(() => auth.usage({}) as Promise<UsagePercentages | null>, { alive: () => alive }).then((snapshot) => {
       if (snapshot) setUsage({ primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent })
     })
 
-    // Persistent status in the footer: waiting for the browser login, or the
-    // usage snapshot once known (primary window % / weekly window %).
-    // Two claims: the home screen footer and the in-session prompt footer.
+    // Persistent status in the footer: waiting for the browser login, the
+    // indicator when there is no sign-in, or the usage snapshot once known
+    // (primary window % / weekly window %).
     // The colours are the theme's: `context.theme` gives the current theme,
     // and it is read on every render, so a change of theme reaches the indicator.
-    const renderStatus = () => {
+    const renderStatus = (withAdvice: boolean) => () => {
       const feedback = context.theme.text.feedback
       if (waiting()) return <text fg={feedback.warning.base}>YC[AUTH…]</text>
+      const absent = noSignIn()
+      if (absent !== undefined) {
+        const { indicator, advice } = NO_SIGN_IN[absent]
+        return (
+          <box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
+            <text fg={feedback.error.base} flexShrink={0}>
+              {indicator}
+            </text>
+            {withAdvice ? (
+              <text fg={feedback.error.muted} wrapMode="none" truncate flexShrink={1} minWidth={0}>
+                {advice}
+              </text>
+            ) : null}
+          </box>
+        )
+      }
       const u = usage()
       if (!u) return null
       return (
         <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
       )
     }
-    context.ui.slot({ append: "home.footer.status", render: renderStatus })
-    context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
+    // Three places, each with the room it has:
+    // - the footer of the home screen: the indicator and the short advice;
+    // - the footer under the prompt input: the indicator alone. That row is
+    //   shared with the location label and the hints of the keys, and about
+    //   20 columns are left for the plugin there in a terminal of 140;
+    // - the line above the prompt input inside a session (`session.composer.top`,
+    //   the whole width): the indicator and the whole sentence. It is a line of
+    //   its own and goes away with the state.
+    context.ui.slot({ append: "home.footer.status", render: renderStatus(true) })
+    context.ui.slot({ append: "prompt.footer.status", render: renderStatus(false) })
+    context.ui.slot({
+      append: "session.composer.top",
+      render() {
+        const absent = noSignIn()
+        if (absent === undefined || waiting()) return null
+        const feedback = context.theme.text.feedback
+        return (
+          <text fg={feedback.error.base}>
+            {NO_SIGN_IN[absent].indicator} {NO_SIGN_IN[absent].toast}
+          </text>
+        )
+      },
+    })
 
     // The windows. Each command serves two places: `/yc-…` in the prompt
     // and the command palette (Ctrl+P).

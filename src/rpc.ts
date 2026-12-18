@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import type { SignInState } from "./token.js"
 
 /**
  * Single source of truth for the "quota almost exhausted" threshold, shared
@@ -6,6 +7,15 @@ import { Rpc } from "@opencode/plugin/rpc"
  * (toast + footer color). Must stay in sync with nothing else.
  */
 export const QUOTA_WARN_PERCENT = 80
+
+/**
+ * A copy of an object without the fields that have no value. OpenCode rejects
+ * an event or an answer of a method whole when a field of the contract is
+ * present as `undefined`: the contract wants a value of the named type.
+ */
+export function withoutEmpty<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T
+}
 
 /**
  * What the `debug` method returns: the data of the `/yc-debug` window.
@@ -29,11 +39,14 @@ export interface DebugReport {
     readonly selected?: Readonly<Record<string, string>>
   }
   readonly token: {
-    readonly state: string
+    /** The state of the sign-in, as the server part names it. */
+    readonly state: SignInState
     readonly expiresAt?: number
     readonly refreshing: boolean
     /** The beginning of the token and its length; absent without a token. */
     readonly preview?: string
+    /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
+    readonly error?: string
   }
   readonly models: {
     readonly total: number
@@ -102,7 +115,7 @@ export const YandexAuth = Rpc.define({
       output: {
         type: "object",
         properties: {
-          state: { type: "string", enum: ["valid", "refreshing", "interactive", "expired", "missing", "failed"] },
+          state: { type: "string", enum: ["valid", "refreshing", "interactive", "signed-out", "expired", "missing", "failed"] },
           expiresAt: { type: "number" },
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
@@ -175,11 +188,16 @@ export const YandexAuth = Rpc.define({
           token: {
             type: "object",
             properties: {
-              state: { type: "string", enum: ["valid", "refreshing", "expired", "missing"] },
+              state: {
+                type: "string",
+                enum: ["valid", "refreshing", "interactive", "signed-out", "failed", "expired", "missing"],
+              },
               expiresAt: { type: "number" },
               refreshing: { type: "boolean" },
               /** The beginning of the token and its length; absent without a token. */
               preview: { type: "string" },
+              /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
+              error: { type: "string" },
             },
             required: ["state", "refreshing"],
             additionalProperties: false,
