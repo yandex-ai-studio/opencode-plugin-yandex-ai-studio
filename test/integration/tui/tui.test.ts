@@ -243,4 +243,25 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(tui.lines().some((text) => /\bYC\[SIGN IN\] Run \/yc-auth\b/.test(text))).toBe(true)
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
   }, TIMEOUT)
+
+  test("the window of attention is open while the browser waits; enter does nothing, Esc closes it and cancels the sign-in", async () => {
+      // The fake `yc` opens the "browser" and waits: without the cancel the plugin would wait a whole minute.
+      box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, interactiveTimeoutMs: 60_000 })
+      const ycLog = join(box.dir, "yc.log")
+      tui = startTui(box.env({ FAKE_YC_INTERACTIVE: "1", FAKE_YC_LOG: ycLog }), box.dir)
+      const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
+      expect(window.some((text) => /cancels the sign-in/.test(text))).toBe(true)
+
+      // The window has no key of its own: enter is pressed by habit too easily to cancel a sign-in.
+      tui.write("\r")
+      await Bun.sleep(1_500)
+      expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(true)
+
+      tui.write("\x1b")
+      await tui.waitFor("YC[SIGN IN]", 40_000)
+      // The window is gone, and the browser is no longer waited for.
+      expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+      expect(tui.lines().some((text) => /\bYC\[SIGN IN\] Run \/yc-auth\b/.test(text))).toBe(true)
+      expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
+    }, 120_000)
 })

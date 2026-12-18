@@ -9,6 +9,9 @@
  * - Dialogs are not drawn: a dialog builds the way to the clipboard of the
  *   desktop when it starts. The fake remembers what was asked to be shown and,
  *   when the dialog is closed, calls the close callback, as the host does.
+ *   A test that needs the component of a window to start (its keys are
+ *   registered when it starts) asks with `drawDialogs`: then every window
+ *   is drawn by the test renderer and disposed when it closes.
  * - Every event a test sends is checked against the contract of the plugin,
  *   the same way the host checks it.
  */
@@ -23,6 +26,8 @@ type ToastShown = Parameters<UI["toast"]["show"]>[0]
 type NotificationShown = Parameters<Plugin.Context["attention"]["notify"]>[0]
 type DialogOptions = Parameters<UI["dialog"]["set"]>[0]
 type EventName = keyof typeof YandexAuth.events
+/** What `testRender` gives: the test renderer with one component drawn in it. */
+type TestRenderer = Awaited<ReturnType<typeof testRender>>
 
 export interface FakeTuiContext {
   /** Every message the plugin showed, in order. */
@@ -47,6 +52,11 @@ export interface FakeTuiContext {
   dialogOpen(): boolean
   /** The size asked for the open window. */
   dialogSize(): DialogOptions["size"] | undefined
+  /**
+   * The text of the open window, one line per row without the empty margins;
+   * empty when no window is open or the windows are not drawn.
+   */
+  dialogText(): Promise<string[]>
   /** Closes the open window, as Esc does. */
   closeDialog(): void
   /** The indicator in the footer as text, for example "YC[29%/35%]"; empty when nothing is shown. */
@@ -71,7 +81,7 @@ const theme = {
   },
 } as const
 
-export function fakeTuiContext(): FakeTuiContext {
+export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTuiContext {
   const toasts: ToastShown[] = []
   const notifications: NotificationShown[] = []
   const answers: Record<string, (input: never) => unknown> = {}
@@ -79,8 +89,17 @@ export function fakeTuiContext(): FakeTuiContext {
   const slots = new Map<string, (input: never) => unknown>()
   const commands: { id?: string; slash?: { name: string }; run: (input?: string) => unknown }[] = []
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>()
-  let dialog: { onClose?: () => void } | undefined
+  let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer> } | undefined
   let dialogOptions: DialogOptions | undefined
+  /** Closes the window; the one drawn by the test renderer is disposed. */
+  const shut = () => {
+    const current = dialog
+    dialog = undefined
+    // The way OpenCode does it: the window closed by the plugin part itself
+    // reports its closing the same way as a window closed by the user.
+    current?.onClose?.()
+    void current?.drawn?.then((renderer) => renderer.dispose())
+  }
 
   const rpc = {
     events: {
@@ -120,15 +139,22 @@ export function fakeTuiContext(): FakeTuiContext {
         return () => {}
       },
       dialog: {
-        show: (_render: () => unknown, onClose?: () => void) => {
+        show: (render: () => unknown, onClose?: () => void) => {
+          // The way OpenCode does it when another window takes the place of the open one.
+          if (dialog !== undefined) shut()
           dialog = { onClose }
+          if (options.drawDialogs) {
+            dialog.drawn = testRender(() => render() as never, { width: 80, height: 12 }).then((renderer) => {
+              // The window may have been closed before the renderer was ready.
+              if (dialog?.onClose !== onClose) void renderer.dispose()
+              return renderer
+            })
+          }
         },
         set: (options: DialogOptions) => {
           dialogOptions = options
         },
-        clear: () => {
-          dialog = undefined
-        },
+        clear: shut,
       },
     },
     keymap: {
@@ -153,11 +179,23 @@ export function fakeTuiContext(): FakeTuiContext {
     },
     dialogOpen: () => dialog !== undefined,
     dialogSize: () => dialogOptions?.size,
-    closeDialog() {
-      const current = dialog
-      dialog = undefined
-      current?.onClose?.()
+    async dialogText() {
+      const renderer = await dialog?.drawn
+      if (renderer === undefined) return []
+      try {
+        await renderer.flush()
+        // The test renderer marks an empty cell with U+0A00.
+        return renderer
+          .captureCharFrame()
+          .replaceAll("\u0a00", " ")
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line !== "")
+      } finally {
+        await renderer.dispose()
+      }
     },
+    closeDialog: shut,
     async footer() {
       return this.slotText("home.footer.status")
     },

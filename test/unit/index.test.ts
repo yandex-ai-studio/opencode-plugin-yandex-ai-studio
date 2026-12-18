@@ -322,14 +322,21 @@ describe("setup()", () => {
     expect(consoleOutput.error.join("\n").match(/token refresh failed/g)).toHaveLength(1)
   })
 
-  test.skipIf(!POSIX)("after a failed attempt the background causes start no new one, and /yc-auth does", async () => {
+  test.skipIf(!POSIX)("with autologin off, after a failed attempt the background causes start no new one, and /yc-auth does", async () => {
     // The fake `yc` answers with no token: the attempt fails.
     process.env.FAKE_YC_TOKEN = ""
     const ycLog = join(temp, "yc-stopped.log")
     process.env.FAKE_YC_LOG = ycLog
     const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
     // The periodic check runs every 20 ms, so the test sees what it starts.
-    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, refreshIntervalMs: 20, subscriptionsEndpoint: null })
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      ycBin: FAKE_YC,
+      refreshIntervalMs: 20,
+      subscriptionsEndpoint: null,
+      autologin: false,
+    })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     expect(calls()).toBe(1)
     expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed" })
@@ -356,6 +363,41 @@ describe("setup()", () => {
     expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number) })
     expect(reports(context, "success")).toHaveLength(1)
     expect(settings(context).apiKey).toBe("t0ken-fresh-0123456789-abcdef")
+  })
+
+  test.skipIf(!POSIX)("by default a periodic check starts a new attempt after a failed one", async () => {
+    // The option `autologin` is on: the plugin goes on asking for a sign-in by
+    // itself, as it did before the option existed.
+    process.env.FAKE_YC_TOKEN = ""
+    const ycLog = join(temp, "yc-again.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, refreshIntervalMs: 20, subscriptionsEndpoint: null })
+    await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
+    await sleep(150)
+    expect(calls()).toBeGreaterThan(1)
+    // The state tells of the failure, except while a new attempt is running.
+    expect(["failed", "refreshing"]).toContain((await context.handlers.status(undefined as never) as { state: string }).state)
+  })
+
+  test.skipIf(!POSIX)("the method cancel stops the sign-in whose browser is open", async () => {
+    // The fake `yc` opens the "browser" and waits.
+    process.env.FAKE_YC_INTERACTIVE = "1"
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 })
+    await until("the browser", () => context.emitted.some((e) => e.name === "auth.waiting"))
+    // How long the browser sign-in may take comes with the state: the window of the interface part shows it.
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", timeoutMs: 60_000 })
+
+    expect(await context.handlers.cancel({} as never)).toEqual({ cancelled: true })
+    await until("the cancelled sign-in", () => context.emitted.filter((e) => e.name === "auth.failed").length > 0)
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out" })
+    const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
+    expect(failure.timedOut).toBe(false)
+    expect(failure.reason).toContain("cancelled")
+    expect(context.contractViolations).toEqual([])
+
+    // There is nothing left to cancel.
+    expect(await context.handlers.cancel({} as never)).toEqual({ cancelled: false })
   })
 
   test.skipIf(!POSIX)("a 401 from the listing forces a new `yc` login and retries with the fresh token", async () => {
