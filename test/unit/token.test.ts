@@ -8,6 +8,7 @@ import {
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
   redact,
+  SignInStoppedError,
   TokenManager,
   YcExitError,
   YcTimeoutError,
@@ -290,16 +291,123 @@ describe("TokenManager", () => {
     expect(JSON.stringify(logs)).toContain(redact(TOKEN))
   })
 
-  test("a failed refresh is retried on the next ensure()", async () => {
-    const { host } = fakeHost()
+  test("a failed attempt without a token stops the plugin: ensure() starts nothing, force() starts a new attempt", async () => {
+    const { host, events } = fakeHost()
     const { manager, yc } = managerWith(host)
     const first = manager.ensure()
     await until(() => yc.calls.length === 1)
-    yc.calls[0].child.closeAfter(7)
-    await first.catch(() => {})
-    const second = manager.ensure()
+    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
+    const err = (await first.catch((e: unknown) => e)) as YcExitError
+    expect(err.message).toContain("EWRONGPROFILE")
+
+    expect(manager.phase()).toBe("failed")
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "yc iam create-token exited with code 1: EWRONGPROFILE" })
+    // The event tells what to do.
+    expect(events).toEqual([
+      { type: "auth.failed", profile: undefined, reason: expect.stringContaining("/yc-auth"), timedOut: false },
+    ])
+    // The state is settled: a background cause starts no new attempt.
+    const second = manager.ensure().catch((e: unknown) => e)
+    expect(await second).toBeInstanceOf(SignInStoppedError)
+    expect((await second as SignInStoppedError).message).toContain("EWRONGPROFILE")
+    expect(await manager.renew().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(yc.calls).toHaveLength(1)
+    expect(manager.phase()).toBe("failed")
+
+    // The command /yc-auth starts a new attempt.
+    const third = manager.force()
     await until(() => yc.calls.length === 2)
     yc.calls[1].child.succeed(TOKEN)
-    expect((await second).token).toBe(TOKEN)
+    expect((await third).token).toBe(TOKEN)
+    expect(manager.phase()).toBe("valid")
+    expect(manager.failure()).toBeUndefined()
+  })
+
+  test("an unfinished browser login leaves the state signed-out with the reason", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    // The state while the browser is open.
+    await until(() => manager.phase() === "interactive")
+    await pending.catch(() => {})
+
+    expect(manager.phase()).toBe("signed-out")
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 0 s" })
+    // The new attempt, in a test of milliseconds.
+    const again = manager.force()
+    await until(() => yc.calls.length === 2)
+    yc.calls[1].child.succeed(TOKEN)
+    expect((await again).token).toBe(TOKEN)
+    expect(manager.phase()).toBe("valid")
+  })
+
+  test("a failure after the browser was opened is a signed-out state, whatever the exit code says", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+    yc.calls[0].child.closeAfter(1)
+    const err = (await pending.catch((e: unknown) => e)) as YcExitError
+    expect(err.interactive).toBe(true)
+    expect(err.message).toContain("/yc-auth")
+    expect(manager.phase()).toBe("signed-out")
+  })
+
+  test("a failure while a usable token is saved does not stop the plugin", async () => {
+    // A working sign-in is not lost to one failed check: the quiet refresh is retried as before.
+    const saved = freshToken()
+    const { host, store } = fakeHost(new Map([["iam-token", saved]]))
+    store.set("iam-token", saved)
+    const { manager, yc } = managerWith(host)
+    // /yc-auth discards the saved token and fails.
+    const forced = manager.force()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.closeAfter(1)
+    await forced.catch(() => {})
+    expect(manager.phase()).toBe("valid")
+    expect(manager.failure()).toBeUndefined()
+    expect(manager.peek()).toBe(saved.token)
+    // The next check needs no `yc`.
+    expect((await manager.ensure()).token).toBe(saved.token)
+    expect(yc.calls).toHaveLength(1)
+  })
+
+  test("while the plugin has stopped, a token signed in from another instance is taken from the storage", async () => {
+    const { host, store } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.closeAfter(1)
+    await pending.catch(() => {})
+    expect(manager.phase()).toBe("failed")
+
+    // Another window of OpenCode signed in: the token is shared through the storage.
+    store.set("iam-token", freshToken("t0ken-elsewhere-0123456789"))
+    const token = await manager.ensure()
+    expect(token.token).toBe("t0ken-elsewhere-0123456789")
+    expect(manager.phase()).toBe("valid")
+    expect(manager.failure()).toBeUndefined()
+    expect(yc.calls).toHaveLength(1)
+  })
+
+  test("the state of the sign-in follows the token and the attempt", async () => {
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    expect(manager.phase()).toBe("missing")
+
+    // An expired token that was never replaced.
+    const expired = managerWith(fakeHost().host, { initial: { token: "t0ken-old-0123456789", expiresAt: Date.now() - 1 } })
+    expect(expired.manager.phase()).toBe("expired")
+
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    expect(manager.phase()).toBe("refreshing")
+    yc.calls[0].child.succeed(TOKEN)
+    await pending
+    expect(manager.phase()).toBe("valid")
   })
 })

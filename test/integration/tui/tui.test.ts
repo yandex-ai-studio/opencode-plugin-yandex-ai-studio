@@ -5,6 +5,7 @@
  * server on 127.0.0.1, `yc` is a script, OpenCode gets its own directories.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
 import { CAN_RUN, startTui, type Tui } from "./helpers.js"
@@ -201,5 +202,45 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // The window has the numbers of its own refresh, so the event of that refresh has come and gone.
     await Bun.sleep(1_000)
     expect(screen.lines().some(aboutLimit)).toBe(false)
+  }, TIMEOUT)
+
+  test("without a sign-in the status line shows the indicator with the advice", async () => {
+    // The fake `yc` answers with no token: the attempt fails before any browser is asked for.
+    const ycLog = join(box.dir, "yc-failed.log")
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+    tui = startTui(box.env({ FAKE_YC_TOKEN: "", FAKE_YC_LOG: ycLog }), box.dir)
+    await tui.waitFor("YC[ERROR]")
+
+    // The home screen: the indicator and the advice; the quota is not shown without a sign-in.
+    // (The version of OpenCode stands at the right end of the row.)
+    expect(tui.lines().some((text) => /\bYC\[ERROR\] Run \/yc-auth\b/.test(text))).toBe(true)
+    expect(tui.lines().some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
+    // The plugin made one attempt; the status line stays until the state changes.
+    await Bun.sleep(1_500)
+    expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
+    expect(tui.lines().some((text) => text.includes("YC[ERROR]"))).toBe(true)
+
+    // Inside a session: a line of its own above the prompt input, and under the input the indicator
+    // alone, next to the hints of the keys (that row has no room for more).
+    tui.write("hello")
+    await Bun.sleep(300)
+    tui.write("\r")
+    await Bun.sleep(300)
+    tui.write("\r")
+    await tui.waitFor("YC[ERROR] Yandex AI Studio could not get a token. Run /yc-auth to try again.")
+    expect(tui.lines().some((text) => /^\s*YC\[ERROR\] Yandex AI Studio could not get a token\. Run \/yc-auth to try again\./.test(text))).toBe(true)
+    expect(tui.lines().some((text) => /\bYC\[ERROR\]\s+shift\+tab agents\s+ctrl\+p commands\b/.test(text))).toBe(true)
+  }, TIMEOUT)
+
+  test("a browser sign-in that is not completed in time leaves the advice to sign in", async () => {
+    // The fake `yc` opens the "browser" and waits; the plugin gives up after 4 seconds.
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, interactiveTimeoutMs: 4_000 })
+    tui = startTui(box.env({ FAKE_YC_INTERACTIVE: "1" }), box.dir)
+    // The event about the browser may be sent before the interface part runs, so
+    // the indicator of waiting is not looked for; the state after it is.
+    await tui.waitFor("YC[SIGN IN]", 40_000)
+
+    expect(tui.lines().some((text) => /\bYC\[SIGN IN\] Run \/yc-auth\b/.test(text))).toBe(true)
+    expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
   }, TIMEOUT)
 })

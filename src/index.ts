@@ -1,7 +1,7 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
-import { type UsageRefresh, YandexAuth } from "./rpc.js"
+import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import {
   cleanYcEnv,
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -10,7 +10,9 @@ import {
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
   redact,
+  SignInStoppedError,
   TokenManager,
+  type SignInState,
   type TokenState,
 } from "./token.js"
 
@@ -181,9 +183,9 @@ export default Plugin.define({
     let firstRoundDone = false
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
+
         const s = manager.status()
-        const state: string = tokenState()
-        const out: { state: string; profile?: string; expiresAt?: number } = { state }
+        const out: { state: SignInState; profile?: string; expiresAt?: number } = { state: manager.phase() }
         if (profile !== undefined) out.profile = profile
         if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
         return out
@@ -193,7 +195,7 @@ export default Plugin.define({
       refreshUsage: async (): Promise<UsageRefresh> => {
         await refreshUsage(true)
         const snapshot = usage.snapshot
-        if (snapshot !== undefined) return { usage: { ...snapshot, checkedAt: usage.checkedAt }, error: null }
+        if (snapshot !== undefined) return { usage: withoutEmpty({ ...snapshot, checkedAt: usage.checkedAt }), error: null }
         // Why there is no snapshot, when the plugin knows.
         const reason =
           usage.error ??
@@ -205,6 +207,7 @@ export default Plugin.define({
       debug: async () => {
         const status = manager.status()
         const token = manager.peek()
+        const failure = manager.failure()
         return {
           options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
           // The folder is the one thing here that is not an option: the plugin
@@ -215,10 +218,12 @@ export default Plugin.define({
             ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
           },
           token: {
-            state: tokenState(),
+            state: manager.phase(),
             refreshing: status.refreshing,
             ...(status.expiresAt !== undefined ? { expiresAt: status.expiresAt } : {}),
             ...(token !== undefined ? { preview: redact(token) } : {}),
+            // Why there is no sign-in, once the plugin has stopped asking for one.
+            ...(failure !== undefined ? { error: failure.reason } : {}),
           },
           models: {
             total: configured.length + inventory.models.length,
@@ -231,12 +236,6 @@ export default Plugin.define({
         }
       },
     })
-
-    /** The token state as the contract names it. */
-    const tokenState = (): "valid" | "refreshing" | "expired" | "missing" => {
-      const s = manager.status()
-      return s.refreshing ? "refreshing" : s.expired ? (s.expiresAt === undefined ? "missing" : "expired") : "valid"
-    }
 
     /** Report via a TUI toast (usage.report event), not a synthetic session
      * message: the report must never become a prompt the agent answers to. */
@@ -280,7 +279,13 @@ export default Plugin.define({
             // Public auth.waiting / auth.succeeded / auth.failed events.
             // The contract (`additionalProperties: false`) allows only the
             // event's own fields, so the lifecycle discriminator is not sent.
-            const { type: name, ...payload } = event
+            // A field without a value is not sent either: without the option
+            // `profile` it is `undefined`, and the contract wants a string.
+            // OpenCode rejects such an event whole, and the interface part
+            // would never learn that the browser is waiting or that the
+            // sign-in failed.
+            const { type: name, ...rest } = event
+            const payload = withoutEmpty(rest)
             if (name === "auth.waiting") announceLogin?.()
             await rpc.events.emit(
               name,
@@ -328,7 +333,7 @@ export default Plugin.define({
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
           usage.error = undefined
-          await rpc.events.emit("usage.updated", snapshot as never).catch(() => {})
+          await rpc.events.emit("usage.updated", withoutEmpty(snapshot) as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
           console.warn("yandex-ai-studio: usage fetch failed:", (err as Error).message)
@@ -405,7 +410,8 @@ export default Plugin.define({
             curated = await fetchCatalog()
           } catch (err) {
             if (!(err instanceof ApiHttpError) || (err.status !== 401 && err.status !== 403)) throw err
-            token = (await manager.force()).token
+            // A new token only while the plugin may still ask for a sign-in by itself.
+            token = (await manager.renew()).token
             currentToken = token
             curated = await fetchCatalog()
           }
@@ -545,6 +551,9 @@ export default Plugin.define({
           await ctx.provider.reload()
         })
         .catch((err: Error) => {
+          // Without a sign-in the plugin makes no attempt by itself: the
+          // periodic checks end here, and that is the settled state, not a failure to report.
+          if (err instanceof SignInStoppedError) return
           console.error("yandex-ai-studio: token refresh failed:", err.message)
         })
     // `yc` gives the folder in the background: the provider is already
@@ -642,12 +651,14 @@ export default Plugin.define({
       }
       try {
         // Joins the in-flight refresh (may be the 5-minute interactive flow).
+        // Without a sign-in the plugin starts no new attempt: the request is
+        // not retried, and the status line keeps the advice to run `/yc-auth`.
         await manager.ensure()
         await ctx.provider.reload()
         event.decision = { retry: true, delay: 500 }
       } catch (err) {
         event.decision = { retry: false }
-        console.error("yandex-ai-studio: refresh during retry failed:", (err as Error).message)
+        if (!(err instanceof SignInStoppedError)) console.error("yandex-ai-studio: refresh during retry failed:", (err as Error).message)
       }
     })
 

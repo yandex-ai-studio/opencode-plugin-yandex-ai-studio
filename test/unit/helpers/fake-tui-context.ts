@@ -51,6 +51,8 @@ export interface FakeTuiContext {
   closeDialog(): void
   /** The indicator in the footer as text, for example "YC[29%/35%]"; empty when nothing is shown. */
   footer(): Promise<string>
+  /** What a slot of the plugin shows as text: a path of a slot, for example `prompt.footer.status`. */
+  slotText(path: string): Promise<string>
   /** The object to pass to the interface part's `setup()`. */
   ctx(): Plugin.Context
 }
@@ -157,7 +159,11 @@ export function fakeTuiContext(): FakeTuiContext {
       current?.onClose?.()
     },
     async footer() {
-      const render = slots.get("home.footer.status")
+      return this.slotText("home.footer.status")
+    },
+    /** What a slot of the status line shows, drawn by the test renderer. */
+    async slotText(path: string) {
+      const render = slots.get(path)
       const setup = await testRender(() => (render?.({} as never) ?? null) as never, { width: 80, height: 1 })
       try {
         await setup.flush()

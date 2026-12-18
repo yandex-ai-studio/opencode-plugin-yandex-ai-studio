@@ -33,6 +33,33 @@ export function footerText(usage: UsagePercentages): string {
   return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`
 }
 
+/** The two states without a sign-in: the browser sign-in was not completed, or the attempt broke before the browser. */
+export type NoSignIn = "signed-out" | "failed"
+
+/**
+ * The plugin without a sign-in: the browser sign-in was not completed, or the
+ * attempt broke before the browser.
+ *
+ * - `indicator`: what the status line shows, in red.
+ * - `advice`: next to the indicator where there is room (the footer of the
+ *   home screen). One command on purpose: the row is shared with other
+ *   things, and a longer text is cut in the middle there.
+ * - `toast`: the whole sentence, as a toast once when the state begins, and as
+ *   a line of its own above the prompt input inside a session.
+ */
+export const NO_SIGN_IN: Record<NoSignIn, { readonly indicator: string; readonly advice: string; readonly toast: string }> = {
+  "signed-out": {
+    indicator: "YC[SIGN IN]",
+    advice: "Run /yc-auth",
+    toast: "Yandex AI Studio is not signed in. Run /yc-auth to sign in.",
+  },
+  failed: {
+    indicator: "YC[ERROR]",
+    advice: "Run /yc-auth",
+    toast: "Yandex AI Studio could not get a token. Run /yc-auth to try again.",
+  },
+}
+
 /** The kinds of feedback the theme of OpenCode has colours for (the kinds of the toasts). */
 export type Feedback = "success" | "warning" | "error"
 
@@ -164,8 +191,12 @@ const row = (label: string, text: string, feedback?: Feedback): WindowLine => ({
 const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
   valid: { text: "valid", feedback: "success" },
   refreshing: { text: "refreshing", feedback: "warning" },
+  interactive: { text: "waiting for the sign-in in the browser", feedback: "warning" },
   expired: { text: "expired", feedback: "error" },
   missing: { text: "missing", feedback: "error" },
+  // The plugin makes no attempt of its own from these two: `/yc-auth` or a new start of OpenCode.
+  "signed-out": { text: "signed out", feedback: "error" },
+  failed: { text: "failed", feedback: "error" },
 }
 const TOKEN_STATE_DEFAULT = { text: "unknown", feedback: "warning" as Feedback }
 const FOLDER_SOURCE: Record<string, string> = { option: "from the options", yc: "from the yc profile", subscriptions: "from the subscription" }
@@ -232,6 +263,8 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
         ]),
     heading("Token"),
     row("State", state.text, state.feedback),
+    // Why there is no sign-in, whole: the output of `yc` may be several lines, kept here as one.
+    ...(token.error !== undefined ? [row("Error", token.error.replace(/\s+/g, " ").trim(), "error")] : []),
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
     ...(token.preview !== undefined ? [row("Token", token.preview)] : []),
     heading("Models"),

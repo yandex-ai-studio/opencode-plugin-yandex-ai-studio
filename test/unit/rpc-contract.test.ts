@@ -62,6 +62,8 @@ describe("YandexAuth contract", () => {
     const status = method("status").output as Schema
     expect(validateSchema(status, { state: "missing" })).toEqual([])
     expect(validateSchema(status, { state: "valid", expiresAt: 1, profile: "sandbox" })).toEqual([])
+    // The two states without a sign-in are part of the contract; the first was never sent before.
+    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state })).toEqual([])
     expect(validateSchema(status, { state: "ready" })).not.toEqual([])
     const usage = method("usage").output as Schema
     expect(validateSchema(usage, null)).toEqual([])
@@ -118,7 +120,13 @@ describe("YandexAuth contract", () => {
     const { subscription: _subscription, ...withoutSubscription } = full
     expect(validateSchema(debug, withoutSubscription)).not.toEqual([])
     expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
-    expect(validateSchema(debug, { ...full, token: { ...full.token, state: "failed" } })).not.toEqual([])
+    // The states without a sign-in come with the reason, in full.
+    for (const state of ["interactive", "signed-out", "failed"]) {
+      expect(validateSchema(debug, { ...full, token: { state, refreshing: false, error: "yc exited with code 1" } })).toEqual([])
+    }
+    // A state that does not exist, and a reason that is not text.
+    expect(validateSchema(debug, { ...full, token: { ...full.token, state: "unknown" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, token: { ...full.token, error: { code: 1 } } })).not.toEqual([])
     expect(validateSchema(debug, { ...full, settings: {} })).not.toEqual([])
     const { usage: _usage, ...withoutUsage } = full
     expect(validateSchema(debug, withoutUsage)).not.toEqual([])
