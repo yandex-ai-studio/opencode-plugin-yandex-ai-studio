@@ -79,6 +79,14 @@ export interface SignInFailure {
   readonly reason: string
 }
 
+/**
+ * How many browser sign-ins in a row may end without a sign-in before the
+ * plugin stops asking by itself, even with `autologin` on. Only attempts
+ * that opened the browser are counted: they are the ones that bother the
+ * user. The count lives in memory, so a new start of OpenCode begins again.
+ */
+export const SIGN_IN_ATTEMPTS_LIMIT = 3
+
 /** The plugin does not ask for a sign-in by itself: `/yc-auth` or a new start of OpenCode starts a new attempt. */
 export class SignInStoppedError extends Error {
   constructor(readonly failure: SignInFailure) {
@@ -99,6 +107,11 @@ interface YcFailure {
 /** `err` is one of the three errors a run of `yc` ends with. */
 function isYcFailure(err: unknown): err is YcFailure {
   return err instanceof YcTimeoutError || err instanceof YcExitError || err instanceof YcCancelledError
+}
+
+/** The text as one finished sentence, so that another one can follow it. */
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`
 }
 
 /** `yc` was killed because it did not produce a token in time. */
@@ -239,6 +252,11 @@ export class TokenManager {
    * It lives in memory on purpose: a new start tries to sign in again.
    */
   private stopped: SignInFailure | undefined
+  /**
+   * Browser sign-ins in a row that ended without a sign-in. Once there are
+   * `SIGN_IN_ATTEMPTS_LIMIT`, the plugin asks no more by itself.
+   */
+  private browserFailures = 0
   /** True while the running `yc` has opened the browser. */
   private browserOpen = false
   /** Stops the running `yc` while its browser is open; undefined otherwise. */
@@ -281,21 +299,28 @@ export class TokenManager {
    * competing browser tabs).
    *
    * Once an attempt has failed without a token, this starts another one only
-   * while `autologin` is on. Otherwise it throws `SignInStoppedError`, and
-   * only `force()` starts a new attempt.
+   * while the plugin asks for a sign-in by itself (`autologin` is on and
+   * fewer than `SIGN_IN_ATTEMPTS_LIMIT` browser sign-ins in a row ended
+   * without one). Otherwise it throws `SignInStoppedError`, and only
+   * `force()` starts a new attempt.
    */
   async ensure(): Promise<TokenState> {
     if (this.isValid()) return this.state!
-    if (this.stopped !== undefined && !this.autologin) return this.pickUpOrStop()
+    if (this.stopped !== undefined && !this.asksByItself()) return this.pickUpOrStop()
     this.inflight ??= this.doEnsure().finally(() => {
       this.inflight = undefined
     })
     return this.inflight
   }
 
-  /** Force a refresh even when the cache is still valid. Starts a new attempt after a failure. */
+  /**
+   * Force a refresh even when the cache is still valid. Starts a new attempt
+   * after a failure, and it is the user's doing: the count of the browser
+   * sign-ins that ended without one starts again.
+   */
   async force(): Promise<TokenState> {
     this.stopped = undefined
+    this.browserFailures = 0
     this.state = undefined
     // The stored token may be the stale one we are rejecting right now:
     // skip the storage fallback once so ensure() really calls `yc`.
@@ -306,12 +331,17 @@ export class TokenManager {
   /**
    * A forced refresh for a token the API has just rejected. Unlike `force()`
    * it does not start an attempt once the plugin has stopped asking for a
-   * sign-in by itself (`autologin` is off): the answer 401 is then only a
-   * consequence of having no token.
+   * sign-in by itself: the answer 401 is then only a consequence of having
+   * no token.
    */
   async renew(): Promise<TokenState> {
-    if (this.stopped !== undefined && !this.autologin) return this.pickUpOrStop()
+    if (this.stopped !== undefined && !this.asksByItself()) return this.pickUpOrStop()
     return this.force()
+  }
+
+  /** Whether the plugin goes on asking for a sign-in by itself after a failed attempt. */
+  private asksByItself(): boolean {
+    return this.autologin && this.browserFailures < SIGN_IN_ATTEMPTS_LIMIT
   }
 
   /**
@@ -356,6 +386,7 @@ export class TokenManager {
     if (stored?.token && this.isValid(stored)) {
       this.state = stored
       this.stopped = undefined
+      this.browserFailures = 0
       this.host.log("token picked up from storage: signed in from another instance", { expiresAt: stored.expiresAt })
       return stored
     }
@@ -428,6 +459,7 @@ export class TokenManager {
       await this.host.save(this.state)
       this.lastError = undefined
       this.stopped = undefined
+      this.browserFailures = 0
       this.host.log("token refreshed", { expiresAt: this.state.expiresAt })
       await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
       return this.state
@@ -446,9 +478,10 @@ export class TokenManager {
    * the attempt is remembered as the failure of the sign-in: the state
    * becomes `signed-out` or `failed`. Whether the background causes (the
    * periodic check, an answer 401) then ask for a sign-in again is decided
-   * by `autologin`. While a token can still be used, the quiet refresh goes
-   * on being retried as before, so a working sign-in is never lost to one
-   * failure.
+   * by `autologin` and by the count of the browser sign-ins that ended
+   * without one (`asksByItself()`). While a token can still be used, the
+   * quiet refresh goes on being retried as before, so a working sign-in is
+   * never lost to one failure.
    */
   private async fail(err: Error): Promise<never> {
     const stored = await this.host.load().catch(() => undefined)
@@ -457,9 +490,20 @@ export class TokenManager {
       // A forced refresh discarded the token and failed: take the saved one back.
       this.state ??= usable
     } else {
+      // Only a browser sign-in counts: an attempt that broke before the
+      // browser did not ask the user for anything.
+      const interactive = isYcFailure(err) && err.interactive
+      if (interactive) this.browserFailures++
       this.stopped = {
-        kind: isYcFailure(err) && err.interactive ? "signed-out" : "failed",
-        reason: isYcFailure(err) ? err.detail : err.message,
+        kind: interactive ? "signed-out" : "failed",
+        reason:
+          // With `autologin` on, only the count can make the plugin stop
+          // asking by itself: then the reason says how to try again.
+          interactive && this.autologin && !this.asksByItself()
+            ? `${sentence(err.detail)} The browser sign-in did not end in a sign-in ${SIGN_IN_ATTEMPTS_LIMIT} times in a row: the plugin will not ask for a sign-in by itself again. Run the /yc-auth command, or start opencode again.`
+            : isYcFailure(err)
+              ? err.detail
+              : err.message,
       }
     }
     this.lastError = err

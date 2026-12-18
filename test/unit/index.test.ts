@@ -380,6 +380,35 @@ describe("setup()", () => {
     expect(["failed", "refreshing"]).toContain((await context.handlers.status(undefined as never) as { state: string }).state)
   })
 
+  test.skipIf(!POSIX)("after three browser sign-ins in a row the plugin asks no more by itself, and /yc-auth asks again", async () => {
+    // The fake `yc` opens the "browser" every time; the plugin gives up on each after a moment.
+    process.env.FAKE_YC_INTERACTIVE = "1"
+    const ycLog = join(temp, "yc-attempts.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      ycBin: FAKE_YC,
+      refreshIntervalMs: 20,
+      subscriptionsEndpoint: null,
+      quietTimeoutMs: 60,
+      interactiveTimeoutMs: 60,
+    })
+    await until("three attempts", () => context.emitted.filter((e) => e.name === "auth.failed").length >= 3)
+    // The periodic check runs every 20 ms: were the plugin still asking, there would be more calls.
+    await sleep(400)
+    expect(calls()).toBe(3)
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out" })
+    const debug = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(debug.token.error).toContain("3 times in a row")
+    expect(debug.token.error).toContain("/yc-auth")
+
+    // The user asks: a new attempt, and the count starts again.
+    void context.commands.get("yc-auth")!()
+    await until("the fourth attempt", () => calls() >= 4)
+  })
+
   test.skipIf(!POSIX)("the method cancel stops the sign-in whose browser is open", async () => {
     // The fake `yc` opens the "browser" and waits.
     process.env.FAKE_YC_INTERACTIVE = "1"

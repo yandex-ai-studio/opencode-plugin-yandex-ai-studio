@@ -64,6 +64,7 @@
   Рамка у окон `/yc-debug` и `/yc-usage` общая — `Window` в `src/tui/window.tsx`; правка рамки задевает оба окна.
 
   Если окно меняется, править вместе: `debugLines` и `debugText` в `src/tui/text.ts`, контракт метода `debug` и тип `DebugReport` в `src/rpc.ts`, обработчик в `src/index.ts`, тесты (`test/unit/tui-text.test.ts`, `test/unit/rpc-contract.test.ts`, `test/unit/index.test.ts`, `test/integration/tui/tui.test.ts`) и описание в `README.md` и `ARCHITECTURE.md`.
+- Предел браузерных попыток входа — единая константа `SIGN_IN_ATTEMPTS_LIMIT` (`src/token.ts`), счётчик в памяти менеджера токенов. Считаются только попытки, при которых открывался браузер; сбрасывают счётчик успешный вход, `force()` (команда `/yc-auth`) и новый запуск OpenCode. Новое состояние входа это не добавляет: состояние остаётся `signed-out`, а о пределе говорит причина (`token.error`).
 - Не логировать IAM-токен целиком — только `token.slice(0, 6)…` (`redact()` в `src/token.ts`).
 - Все внешние ошибки с HTTP-статусом — `ApiHttpError` (`src/models.ts`), ветвления по статусу, не по тексту сообщения.
 - Порог предупреждения квоты — единая константа `QUOTA_WARN_PERCENT` (`src/rpc.ts`).
