@@ -333,6 +333,30 @@ describe("the interface part of the plugin", () => {
       expect(await fake.slotText("prompt.footer.status")).toBe("")
     })
 
+    test("on the home screen the sentence is the bottom line of the screen", async () => {
+      const { answers, change } = withStatus("signed-out")
+      await restart(answers)
+      await indicatorShown()
+
+      // The line is placed before the footer of the home screen, which the host draws itself.
+      // The places around the row under the prompt input are not used: they lie inside that row.
+      expect(fake.placement("home.footer")).toBe("before")
+      expect(fake.placement("prompt.footer")).toBeUndefined()
+      expect(fake.placement("prompt.footer.status")).toBe("append")
+      expect(await fake.slotText("home.footer")).toBe("Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+      // The indicator stays in its own row, once.
+      expect(await fake.slotText("prompt.footer.status")).toBe("YC[SIGN IN]")
+
+      // The other state has its own sentence, and a sign-in takes the line away.
+      change("failed")
+      fake.emit("auth.failed", { reason: "yc is not installed", timedOut: false })
+      expect(await fake.slotText("home.footer")).toBe("Yandex AI Studio could not get a token. Run /yc-auth to try again.")
+      change("valid")
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      await Bun.sleep(30)
+      expect(await fake.slotText("home.footer")).toBe("")
+    })
+
     test("a failed attempt: another indicator and another toast", async () => {
       const { answers } = withStatus("failed")
       await restart(answers)

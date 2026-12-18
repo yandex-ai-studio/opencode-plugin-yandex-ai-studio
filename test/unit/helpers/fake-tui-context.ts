@@ -62,6 +62,7 @@ export interface FakeTuiContext {
   /** The row under the prompt input as text, for example "YC[29%/35%]"; empty when nothing is shown. */
   promptFooter(): Promise<string>
   /** What a slot of the plugin shows as text: a path of a slot, for example `prompt.footer.status`. */
+  placement(path: string): string | undefined
   slotText(path: string): Promise<string>
   /** The object to pass to the interface part's `setup()`. */
   ctx(): Plugin.Context
@@ -87,6 +88,8 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
   const answers: Record<string, (input: never) => unknown> = {}
   const contractViolations: string[] = []
   const slots = new Map<string, (input: never) => unknown>()
+  /** How the plugin claimed each path: `append` or `before`. */
+  const placements = new Map<string, string>()
   const commands: { id?: string; slash?: { name: string }; run: (input?: string) => unknown }[] = []
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>()
   let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer> } | undefined
@@ -134,8 +137,14 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
           toasts.push(options)
         },
       },
-      slot: (claim: { append?: string; render: (input: never) => unknown }) => {
-        if (claim.append !== undefined) slots.set(claim.append, claim.render)
+      slot: (claim: { append?: string; before?: string; render: (input: never) => unknown }) => {
+        // One render per path is enough for the tests: the plugin claims every
+        // path once.
+        const path = claim.append ?? claim.before
+        if (path !== undefined) {
+          slots.set(path, claim.render)
+          placements.set(path, claim.append !== undefined ? "append" : "before")
+        }
         return () => {}
       },
       dialog: {
@@ -198,6 +207,10 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
     closeDialog: shut,
     async promptFooter() {
       return this.slotText("prompt.footer.status")
+    },
+    /** How the plugin claimed the path: `append`, `before`, or undefined when it did not. */
+    placement(path: string): string | undefined {
+      return placements.get(path)
     },
     /** What a slot of the status line shows, drawn by the test renderer. */
     async slotText(path: string) {

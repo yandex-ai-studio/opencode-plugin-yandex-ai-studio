@@ -217,6 +217,11 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(tui.lines().filter((text) => text.includes("YC[ERROR]"))).toHaveLength(1)
     expect(tui.lines().some((text) => /\bYC\[ERROR\] Run \/yc-auth\b/.test(text))).toBe(false)
     expect(tui.lines().some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
+    // The sentence is a line of the plugin's own at the bottom of the screen; it does not share the row
+    // of the indicator, which keeps its width there.
+    const sentence = tui.lines().find((text) => text.startsWith("Yandex AI Studio could not get a token."))
+    expect(sentence?.endsWith("Run /yc-auth to try again.")).toBe(true)
+    expect(tui.lines().find((text) => text.includes("YC[ERROR]"))?.includes("shift+tab agents")).toBe(true)
     // The plugin made one attempt; the status line stays until the state changes.
     await Bun.sleep(1_500)
     expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
