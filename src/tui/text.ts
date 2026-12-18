@@ -70,22 +70,18 @@ export type NoSignIn = "signed-out" | "failed"
  * The plugin without a sign-in: the browser sign-in was not completed, or the
  * attempt broke before the browser.
  *
- * - `indicator`: what the status line shows, in red.
- * - `advice`: next to the indicator where there is room (the footer of the
- *   home screen). One command on purpose: the row is shared with other
- *   things, and a longer text is cut in the middle there.
+ * - `indicator`: what the row under the prompt input shows, in red. The row
+ *   is shared with other things, so there is room for the indicator alone.
  * - `toast`: the whole sentence, as a toast once when the state begins, and as
  *   a line of its own above the prompt input inside a session.
  */
-export const NO_SIGN_IN: Record<NoSignIn, { readonly indicator: string; readonly advice: string; readonly toast: string }> = {
+export const NO_SIGN_IN: Record<NoSignIn, { readonly indicator: string; readonly toast: string }> = {
   "signed-out": {
     indicator: "YC[SIGN IN]",
-    advice: "Run /yc-auth",
     toast: "Yandex AI Studio is not signed in. Run /yc-auth to sign in.",
   },
   failed: {
     indicator: "YC[ERROR]",
-    advice: "Run /yc-auth",
     toast: "Yandex AI Studio could not get a token. Run /yc-auth to try again.",
   },
 }
