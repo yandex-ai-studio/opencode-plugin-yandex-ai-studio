@@ -343,14 +343,16 @@ describe("the interface part of the plugin", () => {
       expect(fake.placement("home.footer")).toBe("before")
       expect(fake.placement("prompt.footer")).toBeUndefined()
       expect(fake.placement("prompt.footer.status")).toBe("append")
-      expect(await fake.slotText("home.footer")).toBe("Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+      // Centred on the line: free space on both sides of the sentence, and it keeps to one line.
+      const homeLine = await fake.slotText("home.footer")
+      expect(homeLine).toMatch(/^ +Yandex AI Studio is not signed in\. Run \/yc-auth to sign in\. *$/)
       // The indicator stays in its own row, once.
       expect(await fake.slotText("prompt.footer.status")).toBe("YC[SIGN IN]")
 
       // The other state has its own sentence, and a sign-in takes the line away.
       change("failed")
       fake.emit("auth.failed", { reason: "yc is not installed", timedOut: false })
-      expect(await fake.slotText("home.footer")).toBe("Yandex AI Studio could not get a token. Run /yc-auth to try again.")
+      expect(await fake.slotText("home.footer")).toMatch(/^ +Yandex AI Studio could not get a token\. Run \/yc-auth to try again\. *$/)
       change("valid")
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
       await Bun.sleep(30)

@@ -219,8 +219,14 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(tui.lines().some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
     // The sentence is a line of the plugin's own at the bottom of the screen; it does not share the row
     // of the indicator, which keeps its width there.
-    const sentence = tui.lines().find((text) => text.startsWith("Yandex AI Studio could not get a token."))
-    expect(sentence?.endsWith("Run /yc-auth to try again.")).toBe(true)
+    const sentence = tui.lines().find((text) => text.trimStart().startsWith("Yandex AI Studio could not get a token."))
+    expect(sentence?.trimEnd().endsWith("Run /yc-auth to try again.")).toBe(true)
+    // The sentence is centred on the axis of the prompt input: the middle of the line of the sentence
+    // is the middle of the bottom border of the input (the row of `▀` right above the row of the indicator).
+    const border = tui.lines().find((text) => text.includes("╹▀▀"))
+    if (sentence === undefined || border === undefined) throw new Error("no sentence or no border of the input")
+    const middle = (text: string) => (text.length - text.trimStart().length + text.trimEnd().length) / 2
+    expect(Math.abs(middle(sentence) - middle(border))).toBeLessThanOrEqual(1)
     expect(tui.lines().find((text) => text.includes("YC[ERROR]"))?.includes("shift+tab agents")).toBe(true)
     // The plugin made one attempt; the status line stays until the state changes.
     await Bun.sleep(1_500)

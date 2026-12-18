@@ -246,7 +246,7 @@ export default Plugin.define({
       if (!u) return null
       return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
     }
-    // Two places, each with the room it has:
+    // Three places, each with the room it has:
     // - the row under the prompt input (`prompt.footer.status`): the indicator
     //   alone. OpenCode draws that row on the home screen and inside a
     //   session alike, and it is shared with the location label and the hints
@@ -255,12 +255,13 @@ export default Plugin.define({
     //   is not used on purpose: it showed the same indicator a second time;
     // - the bottom line of the home screen (`home.footer`, placed before it):
     //   the whole sentence without the indicator, which stands in the row
-    //   under the prompt input. It is the only place on the home screen where
-    //   a line of the plugin's own fits: the places around the row under the
-    //   prompt input all lie inside that row (`prompt.footer` and everything
-    //   under it), so a sentence there squeezes the indicator and the hints
-    //   of the keys into several narrow lines. The slot is published by the
-    //   home screen only, so the line is never shown inside a session;
+    //   under the prompt input, centred like the input itself. It is the only
+    //   place on the home screen where a line of the plugin's own fits: the
+    //   places around the row under the prompt input all lie inside that row
+    //   (`prompt.footer` and everything under it), so a sentence there squeezes
+    //   the indicator and the hints of the keys into several narrow lines.
+    //   The slot is published by the home screen only, so the line is never
+    //   shown inside a session;
     // - the line above the prompt input inside a session (`session.composer.top`,
     //   the whole width): the indicator and the whole sentence, indented like the
     //   messages of the session (`MESSAGE_INDENT`). It is a line of its own
@@ -271,7 +272,16 @@ export default Plugin.define({
       render() {
         const absent = noSignIn()
         if (absent === undefined || waiting()) return null
-        return <text fg={context.theme.text.feedback.error.base}>{NO_SIGN_IN[absent].toast}</text>
+        // Centred like the prompt input of the home screen: the text takes
+        // the whole width of the line and is aligned to its middle, so the
+        // sentence stands on the axis of the input at any width of the
+        // terminal. (A box with `justifyContent="center"` does not do it:
+        // in this place the box gets only the width of its content.)
+        return (
+          <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
+            {NO_SIGN_IN[absent].toast}
+          </text>
+        )
       },
     })
     context.ui.slot({
