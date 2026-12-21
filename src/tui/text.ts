@@ -282,6 +282,11 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     ...(entries.length === 0
       ? [row("", "none: the plugin runs with its default values")]
       : entries.map(([name, value]) => row(name, optionText(value)))),
+    // A key of the config that is not an option of this version does nothing:
+    // it may be a misspelt name or an option that was removed.
+    ...(report.unknownOptions !== undefined && report.unknownOptions.length > 0
+      ? [row("Ignored", `options this version does not read: ${report.unknownOptions.join(", ")}`, "warning")]
+      : []),
     heading("Subscription Info"),
     // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
     ...(folder !== null

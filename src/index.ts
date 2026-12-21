@@ -70,6 +70,36 @@ const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
 const FIRST_LISTING_WAIT_MS = 5_000
 
 const STORAGE_KEY = "iam-token"
+
+/**
+ * The name of every option the plugin reads. The window of `/yc-debug` uses
+ * the list to tell the keys that are set in the config but are not read by
+ * this version: a misspelt name, or an option that was removed. The type
+ * check fails to compile when an option is added to `Options` without
+ * being named here, or is named here without being an option.
+ */
+export const OPTION_NAMES = [
+  "profile",
+  "baseURL",
+  "providerID",
+  "providerName",
+  "folderId",
+  "ycBin",
+  "codexModelsEndpoint",
+  "modelsCacheMs",
+  "usageEndpoint",
+  "subscriptionsEndpoint",
+  "models",
+  "refreshIntervalMs",
+  "quietTimeoutMs",
+  "interactiveTimeoutMs",
+  "tokenTtlMs",
+  "safetyMs",
+  "autologin",
+] as const satisfies readonly (keyof Options)[]
+type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
+const everyOptionIsNamed: EveryOptionIsNamed = true
+void everyOptionIsNamed
 /**
  * The model list of the previous run. A plugin reload does not wait for
  * `setup()`, and the API has not answered yet when the new instance registers
@@ -160,6 +190,13 @@ export default Plugin.define({
   id: "yandex-ai-studio",
   async setup(ctx) {
     const o = (ctx.options ?? {}) as Options
+    // A key of the config that is not an option of this version is ignored;
+    // it is said in the log once and shown in the window of `/yc-debug`.
+    const unknownOptions = Object.entries(o)
+      .filter(([name, value]) => value !== undefined && !OPTION_NAMES.includes(name as never))
+      .map(([name]) => name)
+      .sort()
+    if (unknownOptions.length > 0) console.warn("yandex-ai-studio: options this version does not read:", unknownOptions.join(", "))
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
@@ -220,7 +257,10 @@ export default Plugin.define({
         const token = manager.peek()
         const failure = manager.failure()
         return {
-          options: Object.fromEntries(Object.entries(o).filter(([, value]) => value !== undefined)),
+          // The options of this version that are set. The keys that are not
+          // read stand apart, so that they are not taken for working options.
+          options: Object.fromEntries(Object.entries(o).filter(([name, value]) => value !== undefined && OPTION_NAMES.includes(name as never))),
+          ...(unknownOptions.length > 0 ? { unknownOptions } : {}),
           // The folder is the one thing here that is not an option: the plugin
           // finds it in the profile of `yc` or in the subscriptions.
           subscription: {

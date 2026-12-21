@@ -26,6 +26,12 @@ export function withoutEmpty<T extends object>(value: T): T {
 export interface DebugReport {
   /** The plugin options that are set, by name. */
   readonly options: Record<string, unknown>
+  /**
+   * The names of the keys that are set in the config but are not options
+   * of this version (a misspelt name, or an option that was removed);
+   * absent when there are none.
+   */
+  readonly unknownOptions?: readonly string[]
   /** The folder the plugin works with, and the subscription it comes from. */
   readonly subscription: {
     /** `null` while the folder is not found. */
@@ -179,6 +185,11 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** The plugin options that are set, by name. */
           options: { type: "object", additionalProperties: true },
+          /**
+           * The names of the keys that are set in the config but are not
+           * options of this version; absent when there are none.
+           */
+          unknownOptions: { type: "array", items: { type: "string" } },
           /** The folder the plugin works with, and the subscription it comes from. */
           subscription: {
             type: "object",
