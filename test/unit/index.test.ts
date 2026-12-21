@@ -644,7 +644,6 @@ describe("the debug method", () => {
       ycBin: join(temp, "no-yc-here"),
       usageEndpoint: null,
       codexModelsEndpoint: null,
-      modelsEndpoint: null,
     })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
