@@ -6,6 +6,12 @@
 //   demo.sh signed-out   `yc` opens the "browser" and waits 5 seconds: YC[AUTH…], then "signed out" (YC[SIGN IN])
 //   demo.sh valid        `yc` gives a token: the usual look with the quota
 //
+// The modes below differ in what the window of `/yc-debug` shows:
+//   demo.sh subscriptions   the folder is not set: it is found in the subscriptions
+//   demo.sh no-folder       no folder at all: "not found" in the window
+//   demo.sh quota-limit     the quota is exhausted: the windows in red
+//   demo.sh no-models       the model catalog does not answer: the list is empty
+//
 // What the copy shows is checked by demo.test.ts, started by hand:
 //   node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
 import { spawn } from "node:child_process"
@@ -13,32 +19,95 @@ import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { FAKE_YC, FOLDER, REPO, TOKEN, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
 
-export type Mode = "failed" | "signed-out" | "valid"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models"
 
-export const MODES: Record<Mode, { title: string; options: Record<string, unknown>; env: Record<string, string> }> = {
+interface ModeSetup {
+  title: string
+  /** The options of the plugin, as they would be in the configuration. */
+  options: Record<string, unknown>
+  env: Record<string, string>
+  /** Answers of the fake AI Studio that differ from the usual ones, by path. */
+  answers?: Record<string, () => Response>
+}
+
+const WITH_TOKEN = { FAKE_YC_TOKEN: TOKEN }
+
+export const MODES: Record<Mode, ModeSetup> = {
   failed: {
     title: "yc gives no token: the sign-in state is failed",
-    options: {},
+    options: { folderId: FOLDER },
     env: { FAKE_YC_TOKEN: "" },
   },
   "signed-out": {
     title: "yc opens the browser and the sign-in is not completed: the state is signed out",
-    options: { interactiveTimeoutMs: 5_000 },
+    options: { folderId: FOLDER, interactiveTimeoutMs: 5_000 },
     env: { FAKE_YC_INTERACTIVE: "1" },
   },
   valid: {
     title: "yc gives a token: the usual look",
+    options: { folderId: FOLDER },
+    env: WITH_TOKEN,
+  },
+  subscriptions: {
+    title: "the folder is not set and is found in the subscriptions",
     options: {},
-    env: { FAKE_YC_TOKEN: TOKEN },
+    env: WITH_TOKEN,
+  },
+  "no-folder": {
+    title: "no folder: there are no subscriptions, and it is not set",
+    options: {},
+    env: WITH_TOKEN,
+    answers: {
+      "/v1/subscriptions": () => Response.json({ subscriptions: [] }),
+    },
+  },
+  "quota-limit": {
+    title: "the quota is exhausted: the windows of the quota are used up",
+    options: { folderId: FOLDER },
+    env: WITH_TOKEN,
+    answers: {
+      "/v1/api/codex/usage": () =>
+        Response.json({
+          plan_type: "pro",
+          rate_limit: {
+            allowed: false,
+            limit_reached: true,
+            primary_window: {
+              used_percent: 100,
+              limit_window_seconds: 18000,
+              reset_after_seconds: 1800,
+              reset_at: Date.now() / 1000 + 1800,
+            },
+            secondary_window: {
+              used_percent: 92,
+              limit_window_seconds: 604800,
+              reset_after_seconds: 302400,
+              reset_at: Date.now() / 1000 + 302400,
+            },
+          },
+        }),
+    },
+  },
+  "no-models": {
+    title: "the model catalog does not answer: only the models from the options are left",
+    options: {
+      folderId: FOLDER,
+      providerName: "AI Studio (demo)",
+      models: [{ id: `g://${FOLDER}/my-model/latest`, name: "My model" }],
+    },
+    env: WITH_TOKEN,
+    answers: {
+      "/v1/models-codex": () => new Response("the catalog is away", { status: 500 }),
+    },
   },
 }
 
 /** The environment of OpenCode and the directory to start it in, for one of the modes. */
 export function prepare(mode: Mode) {
-  const studio = startFakeStudio()
+  const { options, env, answers } = MODES[mode]
+  const studio = startFakeStudio({}, answers)
   const box = sandbox()
-  const { options, env } = MODES[mode]
-  box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, ...options })
+  box.setOptions({ baseURL: studio.baseURL, ...options })
   const project = join(box.dir, "project")
   mkdirSync(project)
   // COLORTERM is not kept by the sandbox, but true colours need it.
