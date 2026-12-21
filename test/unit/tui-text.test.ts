@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { QUOTA_WARN_PERCENT, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
 import {
+  ADVICE_MARGIN_BOTTOM,
   agoText,
   authSucceededMessage,
   authWaitingMessage,
@@ -46,6 +47,10 @@ describe("the line above the prompt input", () => {
   test("starts where the messages of the session start", () => {
     expect(MESSAGE_INDENT).toBe(3)
     expect(adviceLine("YC[SIGN IN]", "Run /yc-auth.")).toBe("   YC[SIGN IN] Run /yc-auth.")
+  })
+
+  test("keeps one empty row between itself and the input, like the \"N queued\" of OpenCode", () => {
+    expect(ADVICE_MARGIN_BOTTOM).toBe(1)
   })
 })
 

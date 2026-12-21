@@ -6,6 +6,7 @@ import { DebugDialog } from "./debug.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
+  ADVICE_MARGIN_BOTTOM,
   adviceLine,
   authSucceededMessage,
   authWaitingMessage,
@@ -264,7 +265,8 @@ export default Plugin.define({
     //   shown inside a session;
     // - the line above the prompt input inside a session (`session.composer.top`,
     //   the whole width): the indicator and the whole sentence, indented like the
-    //   messages of the session (`MESSAGE_INDENT`). It is a line of its own
+    //   messages of the session (`MESSAGE_INDENT`), with `ADVICE_MARGIN_BOTTOM`
+    //   empty rows between the line and the input. It is a line of its own
     //   and goes away with the state.
     context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
     context.ui.slot({
@@ -291,7 +293,9 @@ export default Plugin.define({
         if (absent === undefined || waiting()) return null
         const feedback = context.theme.text.feedback
         return (
-          <text fg={feedback.error.base}>
+          // One empty row between the line and the input, the way OpenCode
+          // keeps its own "N queued" apart from the input in the same place.
+          <text fg={feedback.error.base} marginBottom={ADVICE_MARGIN_BOTTOM}>
             {adviceLine(NO_SIGN_IN[absent].indicator, NO_SIGN_IN[absent].toast)}
           </text>
         )

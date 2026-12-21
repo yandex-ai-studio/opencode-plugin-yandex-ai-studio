@@ -253,6 +253,11 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // does not reach.)
     const column = (text: string) => text.length - text.trimStart().length
     const advice = tui.lines().find((text) => text.includes("YC[ERROR] Yandex AI Studio could not get a token"))
+    // One empty row between the line and the input: the way OpenCode keeps its own "N queued"
+    // apart from the input in the same place. The frame of the input starts on the next row.
+    const below = tui.lines()[tui.lines().indexOf(advice!) + 1]
+    expect(below?.trim()).toBe("")
+    expect(tui.lines()[tui.lines().indexOf(advice!) + 2]?.includes("┃")).toBe(true)
     const title = tui.lines().find((text) => text.trim() === "Build · Big Pickle")
     expect(advice).toBeDefined()
     expect(title).toBeDefined()

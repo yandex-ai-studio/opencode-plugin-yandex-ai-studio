@@ -212,14 +212,19 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
     placement(path: string): string | undefined {
       return placements.get(path)
     },
-    /** What a slot of the status line shows, drawn by the test renderer. */
+    /**
+     * What a slot of the status line shows, drawn by the test renderer. The
+     * place is three rows high: a slot may keep empty rows of its own (a
+     * margin), and the first row with text is what the slot shows.
+     */
     async slotText(path: string) {
       const render = slots.get(path)
-      const setup = await testRender(() => (render?.({} as never) ?? null) as never, { width: 80, height: 1 })
+      const setup = await testRender(() => (render?.({} as never) ?? null) as never, { width: 80, height: 3 })
       try {
         await setup.flush()
         // The test renderer marks an empty cell with U+0A00.
-        return setup.captureCharFrame().replaceAll("\u0a00", " ").split("\n")[0].trimEnd()
+        const rows = setup.captureCharFrame().replaceAll("\u0a00", " ").split("\n").map((row) => row.trimEnd())
+        return rows.find((row) => row.trim() !== "") ?? rows[0]
       } finally {
         await setup.dispose()
       }
