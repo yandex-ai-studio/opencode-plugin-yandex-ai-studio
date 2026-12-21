@@ -11,6 +11,7 @@
 //   demo.sh no-folder       no folder at all: "not found" in the window
 //   demo.sh quota-limit     the quota is exhausted: the windows in red
 //   demo.sh no-models       the model catalog does not answer: the list is empty
+//   demo.sh old-config       keys of the config that are not options of this version: "Ignored"
 //
 // What the copy shows is checked by demo.test.ts, started by hand:
 //   node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
@@ -19,7 +20,7 @@ import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { FAKE_YC, FOLDER, REPO, TOKEN, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
 
-export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config"
 
 interface ModeSetup {
   title: string
@@ -99,6 +100,13 @@ export const MODES: Record<Mode, ModeSetup> = {
     answers: {
       "/v1/models-codex": () => new Response("the catalog is away", { status: 500 }),
     },
+  },
+  "old-config": {
+    title: "the config has keys that are not options of this version",
+    // Two keys the plugin does not read (one of them is a removed option), and
+    // an option switched off: its value is shown as null.
+    options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {} },
+    env: WITH_TOKEN,
   },
 }
 

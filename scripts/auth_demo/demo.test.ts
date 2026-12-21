@@ -52,6 +52,7 @@ const DEBUG_LINES: [Mode, RegExp][] = [
   ["no-folder", /Folder\s+not found/],
   ["quota-limit", /Windows\s+5h 100% · 7d 92%/],
   ["no-models", /Total\s+1: 1 from the options, 0 from the API/],
+  ["old-config", /Ignored\s+options this version does not read: modelPrefixes, modelsEndpoint/],
 ]
 
 describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the demonstration copy", () => {
