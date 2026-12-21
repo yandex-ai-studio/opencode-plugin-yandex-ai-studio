@@ -620,6 +620,24 @@ describe("the debug method", () => {
     expect(report.usage).toEqual((await context.handlers.usage(undefined as never)) as DebugReport["usage"])
   })
 
+  test("the keys that are not options of this version are kept apart from the options and named once in the log", async () => {
+    const context = await start(
+      // A removed option, an option this plugin never had, and one set to nothing.
+      { baseURL: BASE, folderId: FOLDER, modelsEndpoint: null, modelPrefixes: {}, quietTimeoutMs: undefined },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(context.contractViolations).toEqual([])
+
+    // Only the options this version reads; the others are named apart, sorted.
+    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC })
+    expect(report.unknownOptions).toEqual(["modelPrefixes", "modelsEndpoint"])
+    // The log says it once, so that it is found without the window.
+    const said = consoleOutput.warn.filter((line) => line.includes("does not read"))
+    expect(said).toEqual(["yandex-ai-studio: options this version does not read: modelPrefixes, modelsEndpoint"])
+  })
+
   test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
     const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
     await settle(context)

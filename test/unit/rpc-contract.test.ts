@@ -99,9 +99,13 @@ describe("YandexAuth contract", () => {
       usage: null,
     }
     expect(validateSchema(debug, report)).toEqual([])
+    expect(validateSchema(debug, { ...report, unknownOptions: ["modelsEndpoint"] })).toEqual([])
+    expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
     const full = {
       ...report,
       options: { profile: "sandbox", models: ["gpt://a/latest"], usageEndpoint: null },
+      unknownOptions: ["modelPrefixes", "modelsEndpoint"],
       subscription: {
         folder: { id: "b1g", source: "yc" },
         selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
