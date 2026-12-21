@@ -6,6 +6,7 @@ import { DebugDialog } from "./debug.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
+  ADVICE_MARGIN_BOTTOM,
   adviceLine,
   authSucceededMessage,
   authWaitingMessage,
@@ -29,8 +30,9 @@ import {
  * - persistent indicator under the prompt input: YC[AUTH…] while logging in,
  *   YC[p%/w%] otherwise; without a sign-in YC[SIGN IN] or YC[ERROR] in red.
  *   The sentence that explains what to do is a line of its own above the
- *   prompt input inside a session, and a toast once when the state begins:
- *   the row under the prompt input has no room for more than the indicator
+ *   prompt input inside a session, and the bottom line of the home screen;
+ *   the row under the prompt input has no room for more than the indicator,
+ *   so a toast says the sentence once more when the state begins
  * - `/yc-usage` (and the same command in the command palette): a window with
  *   the plan of the subscription and both quota windows
  * - `/yc-debug` (and the same command in the command palette): a window with
@@ -245,18 +247,45 @@ export default Plugin.define({
       if (!u) return null
       return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
     }
-    // Two places, each with the room it has:
+    // Three places, each with the room it has:
     // - the row under the prompt input (`prompt.footer.status`): the indicator
     //   alone. OpenCode draws that row on the home screen and inside a
     //   session alike, and it is shared with the location label and the hints
     //   of the keys: about 20 columns are left for the plugin there in a
     //   terminal of 140. The footer of the home screen (`home.footer.status`)
     //   is not used on purpose: it showed the same indicator a second time;
+    // - the bottom line of the home screen (`home.footer`, placed before it):
+    //   the whole sentence without the indicator, which stands in the row
+    //   under the prompt input, centred like the input itself. It is the only
+    //   place on the home screen where a line of the plugin's own fits: the
+    //   places around the row under the prompt input all lie inside that row
+    //   (`prompt.footer` and everything under it), so a sentence there squeezes
+    //   the indicator and the hints of the keys into several narrow lines.
+    //   The slot is published by the home screen only, so the line is never
+    //   shown inside a session;
     // - the line above the prompt input inside a session (`session.composer.top`,
     //   the whole width): the indicator and the whole sentence, indented like the
-    //   messages of the session (`MESSAGE_INDENT`). It is a line of its own
+    //   messages of the session (`MESSAGE_INDENT`), with `ADVICE_MARGIN_BOTTOM`
+    //   empty rows between the line and the input. It is a line of its own
     //   and goes away with the state.
     context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
+    context.ui.slot({
+      before: "home.footer",
+      render() {
+        const absent = noSignIn()
+        if (absent === undefined || waiting()) return null
+        // Centred like the prompt input of the home screen: the text takes
+        // the whole width of the line and is aligned to its middle, so the
+        // sentence stands on the axis of the input at any width of the
+        // terminal. (A box with `justifyContent="center"` does not do it:
+        // in this place the box gets only the width of its content.)
+        return (
+          <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
+            {NO_SIGN_IN[absent].toast}
+          </text>
+        )
+      },
+    })
     context.ui.slot({
       append: "session.composer.top",
       render() {
@@ -264,7 +293,9 @@ export default Plugin.define({
         if (absent === undefined || waiting()) return null
         const feedback = context.theme.text.feedback
         return (
-          <text fg={feedback.error.base}>
+          // One empty row between the line and the input, the way OpenCode
+          // keeps its own "N queued" apart from the input in the same place.
+          <text fg={feedback.error.base} marginBottom={ADVICE_MARGIN_BOTTOM}>
             {adviceLine(NO_SIGN_IN[absent].indicator, NO_SIGN_IN[absent].toast)}
           </text>
         )

@@ -77,6 +77,8 @@ describe.skipIf(process.platform !== "linux")("the demonstration command", () =>
       shown = t.lines().some((line) => line.includes("YC[ERROR]"))
     }
     expect(shown).toBe(true)
+    // The sentence of the advice is a line of the plugin's own at the bottom of the home screen.
+    expect(t.lines().some((line) => line.includes("Yandex AI Studio could not get a token. Run /yc-auth to try again."))).toBe(true)
     // The copy starts without the background service: that one belongs to the OpenCode you work in.
     expect(t.lines().some((line) => /already in use|Server process exited/.test(line))).toBe(false)
 
