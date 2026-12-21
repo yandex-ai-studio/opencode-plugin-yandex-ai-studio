@@ -24,12 +24,12 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   const TIMEOUT = 30_000
 
   /** Starts the real interface with the plugin pointed at the fakes. */
-  async function openTui(usage?: Record<string, unknown>) {
+  async function openTui(usage?: Record<string, unknown>, pluginOptions: Record<string, unknown> = {}) {
     if (usage !== undefined) {
       studio.close()
       studio = startFakeStudio({}, { [USAGE]: () => Response.json(usage) })
     }
-    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, ...pluginOptions })
     tui = startTui(
       box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }),
       box.dir,
@@ -102,6 +102,22 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(lines.slice(quota + 1).some((line) => /copy\s+c$/.test(line))).toBe(true)
     // The token is shown by its beginning only.
     expect(window.join("\n")).not.toContain(TOKEN)
+
+    screen.write("\x1b")
+    for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio: debug")); i++) {
+      await Bun.sleep(100)
+    }
+    expect(screen.lines().some((line) => line.includes("Yandex AI Studio: debug"))).toBe(false)
+  }, TIMEOUT)
+
+  test("a key of the config that is not an option of this version is named as ignored, not listed as an option", async () => {
+    const screen = await openTui(undefined, { modelsEndpoint: null })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+
+    const window = await screen.waitFor("Yandex AI Studio: debug")
+    expect(window.some((line) => /Ignored\s+options this version does not read: modelsEndpoint\s*$/.test(line))).toBe(true)
+    expect(window.some((line) => /modelsEndpoint\s+null\s*$/.test(line))).toBe(false)
+    expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
 
     screen.write("\x1b")
     for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio: debug")); i++) {

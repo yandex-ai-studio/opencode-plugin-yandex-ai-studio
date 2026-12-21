@@ -169,6 +169,30 @@ describe("the /yc-debug window", () => {
     expect(lines[1]).toMatchObject({ kind: "row", label: "", text: "none: the plugin runs with its default values" })
   })
 
+  test("names the keys of the config that are not options of this version, as a warning", () => {
+    const withIgnored = () =>
+      report({ options: { profile: "sandbox" }, unknownOptions: ["modelPrefixes", "modelsEndpoint"] })
+    const lines = debugLines(withIgnored())
+    // The keys are not among the options; they are named right after them.
+    expect(lines[1]).toMatchObject({ kind: "row", label: "profile", text: "sandbox" })
+    expect(lines[2]).toMatchObject({
+      kind: "row",
+      label: "Ignored",
+      text: "options this version does not read: modelPrefixes, modelsEndpoint",
+      feedback: "warning",
+    })
+    expect(lines[3]).toMatchObject({ kind: "heading", text: "Subscription Info" })
+    // And the line is in the text `c` hands over.
+    expect(debugText(withIgnored(), NOW)).toContain("Ignored: options this version does not read: modelPrefixes, modelsEndpoint")
+  })
+
+  test("says nothing about ignored keys when every key of the config is an option", () => {
+    const lines = debugLines(report({ options: { profile: "sandbox" } }), NOW)
+    expect(lines.some((line) => line.kind === "row" && line.label === "Ignored")).toBe(false)
+    // The empty list is not sent by the server part, but it is allowed by the contract.
+    expect(debugLines(report({ options: {}, unknownOptions: [] }), NOW).some((line) => line.kind === "row" && line.label === "Ignored")).toBe(false)
+  })
+
   test("names where the folder came from, and when it is not found", () => {
     expect(rows(report({ subscription: { folder: { id: "b1g", source: "yc" } } }))).toMatchObject({
       Folder: "b1g",
