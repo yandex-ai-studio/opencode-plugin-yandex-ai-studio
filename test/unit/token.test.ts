@@ -510,6 +510,47 @@ describe("TokenManager", () => {
     expect((await next).token).toBe(TOKEN)
   })
 
+  test("at the moment an attempt is reported ended, the state already says what became of it", async () => {
+    // The interface part asks for the state when it gets an event. The answer
+    // must agree with the event: a state of an attempt that is already over
+    // would be shown as if the sign-in were still waited for.
+    const { host } = fakeHost()
+    // The attempts are given a whole second here, so that the waiting state
+    // is seen whatever the load is.
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 1_000 })
+    const at: Record<string, string | undefined> = {}
+    const emit = host.emit
+    host.emit = async (event) => {
+      at[event.type] = manager.phase()
+      await emit(event)
+    }
+
+    // A browser sign-in that is cancelled.
+    const first = manager.ensure().catch((e: unknown) => e)
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+    manager.cancel()
+    await first
+    expect(at["auth.waiting"]).toBe("interactive")
+    expect(at["auth.failed"]).toBe("signed-out")
+
+    // A sign-in that ends well.
+    const second = manager.ensure()
+    await until(() => yc.calls.length === 2)
+    yc.calls[1].child.succeed(TOKEN)
+    await second
+    expect(at["auth.succeeded"]).toBe("valid")
+
+    // A sign-in that is not completed in time.
+    manager.force().catch(() => {})
+    await until(() => yc.calls.length === 3)
+    yc.calls[2].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+    await until(() => manager.phase() !== "interactive")
+    expect(at["auth.failed"]).toBe(manager.phase())
+  })
+
   test("a failure after the browser was opened is a signed-out state, whatever the exit code says", async () => {
     const { host } = fakeHost()
     const { manager, yc } = managerWith(host)

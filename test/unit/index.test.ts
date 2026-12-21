@@ -392,7 +392,10 @@ describe("setup()", () => {
       ycBin: FAKE_YC,
       refreshIntervalMs: 20,
       subscriptionsEndpoint: null,
-      quietTimeoutMs: 60,
+      // Long enough for `yc` to start and open the "browser" whatever the
+      // load is: an attempt that has no time for that fails before the
+      // browser, is not counted, and the limit is never reached.
+      quietTimeoutMs: 1_000,
       interactiveTimeoutMs: 60,
     })
     await until("three attempts", () => context.emitted.filter((e) => e.name === "auth.failed").length >= 3)
