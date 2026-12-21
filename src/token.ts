@@ -259,6 +259,12 @@ export class TokenManager {
   private browserFailures = 0
   /** True while the running `yc` has opened the browser. */
   private browserOpen = false
+  /**
+   * True once the running attempt has ended and its event is sent, while
+   * only the release of the lock is still awaited. From then the state is
+   * the one the event tells about.
+   */
+  private attemptOver = false
   /** Stops the running `yc` while its browser is open; undefined otherwise. */
   private cancelOpen: (() => void) | undefined
   /** True once the user cancelled the attempt that is running. */
@@ -357,9 +363,14 @@ export class TokenManager {
     return true
   }
 
-  /** The state of the sign-in (see `SignInState`). */
+  /**
+   * The state of the sign-in (see `SignInState`). An attempt whose outcome
+   * was already reported counts as over, even while its lock is released:
+   * an interface part asking for the state upon the event gets the state of
+   * the event, not the one of the finished attempt.
+   */
   phase(): SignInState {
-    if (this.inflight !== undefined) return this.browserOpen ? "interactive" : "refreshing"
+    if (this.inflight !== undefined && !this.attemptOver) return this.browserOpen ? "interactive" : "refreshing"
     if (this.stopped !== undefined) return this.stopped.kind
     if (!this.isExpired()) return "valid"
     return this.state === undefined ? "missing" : "expired"
@@ -393,16 +404,19 @@ export class TokenManager {
     throw new SignInStoppedError(this.stopped!)
   }
 
-  /** Is a refresh currently running (and is it the interactive browser flow)? */
+  /** Is a refresh running now? An attempt whose outcome was already reported is over, even while its lock is released. */
   status(): { refreshing: boolean; expired: boolean; expiresAt?: number } {
     return {
-      refreshing: this.inflight !== undefined,
+      refreshing: this.inflight !== undefined && !this.attemptOver,
       expired: this.isExpired(),
       expiresAt: this.state?.expiresAt,
     }
   }
 
   private async doEnsure(): Promise<TokenState> {
+    // A new attempt: the flags of the previous one say nothing about it.
+    this.attemptOver = false
+    this.browserOpen = false
     const skipStorage = this.ignoreStorage
     this.ignoreStorage = false
     if (this.state !== undefined) {
@@ -461,6 +475,7 @@ export class TokenManager {
       this.stopped = undefined
       this.browserFailures = 0
       this.host.log("token refreshed", { expiresAt: this.state.expiresAt })
+      this.attemptOver = true
       await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
       return this.state
     } catch (err) {
@@ -507,6 +522,7 @@ export class TokenManager {
       }
     }
     this.lastError = err
+    this.attemptOver = true
     void this.host.emit({
       type: "auth.failed",
       profile: this.profile,
