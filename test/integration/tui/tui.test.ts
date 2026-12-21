@@ -217,6 +217,17 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(tui.lines().filter((text) => text.includes("YC[ERROR]"))).toHaveLength(1)
     expect(tui.lines().some((text) => /\bYC\[ERROR\] Run \/yc-auth\b/.test(text))).toBe(false)
     expect(tui.lines().some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
+    // The sentence is a line of the plugin's own at the bottom of the screen; it does not share the row
+    // of the indicator, which keeps its width there.
+    const sentence = tui.lines().find((text) => text.trimStart().startsWith("Yandex AI Studio could not get a token."))
+    expect(sentence?.trimEnd().endsWith("Run /yc-auth to try again.")).toBe(true)
+    // The sentence is centred on the axis of the prompt input: the middle of the line of the sentence
+    // is the middle of the bottom border of the input (the row of `▀` right above the row of the indicator).
+    const border = tui.lines().find((text) => text.includes("╹▀▀"))
+    if (sentence === undefined || border === undefined) throw new Error("no sentence or no border of the input")
+    const middle = (text: string) => (text.length - text.trimStart().length + text.trimEnd().length) / 2
+    expect(Math.abs(middle(sentence) - middle(border))).toBeLessThanOrEqual(1)
+    expect(tui.lines().find((text) => text.includes("YC[ERROR]"))?.includes("shift+tab agents")).toBe(true)
     // The plugin made one attempt; the status line stays until the state changes.
     await Bun.sleep(1_500)
     expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
@@ -242,6 +253,12 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // does not reach.)
     const column = (text: string) => text.length - text.trimStart().length
     const advice = tui.lines().find((text) => text.includes("YC[ERROR] Yandex AI Studio could not get a token"))
+    // One empty row between the line and the input: the way OpenCode keeps its own "N queued"
+    // apart from the input in the same place. The frame of the input starts on the next row. (On the
+    // right of the screen OpenCode may tell about its other models in that row; it is not looked at.)
+    const below = tui.lines()[tui.lines().indexOf(advice!) + 1] ?? ""
+    expect(below.slice(0, 60).trim()).toBe("")
+    expect(tui.lines()[tui.lines().indexOf(advice!) + 2]?.includes("┃")).toBe(true)
     const title = tui.lines().find((text) => text.trim() === "Build · Big Pickle")
     expect(advice).toBeDefined()
     expect(title).toBeDefined()

@@ -53,6 +53,17 @@ export const SIGN_IN_WINDOW = {
  */
 export const MESSAGE_INDENT = 3
 
+/**
+ * How many empty rows the line above the prompt input inside a session keeps
+ * from the input. OpenCode keeps its own "N queued" — the element it draws
+ * in the same place, right above the input — one row apart from it
+ * (`marginBottom={1}` in `QueuedPromptDock` of
+ * `packages/tui/src/routes/session/index.tsx` of OpenCode 2.5.1); the line
+ * of the plugin follows. The test in the real interface checks that the
+ * frame of the input starts one row below the line.
+ */
+export const ADVICE_MARGIN_BOTTOM = 1
+
 /** The line above the prompt input inside a session: indented like the messages of the session. */
 export function adviceLine(indicator: string, sentence: string): string {
   return `${" ".repeat(MESSAGE_INDENT)}${indicator} ${sentence}`
