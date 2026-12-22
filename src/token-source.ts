@@ -27,6 +27,26 @@ export interface TokenSource {
    * used, and its key. Nothing to show for `yc`.
    */
   details?(): TokenSourceDetails
+  /**
+   * The user signs out. The manager has forgotten the token it knew and
+   * passes it; the source revokes what the server would keep without it and
+   * forgets what it kept itself. A source that keeps nothing (`yc`: its
+   * sign-in belongs to `yc`) has no sign-out.
+   */
+  signOut?(accessToken: string | undefined): Promise<SignOutResult>
+}
+
+/**
+ * What a sign-out came to. What the source kept is forgotten whatever the
+ * server answered: a token the server did not revoke ends by itself.
+ */
+export interface SignOutResult {
+  /** `revoked`: the server took the request; `none`: there was nothing to revoke; `not revoked`: the server refused or could not be reached. */
+  readonly refresh: "revoked" | "none" | "not revoked"
+  /** The access token, named the same way. */
+  readonly access: "revoked" | "none" | "not revoked"
+  /** Why a token was not revoked; never a token itself. */
+  readonly problems: string[]
 }
 
 /** What a source tells about itself; every field is optional, as only some sources have it. */

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
+import { dpopKeyFile } from "../../src/token-oauth.js"
 import { type DebugReport, type UsageRefresh } from "../../src/rpc.js"
 import {
   fakeContext,
@@ -732,6 +733,58 @@ describe("the debug method", () => {
     // Nothing of the sign-in that is a secret is in the log.
     const saved = context.storage.get("oauth-sign-in") as { refreshToken: string }
     expect(JSON.stringify(log).includes(saved.refreshToken)).toBe(false)
+  })
+
+  test.skipIf(!POSIX)("the option authMethod is oauth: /yc-signout revokes the tokens, forgets the sign-in, and the plugin asks for no new one", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      authMethod: "oauth",
+      oauthBaseURL: fake.issuer,
+      iamBaseURL: fake.iamBaseURL,
+      oauthCallbackPort: 0,
+    })
+    await until("the sign-in", () => context.storage.get(STORAGE_KEY) !== undefined)
+    await settle(context)
+    const token = (context.storage.get(STORAGE_KEY) as { token: string }).token
+
+    await context.commands.get("yc-signout")!()
+    await settle(context)
+
+    // The server revoked both tokens, and the plugin forgot the sign-in. The access
+    // token was asked for afresh first (the one the plugin knew may have ended), so both are revoked.
+    expect(fake.accepts(token)).toBe(false)
+    expect(fake.requests.filter((request) => request.path === "/iam/v1/tokens:revoke")).toHaveLength(2)
+    expect(fake.requests.filter((request) => request.path === "/iam/v1/refreshTokens:revoke")).toHaveLength(1)
+    expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+    expect(context.storage.get("oauth-sign-in")).toEqual({})
+    expect(reports(context, "success")[0]).toContain("Signed out of Yandex AI Studio")
+    // The state is `signed-out` and the window of `/yc-debug` shows nothing kept.
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out", method: "oauth" })
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.token).toMatchObject({ state: "signed-out", method: "oauth", refresh: "none", key: "not created yet" })
+    // No browser opened by itself, and the key of the sign-in is gone.
+    expect(fake.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
+    expect(existsSync(dpopKeyFile())).toBe(false)
+    const log = await pluginLog()
+    expect(log.info.filter((line) => line.includes("the user signed out"))).toHaveLength(1)
+    expect(log.info.filter((line) => line.includes("oauth token revoked"))).toHaveLength(1)
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("the command /yc-signout exists only with the OAuth sign-in: the sign-in of yc belongs to yc", async () => {
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, usageEndpoint: null },
+      { [STORAGE_KEY]: storedState() },
+    )
+    await settle(context)
+    expect(context.commands.get("yc-signout")).toBeUndefined()
+    expect(context.commands.get("yc-auth")).toBeDefined()
   })
 
   test.skipIf(!POSIX)("the option authMethod is oauth and the browser cannot be opened: the sign-in ends with a timeout that names the reason", async () => {

@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
 import { createYcTokenSource } from "./token-yc.js"
-import { TokenSourceError, type TokenSource, type TokenSourceDetails } from "./token-source.js"
+import { TokenSourceError, type SignOutResult, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 
 /** The way of the source in the log lines about the token: only when it is not `yc`. */
 function sourceFields(source: TokenSource): { method?: "yc" | "oauth" } {
@@ -105,7 +105,7 @@ function sentence(text: string): string {
  * | `valid` | there is a token that can be used |
  * | `interactive` | `yc` has opened the browser and waits for the sign-in |
  * | `refreshing` | a quiet attempt to get a token is running |
- * | `signed-out` | there is no token: the browser was opened, and the sign-in was cancelled or not completed in time |
+ * | `signed-out` | there is no token: the sign-in was cancelled or not completed in time, or the user signed out (`signOut()`) |
  * | `failed` | there is no token: the attempt broke before the browser was opened |
  * | `expired` | the saved token has expired and no attempt is running |
  * | `missing` | there is no token and no attempt is running |
@@ -116,6 +116,9 @@ function sentence(text: string): string {
  *   `/yc-auth`) or a new start of OpenCode starts one.
  * - `true` (the default): a background cause (the periodic check, an answer
  *   401) starts a new attempt, which may open the browser again.
+ * The sign-out by the user (`signOut()`) is the exception: the plugin asks
+ * for no sign-in by itself until `/yc-auth`, a new start of OpenCode, or a
+ * token that another instance of the plugin made meanwhile.
  * While a token can still be used, a failed quiet refresh goes on being
  * retried, and none of the two states is ever entered.
  */
@@ -162,6 +165,8 @@ export interface TokenManagerHost {
   load(): Promise<TokenState | undefined>
   /** Persist the token state (plugin-scoped storage). */
   save(state: TokenState): Promise<void>
+  /** Forget the token state in the storage (the sign-out). */
+  remove(): Promise<void>
   /** Emit a lifecycle event (RPC events, logs, ...). */
   emit(event: TokenEvent): Promise<void> | void
   /**
@@ -183,6 +188,12 @@ export class TokenManager {
   private state: TokenState | undefined
   private inflight: Promise<TokenState> | undefined
   private ignoreStorage = false
+  /**
+   * True after the sign-out by the user: the plugin asks for no sign-in by
+   * itself until `/yc-auth`, a new start of OpenCode, or a token that another
+   * instance of the plugin made meanwhile.
+   */
+  private signedOut = false
   private lastError: Error | undefined
   /**
    * The last attempt that failed without leaving a usable token. Whether the
@@ -258,7 +269,7 @@ export class TokenManager {
    */
   async ensure(): Promise<TokenState> {
     if (this.isValid()) return this.state!
-    if (this.stopped !== undefined && !this.asksByItself()) return this.pickUpOrStop()
+    if (this.signedOut || (this.stopped !== undefined && !this.asksByItself())) return this.pickUpOrStop()
     this.inflight ??= this.doEnsure().finally(() => {
       this.inflight = undefined
     })
@@ -272,6 +283,7 @@ export class TokenManager {
    */
   async force(): Promise<TokenState> {
     this.stopped = undefined
+    this.signedOut = false
     this.browserFailures = 0
     this.state = undefined
     // The stored token may be the stale one we are rejecting right now:
@@ -288,7 +300,7 @@ export class TokenManager {
    * no token.
    */
   async renew(): Promise<TokenState> {
-    if (this.stopped !== undefined && !this.asksByItself()) return this.pickUpOrStop()
+    if (this.stopped !== undefined && (this.signedOut || !this.asksByItself())) return this.pickUpOrStop()
     return this.force()
   }
 
@@ -307,6 +319,40 @@ export class TokenManager {
     this.cancelOpen()
     this.host.log.info("the browser sign-in was cancelled by the user")
     return true
+  }
+
+  /**
+   * The user signs out: the token is forgotten here and in the storage, the
+   * source revokes what it kept for the server, and from now the plugin asks
+   * for no sign-in by itself. `/yc-auth` or a new start of OpenCode starts
+   * one. A source that keeps nothing has no sign-out: the result then says
+   * that only the token was forgotten.
+   */
+  async signOut(): Promise<SignOutResult> {
+    // A sign-in whose browser is open ends first; one that is running without it is waited for.
+    const known = this.state?.token
+    const forget = () => {
+      this.stopped = {
+        kind: "signed-out",
+        reason: "Signed out by the user. To sign in run the /yc-auth command, or start opencode again.",
+      }
+      this.signedOut = true
+    }
+    // From here no new attempt starts by itself, whatever asks for a token while the sign-out goes on.
+    forget()
+    this.cancel()
+    if (this.inflight !== undefined) await this.inflight.catch(() => {})
+    // The token the manager knew, or the one another instance saved meanwhile.
+    const token = known ?? (await this.host.load().catch(() => undefined))?.token
+    this.state = undefined
+    this.lastError = undefined
+    this.browserFailures = 0
+    await this.host.remove()
+    // Again, in case an attempt picked up the token of another instance meanwhile.
+    forget()
+    this.state = undefined
+    this.host.log.info("the user signed out", { ...sourceFields(this.source) })
+    return (await this.source.signOut?.(token)) ?? { refresh: "none", access: "none", problems: [] }
   }
 
   /**
@@ -348,6 +394,7 @@ export class TokenManager {
     if (stored?.token && this.isValid(stored)) {
       this.state = stored
       this.stopped = undefined
+      this.signedOut = false
       this.browserFailures = 0
       this.host.log.info("token picked up from the storage: signed in from another instance", { expiresAt: stored.expiresAt })
       return stored
