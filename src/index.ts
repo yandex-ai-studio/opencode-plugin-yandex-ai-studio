@@ -1,5 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
+import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import {
@@ -149,11 +150,11 @@ async function loadInventory(
 }
 
 /** Saves the list; a failure is reported and leaves the served list alone. */
-async function saveInventory(storage: Plugin.Context["storage"], record: InventoryRecord): Promise<void> {
+async function saveInventory(log: Logger, storage: Plugin.Context["storage"], record: InventoryRecord): Promise<void> {
   try {
     await storage.set(INVENTORY_KEY, record as unknown as Parameters<typeof storage.set>[1])
   } catch (err) {
-    console.warn("yandex-ai-studio: could not save the model list:", (err as Error).message)
+    log.warn("could not save the model list", { error: (err as Error).message })
   }
 }
 
@@ -162,7 +163,7 @@ async function saveInventory(storage: Plugin.Context["storage"], record: Invento
  * The OpenAI-compatible API requires it (OpenAI-Project header) for user IAM
  * tokens; warns when neither source provides one.
  */
-async function resolveFolderId(o: Options, profile: string | undefined, ycBin: string): Promise<string | undefined> {
+async function resolveFolderId(log: Logger, o: Options, profile: string | undefined, ycBin: string): Promise<string | undefined> {
   if (o.folderId) return o.folderId
   const args = profile === undefined ? ["config", "get", "folder-id"] : ["config", "get", "folder-id", "--profile", profile]
   try {
@@ -176,7 +177,7 @@ async function resolveFolderId(o: Options, profile: string | undefined, ycBin: s
     })
     const folderId = out.trim()
     if (folderId) {
-      console.log("yandex-ai-studio: folder-id taken from yc profile:", profile ?? "(active)")
+      log.info("folder-id taken from the yc profile", { profile: profile ?? "(active)" })
       return folderId
     }
   } catch {
@@ -189,6 +190,10 @@ async function resolveFolderId(o: Options, profile: string | undefined, ycBin: s
 export default Plugin.define({
   id: "yandex-ai-studio",
   async setup(ctx) {
+    // The messages of the plugin go to its own log file, never to the console
+    // (see src/log.ts). It is made first: everything below may need it.
+    const log = createLogger()
+    log.info("plugin loaded", { level: log.level })
     const o = (ctx.options ?? {}) as Options
     // A key of the config that is not an option of this version is ignored;
     // it is said in the log once and shown in the window of `/yc-debug`.
@@ -196,7 +201,7 @@ export default Plugin.define({
       .filter(([name, value]) => value !== undefined && !OPTION_NAMES.includes(name as never))
       .map(([name]) => name)
       .sort()
-    if (unknownOptions.length > 0) console.warn("yandex-ai-studio: options this version does not read:", unknownOptions.join(", "))
+    if (unknownOptions.length > 0) log.warn("options this version does not read", { options: unknownOptions.join(", ") })
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
@@ -213,7 +218,7 @@ export default Plugin.define({
     let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
     /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
     let selectedSubscription: Readonly<Record<string, string>> | undefined
-    const folderFromYc = o.folderId ? undefined : resolveFolderId(o, profile, ycBin)
+    const folderFromYc = o.folderId ? undefined : resolveFolderId(log, o, profile, ycBin)
 
     const subscriptionsEndpoint =
       o.subscriptionsEndpoint === null
@@ -284,6 +289,8 @@ export default Plugin.define({
             ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
           },
           usage: usage.snapshot ?? null,
+          // Where the messages of the plugin go, and how many of them were lost.
+          log: { file: log.file, level: log.level, ...(log.failures() > 0 ? { failures: log.failures() } : {}) },
         }
       },
     })
@@ -293,7 +300,7 @@ export default Plugin.define({
     const report = (text: string, variant: "info" | "success" | "warning" | "error") =>
       rpc.events
         .emit("usage.report", { text, variant } as never)
-        .catch((err: unknown) => console.error("yandex-ai-studio: report emit failed:", err))
+        .catch((err: unknown) => void log.error("report emit failed", { error: String(err) }))
 
     // Resolves as soon as `yc` opens the browser: waiting for a login is not
     // the application's business (see the wait for the first listing below).
@@ -344,12 +351,10 @@ export default Plugin.define({
               payload as never,
             )
           } catch (err) {
-            console.error("yandex-ai-studio: failed to emit auth event", err)
+            log.error("failed to emit auth event", { error: String(err) })
           }
         },
-        log: (message, data) => {
-          console.log("yandex-ai-studio:", message, data ?? {})
-        },
+        log: (message, data) => log.debug(message, data),
       },
     )
 
@@ -388,7 +393,7 @@ export default Plugin.define({
           await rpc.events.emit("usage.updated", withoutEmpty(snapshot) as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
-          console.warn("yandex-ai-studio: usage fetch failed:", (err as Error).message)
+          log.warn("usage fetch failed", { error: (err as Error).message })
           usage.error = (err as Error).message
         } finally {
           usage.inflight = undefined
@@ -503,11 +508,11 @@ export default Plugin.define({
             inventory.checkedAt = Date.now()
             inventory.folder = folder
             inventory.saved = false
-            void saveInventory(ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
+            void saveInventory(log, ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
           }
         } catch (err) {
           // Keep the last successful inventory through transient outages.
-          console.error("yandex-ai-studio: model catalog failed:", (err as Error).message)
+          log.error("model catalog failed", { error: (err as Error).message })
         } finally {
           inventoryInflight = undefined
         }
@@ -537,9 +542,7 @@ export default Plugin.define({
 
     // ---- start refresh flow in the background; never block setup() ----
     if (codexModelsEndpoint === undefined && configured.length === 0) {
-      console.warn(
-        "yandex-ai-studio: the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models",
-      )
+      log.warn("the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models")
     }
     const kickRefresh = () =>
       manager
@@ -556,19 +559,17 @@ export default Plugin.define({
                 const first = subs.find((s) => s.folderId)
                 selectedSubscription = first?.raw
                 if (subs.length > 1) {
-                  console.warn(
-                    `yandex-ai-studio: the user has ${subs.length} active subscriptions; the first one is taken, set folderId if another one is needed`,
-                  )
+                  log.warn("the user has several active subscriptions; the first one is taken, set folderId if another one is needed", {
+                    subscriptions: subs.length,
+                  })
                 }
                 if (first && folderId !== first.folderId) {
-                  console.log(
-                    `yandex-ai-studio: folder-id from the subscription ${first.folderId} (tariff ${first.tariffId ?? "?"})`,
-                  )
+                  log.info("folder-id from the subscription", { folder: first.folderId, tariff: first.tariffId ?? "?" })
                   adoptFolder(first.folderId, "subscriptions")
                 }
               }
             } catch (err) {
-              console.warn("yandex-ai-studio: subscriptions fetch failed:", (err as Error).message)
+              log.warn("subscriptions fetch failed", { error: (err as Error).message })
               // `fetchSubscriptions` already retried 5xx internally, so this
               // toast means every attempt failed. Without a folder the provider
               // stays modelless, while the footer keeps working — a silent
@@ -607,7 +608,7 @@ export default Plugin.define({
           // without a sign-in: the periodic checks end there, and that is
           // the settled state, not a failure to report.
           if (err instanceof SignInStoppedError) return
-          console.error("yandex-ai-studio: token refresh failed:", err.message)
+          log.error("token refresh failed", { error: err.message })
         })
     // `yc` gives the folder in the background: the provider is already
     // registered, and a reload adds the folder to its settings as soon as it is
@@ -686,9 +687,11 @@ export default Plugin.define({
         const snapshot = usage.snapshot
         const resetIn = snapshot?.resetAfterSeconds ?? 60
         const delay = Math.min(resetIn + 5, 15 * 60) * 1000
-        console.warn(
-          `yandex-ai-studio: rate limit reached (primary ${snapshot?.primaryPercent}%, weekly ${snapshot?.secondaryPercent}%); retry in ${Math.round(delay / 1000)}s`,
-        )
+        log.warn("rate limit reached; retrying after the window resets", {
+          primaryPercent: snapshot?.primaryPercent,
+          secondaryPercent: snapshot?.secondaryPercent,
+          retryInSeconds: Math.round(delay / 1000),
+        })
         event.decision = { retry: true, delay }
         return
       }
@@ -712,7 +715,7 @@ export default Plugin.define({
         event.decision = { retry: true, delay: 500 }
       } catch (err) {
         event.decision = { retry: false }
-        if (!(err instanceof SignInStoppedError)) console.error("yandex-ai-studio: refresh during retry failed:", (err as Error).message)
+        if (!(err instanceof SignInStoppedError)) log.error("refresh during retry failed", { error: (err as Error).message })
       }
     })
 
@@ -741,6 +744,7 @@ export default Plugin.define({
       if (usageTimer !== undefined) clearInterval(usageTimer)
       if (folderTimer !== undefined) clearInterval(folderTimer)
       void retryHook.dispose()
+      void log.dispose()
     }
   },
 })
