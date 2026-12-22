@@ -68,6 +68,15 @@ export interface DebugReport {
     readonly secondaryPercent: number
     readonly limitReached: boolean
   } | null
+  /** The log of the plugin: where its messages go and from what level. */
+  readonly log: {
+    /** The file the messages are written to. */
+    readonly file: string
+    /** The lowest level that is written. */
+    readonly level: "DEBUG" | "INFO" | "WARN" | "ERROR"
+    /** How many lines could not be written since the start; absent when every line was. */
+    readonly failures?: number
+  }
 }
 
 /** What the API says about the quota of the subscription. */
@@ -175,8 +184,9 @@ export const YandexAuth = Rpc.define({
     },
     /**
      * Everything the `/yc-debug` window shows: the options as the plugin
-     * received them, what it made of them, the token state, the model list
-     * and the usage. Never the token itself, only its beginning.
+     * received them, what it made of them, the token state, the model list,
+     * the usage and the log of the plugin. Never the token itself, only its
+     * beginning.
      */
     debug: {
       input: { type: "object", properties: {}, additionalProperties: false },
@@ -254,8 +264,20 @@ export const YandexAuth = Rpc.define({
             required: ["planType", "primaryPercent", "secondaryPercent", "limitReached"],
             additionalProperties: false,
           },
+          /** The log of the plugin: the file its messages go to and the lowest level that is written. */
+          log: {
+            type: "object",
+            properties: {
+              file: { type: "string" },
+              level: { type: "string", enum: ["DEBUG", "INFO", "WARN", "ERROR"] },
+              /** How many lines could not be written since the start; absent when every line was. */
+              failures: { type: "number" },
+            },
+            required: ["file", "level"],
+            additionalProperties: false,
+          },
         },
-        required: ["options", "subscription", "token", "models", "usage"],
+        required: ["options", "subscription", "token", "models", "usage", "log"],
         additionalProperties: false,
       },
     },

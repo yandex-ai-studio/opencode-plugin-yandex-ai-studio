@@ -92,6 +92,8 @@ type Changes = { [K in keyof DebugReport]?: Partial<DebugReport[K]> }
 
 const NOW = Date.UTC(2026, 11, 10, 12)
 
+const LOG_FILE = "/home/me/.local/share/opencode/log/opencode-plugin-yandex-ai-studio.log"
+
 /** A report of the `debug` method with the common values; tests change what they need. */
 function report(changes: Changes = {}): DebugReport {
   const full: DebugReport = {
@@ -106,6 +108,7 @@ function report(changes: Changes = {}): DebugReport {
     token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)" },
     models: { total: 13, configured: 2, remote: 11, fromSavedList: false, remoteCheckedAt: NOW - 5 * MINUTE },
     usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
+    log: { file: LOG_FILE, level: "INFO" },
   }
   return {
     ...full,
@@ -138,6 +141,7 @@ describe("the /yc-debug window", () => {
       "# Subscription Info",
       "# Token",
       "# Models",
+    "# Log",
     ])
     // Every option as it came: strings as they are, a list as JSON, a switched-off endpoint by name.
     expect(lines).toMatchObject({
@@ -341,8 +345,19 @@ describe("debugText: the window for copy c", () => {
         "Models",
         "  Total: 13: 2 from the options, 11 from the API",
         "  List: a fresh API response, checked 5 min ago",
+        "",
+        "Log",
+        `  File: ${LOG_FILE}`,
+        "  Level: INFO",
       ].join("\n"),
     )
+  })
+
+  test("names the log file and the level, and the lost lines only when there are some", () => {
+    expect(colours(report())).toEqual({ State: "success" })
+    const lost = report({ log: { file: LOG_FILE, level: "WARN", failures: 3 } })
+    expect(rows(lost)).toMatchObject({ File: LOG_FILE, Level: "WARN", Lost: "3 lines could not be written" })
+    expect(colours(lost)).toEqual({ State: "success", Lost: "error" })
   })
 })
 
