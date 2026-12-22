@@ -2,8 +2,6 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import {
-  cleanYcEnv,
-  DEFAULT_QUIET_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
@@ -11,12 +9,10 @@ import {
   SignInStoppedError,
   SIGN_IN_ATTEMPTS_LIMIT,
   TokenManager,
-  YcExitError,
-  YcTimeoutError,
-  YcCancelledError,
   type TokenManagerHost,
   type TokenManagerOptions,
 } from "../../src/token.js"
+import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS, YcCancelledError, YcExitError, YcTimeoutError } from "../../src/token-yc.js"
 import { fakeYc, tempDir } from "./helpers/fake-yc.js"
 import { fakeHost, freshToken } from "./helpers/token-host.js"
 

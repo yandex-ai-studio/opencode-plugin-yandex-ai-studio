@@ -5,9 +5,7 @@ import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import {
-  cleanYcEnv,
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
-  DEFAULT_QUIET_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
   DEFAULT_SAFETY_MS,
   DEFAULT_TOKEN_TTL_MS,
@@ -17,6 +15,7 @@ import {
   type SignInState,
   type TokenState,
 } from "./token.js"
+import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS } from "./token-yc.js"
 
 /**
  * Plugin options (object form in opencode.jsonc `plugins` array).

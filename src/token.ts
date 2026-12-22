@@ -3,21 +3,10 @@ import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
+import { createYcTokenSource } from "./token-yc.js"
+import { TokenSourceError, type TokenSource } from "./token-source.js"
 
-/**
- * `yc` prioritizes credential env vars (`YC_API_KEY`, `YC_TOKEN`, …) over the
- * profile config. OpenCode servers often inherit such vars (e.g. the API key
- * configured for another provider), which silently switches `iam create-token`
- * to a service-account token. Strip credential vars so the token always comes
- * from the requested `--profile`.
- */
-export function cleanYcEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out: Record<string, string | undefined> = { ...env }
-  for (const key of ["YC_API_KEY", "YC_TOKEN", "YC_IAM_TOKEN", "YC_SERVICE_ACCOUNT_KEY_FILE", "YC_SERVICE_ACCOUNT_KEY"]) {
-    delete out[key]
-  }
-  return out as NodeJS.ProcessEnv
-}
+export { redact } from "./token-source.js"
 
 export interface TokenState {
   readonly token: string
@@ -96,63 +85,9 @@ export class SignInStoppedError extends Error {
   }
 }
 
-/**
- * What `yc` reported about a failed attempt: whether its browser was open,
- * and what happened without the advice to the user.
- */
-interface YcFailure {
-  readonly interactive: boolean
-  readonly detail: string
-}
-
-/** `err` is one of the three errors a run of `yc` ends with. */
-function isYcFailure(err: unknown): err is YcFailure {
-  return err instanceof YcTimeoutError || err instanceof YcExitError || err instanceof YcCancelledError
-}
-
 /** The text as one finished sentence, so that another one can follow it. */
 function sentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`
-}
-
-/** `yc` was killed because it did not produce a token in time. */
-export class YcTimeoutError extends Error {
-  constructor(
-    message: string,
-    /** true when the browser re-auth flow was detected before the timeout */
-    readonly interactive: boolean,
-    /** What happened, without the advice to the user. */
-    readonly detail: string = message,
-  ) {
-    super(message)
-    this.name = "YcTimeoutError"
-  }
-}
-
-/** `yc` exited with a non-zero code or empty stdout. */
-export class YcExitError extends Error {
-  constructor(
-    message: string,
-    readonly exitCode: number | null,
-    readonly stderr: string,
-    /** true when `yc` had opened the browser before it exited. */
-    readonly interactive: boolean = false,
-    /** What happened, without the advice to the user. */
-    readonly detail: string = message,
-  ) {
-    super(message)
-    this.name = "YcExitError"
-  }
-}
-
-/** `yc` was stopped because the user cancelled the sign-in in its browser. */
-export class YcCancelledError extends Error implements YcFailure {
-  readonly interactive = true
-  readonly detail = "The sign-in was cancelled"
-  constructor() {
-    super("Yandex AI Studio: the sign-in was cancelled. To sign in run the /yc-auth command, or start opencode again.")
-    this.name = "YcCancelledError"
-  }
 }
 
 /**
@@ -181,20 +116,17 @@ export class YcCancelledError extends Error implements YcFailure {
  */
 export type SignInState = "valid" | "interactive" | "signed-out" | "failed" | "refreshing" | "expired" | "missing"
 
-/** Never log a raw IAM token; use this instead. */
-export function redact(token: string): string {
-  return `${token.slice(0, 6)}…(${token.length})`
-}
-
-/** stderr fragments that mean `yc` opened a browser and is waiting for login. */
-const INTERACTIVE_MARKER = /web site will be opened|you are going to be authenticated/i
-export const DEFAULT_QUIET_TIMEOUT_MS = 10_000
 export const DEFAULT_INTERACTIVE_TIMEOUT_MS = 300_000 // 5 minutes
 export const DEFAULT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000 // IAM tokens live 12h
 export const DEFAULT_SAFETY_MS = 60 * 60 * 1000 // refresh 1h before expiry
 export const DEFAULT_REFRESH_INTERVAL_MS = 30 * 60 * 1000
 
 export interface TokenManagerOptions {
+  /**
+   * Where the token comes from. Without it the source is the Yandex Cloud CLI,
+   * made from the options `profile`, `ycBin`, `quietTimeoutMs` and `spawn`.
+   */
+  readonly source?: TokenSource
   /** `yc` profile; when unset, `yc` runs without `--profile` (its active profile). */
   readonly profile?: string
   readonly ycBin?: string
@@ -235,15 +167,12 @@ export interface TokenManagerHost {
 }
 
 export class TokenManager {
-  private readonly profile: string | undefined
-  private readonly ycBin: string
-  private readonly quietTimeoutMs: number
+  private readonly source: TokenSource
   private readonly interactiveTimeoutMs: number
   private readonly tokenTtlMs: number
   private readonly safetyMs: number
   private readonly lockPath: string | undefined
   private readonly autologin: boolean
-  private readonly spawn: NonNullable<TokenManagerOptions["spawn"]>
   private readonly host: TokenManagerHost
 
   private state: TokenState | undefined
@@ -261,7 +190,7 @@ export class TokenManager {
    * `SIGN_IN_ATTEMPTS_LIMIT`, the plugin asks no more by itself.
    */
   private browserFailures = 0
-  /** True while the running `yc` has opened the browser. */
+  /** True while the running attempt has its browser open. */
   private browserOpen = false
   /**
    * True once the running attempt has ended and its event is sent, while
@@ -269,23 +198,31 @@ export class TokenManager {
    * the one the event tells about.
    */
   private attemptOver = false
-  /** Stops the running `yc` while its browser is open; undefined otherwise. */
+  /** Stops the running attempt while its browser is open; undefined otherwise. */
   private cancelOpen: (() => void) | undefined
-  /** True once the user cancelled the attempt that is running. */
-  private cancelled = false
 
   constructor(options: TokenManagerOptions, host: TokenManagerHost) {
-    this.profile = options.profile
-    this.ycBin = options.ycBin ?? "yc"
-    this.quietTimeoutMs = options.quietTimeoutMs ?? DEFAULT_QUIET_TIMEOUT_MS
     this.interactiveTimeoutMs = options.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS
     this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS
     this.safetyMs = options.safetyMs ?? DEFAULT_SAFETY_MS
     this.lockPath = options.lockPath
     this.autologin = options.autologin ?? true
-    this.spawn = options.spawn ?? nodeSpawn
     this.host = host
     this.state = options.initial
+    // How long the browser sign-in may take belongs to the life of the
+    // sign-in, so the source is told the number of the manager.
+    this.source =
+      options.source ??
+      createYcTokenSource(
+        {
+          profile: options.profile,
+          ycBin: options.ycBin,
+          quietTimeoutMs: options.quietTimeoutMs,
+          interactiveTimeoutMs: this.interactiveTimeoutMs,
+          spawn: options.spawn,
+        },
+        host.log,
+      )
   }
 
   /** True when the cached token is fresh enough to use. */
@@ -362,7 +299,6 @@ export class TokenManager {
    */
   cancel(): boolean {
     if (this.inflight === undefined || !this.browserOpen || this.cancelOpen === undefined) return false
-    this.cancelled = true
     this.cancelOpen()
     this.host.log.info("the browser sign-in was cancelled by the user")
     return true
@@ -462,10 +398,13 @@ export class TokenManager {
     if (acquired.kind === "timeout") {
       // Another instance is refreshing (perhaps waiting for the browser): from here it is its attempt.
       return this.fail(
-        new YcTimeoutError(
+        // Not a failure of the source: nobody was asked for anything, and the time limit is over.
+        new TokenSourceError(
           "Yandex AI Studio: the IAM token is already being refreshed in another instance of opencode. " +
             "Finish the sign-in in the browser or try later (the /yc-auth command).",
           false,
+          undefined,
+          true,
         ),
       )
     }
@@ -481,7 +420,22 @@ export class TokenManager {
           return stored
         }
       }
-      const token = await this.runYc()
+      const token = await this.source.acquire({
+        browserOpen: (stop) => {
+          this.browserOpen = true
+          // From here the user may cancel the sign-in: the window of the
+          // interface part stops the attempt through this.
+          this.cancelOpen = stop
+          this.host.log.info("the browser sign-in is waiting for the user", {
+            timeoutMs: this.interactiveTimeoutMs,
+          })
+          void this.host.emit({
+            type: "auth.waiting",
+            ...this.source.event,
+            timeoutMs: this.interactiveTimeoutMs,
+          })
+        },
+      })
       this.state = { token, expiresAt: Date.now() + this.tokenTtlMs }
       await this.host.save(this.state)
       this.lastError = undefined
@@ -493,7 +447,7 @@ export class TokenManager {
         tookMs: Date.now() - waitedFrom,
       })
       this.attemptOver = true
-      await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
+      await this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: this.state.expiresAt })
       return this.state
     } catch (err) {
       // `await`, not `return`: while the `finally` below releases the lock,
@@ -524,7 +478,7 @@ export class TokenManager {
     } else {
       // Only a browser sign-in counts: an attempt that broke before the
       // browser did not ask the user for anything.
-      const interactive = isYcFailure(err) && err.interactive
+      const interactive = err instanceof TokenSourceError && err.interactive
       if (interactive) this.browserFailures++
       this.stopped = {
         kind: interactive ? "signed-out" : "failed",
@@ -533,7 +487,7 @@ export class TokenManager {
           // asking by itself: then the reason says how to try again.
           interactive && this.autologin && !this.asksByItself()
             ? `${sentence(err.detail)} The browser sign-in did not end in a sign-in ${SIGN_IN_ATTEMPTS_LIMIT} times in a row: the plugin will not ask for a sign-in by itself again. Run the /yc-auth command, or start opencode again.`
-            : isYcFailure(err)
+            : err instanceof TokenSourceError
               ? err.detail
               : err.message,
       }
@@ -547,9 +501,9 @@ export class TokenManager {
     })
     void this.host.emit({
       type: "auth.failed",
-      profile: this.profile,
+      ...this.source.event,
       reason: err.message,
-      timedOut: err instanceof YcTimeoutError,
+      timedOut: err instanceof TokenSourceError && err.timedOut,
     })
     throw err
   }
@@ -602,120 +556,5 @@ export class TokenManager {
       if (Date.now() > deadline) return { kind: "timeout" }
       await new Promise((resolve) => setTimeout(resolve, 500))
     }
-  }
-
-  /**
-   * Run `yc iam create-token` and return the raw token. With no `profile`
-   * option the CLI runs without `--profile`, i.e. against yc's own active
-   * profile (`yc config profile get`), not an assumed "default".
-   *
-   * Two modes, distinguished by stderr markers:
-   * - quiet: cached federation session, answers in ~1s; killed after quietTimeoutMs.
-   * - interactive: `yc` opened a browser and blocks until login; we emit
-   *   `auth.waiting` immediately and allow up to interactiveTimeoutMs.
-   */
-  private async runYc(): Promise<string> {
-    const quietMs = this.quietTimeoutMs
-    // Display/диагностика: команда ровно в том виде, в котором она запускается.
-    const cli = this.profile === undefined ? `${this.ycBin} iam create-token` : `${this.ycBin} iam create-token --profile ${this.profile}`
-    const args = this.profile === undefined ? ["iam", "create-token"] : ["iam", "create-token", "--profile", this.profile]
-    this.host.log.debug("yc started", { command: cli, timeoutMs: quietMs })
-    const startedAt = Date.now()
-    const child = this.spawn(this.ycBin, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: cleanYcEnv(process.env),
-    })
-    this.browserOpen = false
-    this.cancelled = false
-
-    let stdout = ""
-    let stderr = ""
-    let killed = false
-    let timer: ReturnType<typeof setTimeout> = setTimeout(kill, quietMs)
-
-    function kill() {
-      killed = true
-      child.kill()
-    }
-    const extendToInteractive = () => {
-      clearTimeout(timer)
-      timer = setTimeout(kill, this.interactiveTimeoutMs)
-    }
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8")
-    })
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8")
-      if (!this.browserOpen && INTERACTIVE_MARKER.test(stderr)) {
-        this.browserOpen = true
-        // From here the user may cancel the sign-in: the window of the
-        // interface part stops `yc` through this.
-        this.cancelOpen = kill
-        this.host.log.info("the browser sign-in is waiting for the user", {
-          timeoutMs: this.interactiveTimeoutMs,
-        })
-        void this.host.emit({
-          type: "auth.waiting",
-          profile: this.profile,
-          timeoutMs: this.interactiveTimeoutMs,
-        })
-        extendToInteractive()
-      }
-    })
-
-    const code: number | null = await new Promise((resolve) => {
-      child.on("error", (err) => {
-        clearTimeout(timer)
-        resolve(-1)
-        stderr += String(err)
-      })
-      child.on("close", (exitCode) => {
-        clearTimeout(timer)
-        resolve(exitCode)
-      })
-    })
-    this.cancelOpen = undefined
-
-    // The user cancelled: whatever the exit code says, it is not a failure of `yc`.
-    if (this.cancelled) throw new YcCancelledError()
-    if (killed) {
-      // A failure of the attempt only: the report and the state of the sign-in are made by `fail()`.
-      if (this.browserOpen) throw new YcTimeoutError(
-        `Yandex AI Studio: the browser sign-in was not completed within ${Math.round(this.interactiveTimeoutMs / 1000)} s. ` +
-          `Sign in and try again (the /yc-auth command, or a new start of opencode). ` +
-          `To check by hand: ${cli}`,
-        true,
-        `The browser sign-in was not completed within ${Math.round(this.interactiveTimeoutMs / 1000)} s`,
-      )
-      throw new YcTimeoutError(
-        `Yandex AI Studio: ${this.ycBin} iam create-token did not answer within ${Math.round(quietMs / 1000)} s (quiet mode). ` +
-          `Check that yc is installed and the network works: ${cli}`,
-        false,
-        `${cli} did not answer within ${Math.round(quietMs / 1000)} s`,
-      )
-    }
-
-    const token = stdout.trim()
-    if (code !== 0 || !token) {
-      const output = stderr.trim()
-      // The token is printed on stdout, so the error output can be quoted.
-      this.host.log.debug("yc finished without a token", { code, interactive: this.browserOpen, tookMs: Date.now() - startedAt, output: output.slice(0, 300) })
-      // -1 is the code of a `yc` that could not be started at all.
-      const detail =
-        code === -1
-          ? `${cli} could not be started: ${output}`
-          : `${cli} exited with code ${code}${output ? `: ${output}` : ""}`
-      // Once the browser was opened, the attempt was the user's to finish:
-      // whatever the exit code says, the sign-in was not completed.
-      const reason = this.browserOpen
-        ? `Yandex AI Studio: the browser sign-in did not end in a sign-in: ${detail}. ` +
-          `Sign in and try again (the /yc-auth command, or a new start of opencode).`
-        : `Yandex AI Studio: ${detail}. To try again run the /yc-auth command, or start opencode again.`
-      throw new YcExitError(reason, code, stderr, this.browserOpen, detail)
-    }
-
-    this.host.log.debug("yc returned a token", { token: redact(token), interactive: this.browserOpen, tookMs: Date.now() - startedAt })
-    return token
   }
 }

@@ -8,7 +8,8 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { TokenManager, YcTimeoutError, type TokenManagerOptions, type TokenState } from "../../../src/token.js"
+import { TokenManager, type TokenManagerOptions, type TokenState } from "../../../src/token.js"
+import { YcExitError } from "../../../src/token-yc.js"
 import { fakeYc, tempDir, type FakeChild } from "../../unit/helpers/fake-yc.js"
 import { fakeHost } from "../../unit/helpers/token-host.js"
 
@@ -144,8 +145,9 @@ describe("refresh lock", () => {
     writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
     // The wait lasts `interactiveTimeoutMs + 30 s`: a negative timeout keeps the test short.
     const only = instance(new Map(), { interactiveTimeoutMs: -29_500 })
-    const err = (await only.manager.ensure().catch((e: unknown) => e)) as YcTimeoutError
-    expect(err).toBeInstanceOf(YcTimeoutError)
+    const err = (await only.manager.ensure().catch((e: unknown) => e)) as Error
+    // Not a failure of yc: nobody was started, and the time of waiting is over.
+    expect(err.name).toBe("TokenSourceError")
     expect(err.message).toContain("already being refreshed in another instance")
     expect(only.manager.status().refreshing).toBe(false)
     expect(existsSync(lock)).toBe(true)
