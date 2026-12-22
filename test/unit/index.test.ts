@@ -994,7 +994,8 @@ describe("the log of the plugin", () => {
     expect(log.info.join("\n")).toContain('message="plugin loaded"')
   })
 
-  test("with OPENCODE_LOG_LEVEL=debug the steps of the token manager are written as well, with the token only as its beginning", async () => {
+  // The fake `yc` is started as an executable, which needs a shebang: POSIX only.
+  test.skipIf(!POSIX)("with OPENCODE_LOG_LEVEL=debug the steps of the token manager are written as well, with the token only as its beginning", async () => {
     process.env.OPENCODE_LOG_LEVEL = "debug"
     // No token in storage: `yc` gives one, and the token manager tells the log about it.
     process.env.FAKE_YC_TOKEN = FRESH

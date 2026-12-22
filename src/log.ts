@@ -205,6 +205,10 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         directoryReady = undefined
         failures++
       })
+    // The queue of this line, apart from the variable: the next line replaces the variable.
+    const pending = queue
+    writing.add(pending)
+    void pending.finally(() => void writing.delete(pending))
   }
 
   const interval = options.trimIntervalMs === null ? undefined : (options.trimIntervalMs ?? LOG_TRIM_INTERVAL_MS)
@@ -241,4 +245,15 @@ async function appendLine(file: string, line: string): Promise<void> {
   } finally {
     await handle.close()
   }
+}
+
+/** The queues of the lines not written yet, of every logger. */
+const writing = new Set<Promise<void>>()
+
+/**
+ * Ends when every line that was asked for so far is written or given up:
+ * the tests read the file after it.
+ */
+export async function whenWritten(): Promise<void> {
+  while (writing.size > 0) await Promise.all([...writing])
 }

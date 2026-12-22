@@ -19,7 +19,8 @@ describe("the log of the plugin", () => {
 
   describe("the file and the level, as OpenCode names them", () => {
     test("the file lies in the directory of the log of OpenCode", () => {
-      expect(logFile({ XDG_DATA_HOME: "/data" })).toBe(`/data/opencode/log/${LOG_FILE_NAME}`)
+      // The directory of the log of OpenCode; the separators are those of the system.
+      expect(logFile({ XDG_DATA_HOME: "/data" })).toBe(join("/data", "opencode", "log", LOG_FILE_NAME))
       // The environment of the test process (sent to a temporary directory by test/setup/log-home.ts).
       expect(logFile()).toBe(join(process.env.XDG_DATA_HOME ?? "", "opencode", "log", LOG_FILE_NAME))
     })
@@ -88,7 +89,7 @@ describe("the log of the plugin", () => {
 
     test("takes the file and the level from the environment when they are not given", () => {
       const logger = createLogger({ env: { XDG_DATA_HOME: "/data", OPENCODE_LOG_LEVEL: "debug" }, trimIntervalMs: null })
-      expect(logger.file).toBe(`/data/opencode/log/${LOG_FILE_NAME}`)
+      expect(logger.file).toBe(join("/data", "opencode", "log", LOG_FILE_NAME))
       expect(logger.level).toBe("DEBUG")
     })
 

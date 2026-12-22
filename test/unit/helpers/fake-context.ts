@@ -8,6 +8,7 @@
 import type { Model, Plugin, Provider } from "@opencode/plugin"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { whenWritten } from "../../../src/log.js"
 import { validateSchema, type Schema } from "./json-schema.js"
 
 export interface ProviderAdd {
@@ -203,17 +204,12 @@ export function pluginLogFile(): string {
 
 /**
  * The lines of the log of the plugin, by level, without the timestamp. A line
- * is written shortly after the call that asked for it, so the file is read
- * once it has stopped growing.
+ * is written shortly after the call that asked for it: the file is read once
+ * every line asked for so far is written.
  */
 export async function pluginLog(): Promise<PluginLog> {
-  let previous: string | undefined
-  while (true) {
-    const text = await readFile(pluginLogFile(), "utf8").catch(() => "")
-    if (text === previous) return byLevel(text)
-    previous = text
-    await Bun.sleep(20)
-  }
+  await whenWritten()
+  return byLevel(await readFile(pluginLogFile(), "utf8").catch(() => ""))
 }
 
 function byLevel(text: string): PluginLog {
