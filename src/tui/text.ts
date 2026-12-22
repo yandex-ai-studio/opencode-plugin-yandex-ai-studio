@@ -12,9 +12,13 @@ export interface UsagePercentages {
   readonly secondaryPercent: number
 }
 
-/** The browser login is open: which profile is logging in and how long it may take. */
-export function authWaitingMessage(profile: string | undefined, timeoutMs: number): string {
+/**
+ * The browser is open for the sign-in and the plugin waits: who is signing
+ * in (`yc` with its profile, or the OAuth sign-in) and for how long.
+ */
+export function authWaitingMessage(profile: string | undefined, timeoutMs: number, method: "yc" | "oauth" = "yc"): string {
   const minutes = Math.round(timeoutMs / 60_000)
+  if (method === "oauth") return `Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to ${minutes} min.`
   const whom = profile ? `profile "${profile}"` : "the default profile"
   return `Sign in to Yandex Cloud (${whom}): a browser is open for you to log in. Waiting up to ${minutes} min.`
 }
@@ -36,6 +40,8 @@ export function limitReachedMessage(usage: UsagePercentages): string {
 export const SIGN_IN_WINDOW = {
   title: "Yandex AI Studio: sign-in",
   lead: "yc opened a browser for you to sign in to Yandex Cloud.",
+  /** The same for the OAuth sign-in: the plugin opened the browser itself. */
+  leadOauth: "A browser is open for you to sign in to Yandex AI Studio.",
   /** How long OpenCode waits, and what closing the window does. */
   waiting: (timeoutMs: number) =>
     `Finish the sign-in in the browser. OpenCode waits up to ${Math.round(timeoutMs / 60_000)} min; closing this window cancels the sign-in.`,
@@ -247,6 +253,24 @@ const SUBSCRIPTION_FIELD: Record<string, string> = {
   tariff_id: "Tariff ID",
 }
 const timeText = (at: number) => new Date(at).toLocaleString()
+const REFRESH_TOKEN: Record<string, { text: string; feedback?: Feedback }> = {
+  present: { text: "present" },
+  // Two cases when the sign-in in the browser is needed again every time the token ends.
+  none: { text: "none: sign in again every 12 h", feedback: "warning" },
+  rejected: { text: "rejected by the server: sign in again every 12 h", feedback: "warning" },
+}
+const SIGN_IN_KEY: Record<string, { text: string; feedback?: Feedback }> = {
+  present: { text: "present" },
+  "not created yet": { text: "not created yet" },
+  // The file of the key is damaged: the plugin does not replace it, the user decides.
+  unreadable: { text: "unreadable", feedback: "error" },
+}
+/** What the OAuth sign-in keeps between its attempts; `yc` has nothing of the kind. */
+const oauthLines = (token: DebugReport["token"], now: number): WindowLine[] => [
+  ...(token.refresh !== undefined ? [row("Refresh token", REFRESH_TOKEN[token.refresh]?.text ?? "unknown", REFRESH_TOKEN[token.refresh]?.feedback)] : []),
+  ...(token.refreshedAt !== undefined ? [row("Last refresh", agoText(token.refreshedAt, now))] : []),
+  ...(token.key !== undefined ? [row("Sign-in key", SIGN_IN_KEY[token.key]?.text ?? "unknown", SIGN_IN_KEY[token.key]?.feedback)] : []),
+]
 /** An option as the window shows it; an endpoint switched off with `null` is named. */
 const optionText = (value: unknown): string =>
   value === null ? "off" : typeof value === "string" ? value : JSON.stringify(value)
@@ -309,6 +333,7 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     ...(token.error !== undefined ? [row("Error", token.error.replace(/\s+/g, " ").trim(), "error")] : []),
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
     ...(token.preview !== undefined ? [row("Token", token.preview)] : []),
+    ...(token.method === "oauth" ? oauthLines(token, now) : []),
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),

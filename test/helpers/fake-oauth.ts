@@ -65,14 +65,18 @@ export interface FakeOAuthOptions {
   readonly login?: "auto" | "page"
   /** The account of `login: "auto"`. */
   readonly account?: string
-  /** Addresses of return registered for the client besides `CALLBACK_URI`; tests add the address of their listener. */
+  /**
+   * Addresses of return registered for the client besides `CALLBACK_URI`; tests
+   * add the address of their listener. A `*` in the place of the port stands
+   * for any port, for a listener that asks the system for a free one.
+   */
   readonly redirectUris?: readonly string[]
   /** The lifetime of an access token in seconds; the real server answers 43199. */
   readonly expiresIn?: number
   /** How long a revocation takes to reach the services. The SLA of the real one is 15 seconds; the check saw it at once. */
   readonly revokeDelayMs?: number
-  /** Answers replacing the usual ones, by path; they are checked first. */
-  readonly answers?: Record<string, (request: OAuthRequest) => Response>
+  /** Answers replacing the usual ones, by path; they are checked first. A function that gives nothing leaves the usual answer. */
+  readonly answers?: Record<string, (request: OAuthRequest) => Response | undefined>
 }
 
 export interface FakeOAuth {
@@ -214,6 +218,13 @@ function signInPage(session: string): Response {
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } })
 }
 
+/** Whether the address of return is registered; an asterisk in the place of the port covers any port on `localhost`. */
+function registered(redirectUris: ReadonlySet<string>, redirectUri: string): boolean {
+  if (redirectUris.has(redirectUri)) return true
+  const anyPort = /^(https?:\/\/localhost):\d+(\/.*)$/.exec(redirectUri)
+  return anyPort !== null && redirectUris.has(`${anyPort[1]}:*${anyPort[2]}`)
+}
+
 export function startFakeOAuth(options: FakeOAuthOptions = {}): FakeOAuth {
   const redirectUris = new Set([CALLBACK_URI, ...(options.redirectUris ?? [])])
   const expiresIn = options.expiresIn ?? 43_199
@@ -264,7 +275,7 @@ export function startFakeOAuth(options: FakeOAuthOptions = {}): FakeOAuth {
       return refusal("invalid_request", { error_description: "The address of return is missing." })
     }
     // Seen live: another port of the address of return is refused with this text.
-    if (!redirectUris.has(redirectUri)) {
+    if (!registered(redirectUris, redirectUri)) {
       return back(redirectUri, query.state, {
         error: "invalid_request",
         error_description: `Invalid redirect: ${redirectUri} does not match one of the registered values.`,

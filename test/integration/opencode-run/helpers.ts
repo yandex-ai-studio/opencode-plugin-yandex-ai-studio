@@ -9,6 +9,8 @@ import { join } from "node:path"
 
 export const REPO = join(import.meta.dir, "..", "..", "..")
 export const FAKE_YC = join(REPO, "test", "helpers", "fake-yc.mjs")
+/** The stand-in for the program that opens a browser (started through the environment variable `BROWSER`). */
+export const FAKE_BROWSER = join(REPO, "test", "helpers", "fake-browser.mjs")
 export const TOKEN = "t0ken-from-yc-0123456789-abcdef"
 export const FOLDER = "b1gfixtures000000000"
 export const MODEL = `gpt://${FOLDER}/aliceai-llm-flash/latest`

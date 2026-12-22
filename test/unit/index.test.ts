@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
@@ -15,10 +15,13 @@ import {
   type RetryEvent,
 } from "./helpers/fake-context.js"
 import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
+import { startFakeOAuth } from "../helpers/fake-oauth.js"
 
 /** The fake `yc` is started as an executable, which needs a shebang. */
 const FAKE_YC = join(import.meta.dir, "..", "helpers", "fake-yc.mjs")
 const POSIX = process.platform !== "win32"
+/** The fake browser is started as an executable, like the fake `yc`. */
+const FAKE_BROWSER = join(import.meta.dir, "..", "helpers", "fake-browser.mjs")
 const STORAGE_KEY = "iam-token"
 /** With a trailing slash, to check that endpoints are joined without doubling it. */
 const BASE = `${ENDPOINT}/`
@@ -52,8 +55,17 @@ async function until(what: string, predicate: () => boolean): Promise<void> {
 /** Answers like AI Studio: recorded responses, with per-test overrides by path. */
 type Overrides = Record<string, (call: HttpCall) => Reply | Promise<Reply>>
 function aiStudio(overrides: Overrides) {
-  return (call: HttpCall): Reply | Promise<Reply> => {
+  return async (call: HttpCall): Promise<Reply> => {
     // Paths are relative to the endpoint: "/models-codex", "/api/codex/usage", ... .
+    // The requests to the fake sign-in server of a test go to it for real.
+    if (passthrough !== "" && call.url.startsWith(passthrough)) {
+      const res = await guardedFetch(call.url, { method: call.method, headers: call.headers, body: call.body })
+      const headers: Record<string, string> = {}
+      res.headers.forEach((value, name) => {
+        headers[name] = value
+      })
+      return { status: res.status, body: await res.text(), headers }
+    }
     const path = call.url.slice(ENDPOINT.length)
     const override = overrides[path]
     if (override) return override(call)
@@ -84,6 +96,12 @@ function usageOverride(window: Partial<{ used_percent: number; reset_after_secon
   }
 }
 
+/** The fetch of the process before any stub: the one the network guard allows, for the fake sign-in server. */
+const guardedFetch = globalThis.fetch
+/** The address of the fake sign-in server of the test, when there is one. */
+let passthrough = ""
+const savedBrowser = process.env.BROWSER
+
 // ---- per-test harness ----
 const temp = mkdtempSync(join(tmpdir(), "yandex-ai-studio-plugin-"))
 let overrides: Overrides
@@ -106,6 +124,7 @@ beforeAll(() => {
 beforeEach(() => {
   overrides = {}
   cleanups = []
+  passthrough = ""
   // The lines of the log are the ones of this test.
   rmSync(logFile(), { force: true })
   delete process.env.OPENCODE_LOG_LEVEL
@@ -116,8 +135,9 @@ afterEach(async () => {
   for (const cleanup of cleanups) cleanup()
   await sleep(0)
   http.restore()
-  for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_YC_")) delete process.env[name]
-})
+  for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_YC_") || name.startsWith("FAKE_BROWSER")) delete process.env[name]
+  if (savedBrowser === undefined) delete process.env.BROWSER
+  else process.env.BROWSER = savedBrowser})
 
 afterAll(() => {
   for (const name of ["TMPDIR", "TEMP", "TMP"] as const) {
@@ -193,6 +213,7 @@ describe("setup()", () => {
     expect(usage).toMatchObject({ planType: "enterprise", limitReached: false })
     expect(await context.handlers.status(undefined as never)).toEqual({
       state: "valid",
+      method: "yc",
       expiresAt: (context.storage.get(STORAGE_KEY) as { expiresAt: number }).expiresAt,
     })
   })
@@ -318,7 +339,7 @@ describe("setup()", () => {
     expect(context.contractViolations).toEqual([])
     expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
     // The attempt broke before the browser was asked for: the state is `failed`, not `missing`.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc" })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
     expect(failure.timedOut).toBe(false)
     expect(failure.reason).toContain("no-yc-here")
@@ -346,7 +367,7 @@ describe("setup()", () => {
     })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     expect(calls()).toBe(1)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc" })
 
     // A request to the model is not retried: without a sign-in it would open the browser again.
     await sleep(100)
@@ -367,7 +388,7 @@ describe("setup()", () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     await context.commands.get("yc-auth")!()
     expect(calls()).toBe(2)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number) })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
     expect(reports(context, "success")).toHaveLength(1)
     expect(settings(context).apiKey).toBe("t0ken-fresh-0123456789-abcdef")
   })
@@ -409,7 +430,7 @@ describe("setup()", () => {
     // The periodic check runs every 20 ms: were the plugin still asking, there would be more calls.
     await sleep(400)
     expect(calls()).toBe(3)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
     const debug = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(debug.token.error).toContain("3 times in a row")
     expect(debug.token.error).toContain("/yc-auth")
@@ -425,11 +446,11 @@ describe("setup()", () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 })
     await until("the browser", () => context.emitted.some((e) => e.name === "auth.waiting"))
     // How long the browser sign-in may take comes with the state: the window of the interface part shows it.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", timeoutMs: 60_000 })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", method: "yc", timeoutMs: 60_000 })
 
     expect(await context.handlers.cancel({} as never)).toEqual({ cancelled: true })
     await until("the cancelled sign-in", () => context.emitted.filter((e) => e.name === "auth.failed").length > 0)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
     expect(failure.timedOut).toBe(false)
     expect(failure.reason).toContain("cancelled")
@@ -665,18 +686,77 @@ describe("the debug method", () => {
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
   })
 
-  test.skipIf(!POSIX)("the option authMethod is oauth: until that sign-in is made the plugin says so and signs in with yc", async () => {
-    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
-    const context = await start({ baseURL: BASE, folderId: FOLDER, authMethod: "oauth" })
+  test.skipIf(!POSIX)("the option authMethod is oauth: the plugin signs in through the browser, keeps the refresh token and does not run yc", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    // The browser is the fake one: it signs in at once, the way a person would.
+    process.env.BROWSER = FAKE_BROWSER
+    const ycLog = join(temp, "yc-oauth.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      authMethod: "oauth",
+      oauthBaseURL: fake.issuer,
+      iamBaseURL: fake.iamBaseURL,
+      oauthCallbackPort: 0,
+    })
+    await until("the sign-in", () => context.storage.get(STORAGE_KEY) !== undefined)
     await settle(context)
 
     expect(context.contractViolations).toEqual([])
     const log = await pluginLog()
-    expect(log.warn.filter((line) => line.includes("oauth sign-in is not made"))).toHaveLength(1)
     expect(log.info.filter((line) => line.includes("the way to sign in is chosen"))).toEqual([
-      'message="the way to sign in is chosen" method=yc requested=oauth',
+      'message="the way to sign in is chosen" method=oauth',
     ])
-    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
+    // The token comes from the sign-in server and is accepted by the services.
+    const token = (context.storage.get(STORAGE_KEY) as { token: string }).token
+    expect(fake.accepts(token)).toBe(true)
+    expect(fake.requests.filter((request) => request.path === "/oauth/token")).toHaveLength(1)
+    // `yc` was not run: not for the token, and not for the folder either.
+    expect(existsSync(ycLog)).toBe(false)
+    expect(context.storage.get("oauth-sign-in")).toMatchObject({ refreshToken: expect.any(String) })
+    // The state and the window of `/yc-debug` name the way and what it keeps; there is no profile.
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "valid", method: "oauth" })
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.token).toMatchObject({
+      state: "valid",
+      method: "oauth",
+      refresh: "present",
+      refreshedAt: expect.any(Number),
+      key: "present",
+    })
+    expect(report.options).toMatchObject({ authMethod: "oauth", oauthCallbackPort: 0 })
+    expect(context.emitted.find((event) => event.name === "auth.waiting")?.payload).toMatchObject({ method: "oauth" })
+    // Nothing of the sign-in that is a secret is in the log.
+    const saved = context.storage.get("oauth-sign-in") as { refreshToken: string }
+    expect(JSON.stringify(log).includes(saved.refreshToken)).toBe(false)
+  })
+
+  test.skipIf(!POSIX)("the option authMethod is oauth and the browser cannot be opened: the sign-in ends with a timeout that names the reason", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    process.env.FAKE_BROWSER = "never"
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      authMethod: "oauth",
+      oauthBaseURL: fake.issuer,
+      iamBaseURL: fake.iamBaseURL,
+      oauthCallbackPort: 0,
+      interactiveTimeoutMs: 200,
+      autologin: false,
+    })
+    await until("the failed attempt", () => context.emitted.some((event) => event.name === "auth.failed"))
+
+    expect(context.contractViolations).toEqual([])
+    const failed = context.emitted.find((event) => event.name === "auth.failed")!.payload
+    expect(failed).toMatchObject({ method: "oauth", timedOut: true })
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out", method: "oauth" })
+    expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
   })
 
   test.skipIf(!POSIX)("without the option authMethod nothing is said about it, and the way to sign in is yc", async () => {
@@ -719,7 +799,7 @@ describe("the debug method", () => {
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
     // No token, and the attempt to get one broke before the browser was asked for.
-    expect(report.token).toEqual({ state: "failed", refreshing: false, error: expect.stringContaining("no-yc-here") })
+    expect(report.token).toEqual({ state: "failed", method: "yc", refreshing: false, error: expect.stringContaining("no-yc-here") })
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
     expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })
