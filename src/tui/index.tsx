@@ -52,15 +52,16 @@ export default Plugin.define({
      * after every event of the sign-in. */
     let alive = true
     const refreshStatus = () =>
-      askUntil(() => auth.status({}) as Promise<{ state: string; profile?: string; timeoutMs?: number }>, {
+      askUntil(() => auth.status({}) as Promise<{ state: string; method?: "yc" | "oauth"; profile?: string; timeoutMs?: number }>, {
         alive: () => alive,
       }).then((status) => {
         if (status && alive) applyState(status.state, status)
       })
 
     // ---- the window of attention ----
-    // `yc` opened a browser and waits for the sign-in: the window says so and
-    // offers to cancel. It closes by itself when the attempt ends.
+    // A browser is open for the sign-in (`yc` opened it, or it is the OAuth
+    // sign-in): the window says so and offers to cancel. It closes by itself
+    // when the attempt ends.
     let attentionOpen = false
     /** Asks the server part to stop the sign-in; the state then becomes `signed-out`. */
     const cancelSignIn = () => {
@@ -74,13 +75,13 @@ export default Plugin.define({
       attentionOpen = false
       context.ui.dialog.clear()
     }
-    const openAttention = (profile: string | undefined, timeoutMs: number) => {
+    const openAttention = (profile: string | undefined, timeoutMs: number, method: "yc" | "oauth") => {
       if (attentionOpen) return
       attentionOpen = true
       // The window has no key of its own: OpenCode closes it by Esc or Ctrl+C
       // and then reports that here.
       context.ui.dialog.show(
-        () => <SignInWindow context={context} profile={profile} timeoutMs={timeoutMs} />,
+        () => <SignInWindow context={context} profile={profile} timeoutMs={timeoutMs} method={method} />,
         () => {
           // OpenCode calls this for every way the window goes away: Esc or
           // Ctrl+C, another window taking its place, or this part itself. A
@@ -93,9 +94,9 @@ export default Plugin.define({
       context.ui.dialog.set({ size: "medium" })
     }
     /** The browser is open and waits for the sign-in. */
-    const beginWaiting = (profile: string | undefined, timeoutMs: number) => {
+    const beginWaiting = (profile: string | undefined, timeoutMs: number, method: "yc" | "oauth") => {
       setWaiting(true)
-      openAttention(profile, timeoutMs)
+      openAttention(profile, timeoutMs, method)
     }
     /** The attempt is over, well or badly: there is nothing to wait for. */
     const endWaiting = () => {
@@ -110,9 +111,9 @@ export default Plugin.define({
     let told: NoSignIn | undefined
     /** How many toasts of the event `auth.failed` have not been matched to a state report yet. */
     let toldByEvents = 0
-    const applyState = (state: string, status: { profile?: string; timeoutMs?: number } = {}) => {
+    const applyState = (state: string, status: { method?: "yc" | "oauth"; profile?: string; timeoutMs?: number } = {}) => {
       // A browser that was opened before this part was running is known by the state alone.
-      if (state === "interactive") beginWaiting(status.profile, status.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS)
+      if (state === "interactive") beginWaiting(status.profile, status.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS, status.method ?? "yc")
       // The browser is no longer open, if it was: the attempt has ended.
       else endWaiting()
       const next = state === "signed-out" || state === "failed" ? state : undefined
@@ -141,14 +142,17 @@ export default Plugin.define({
         .catch(() => {})
 
     const stop = auth.events.on("auth.waiting", (event) => {
-      const data = event.data as { profile?: string; timeoutMs: number }
-      beginWaiting(data.profile, data.timeoutMs)
+      const data = event.data as { profile?: string; method?: "yc" | "oauth"; timeoutMs: number }
+      beginWaiting(data.profile, data.timeoutMs, data.method ?? "yc")
       context.ui.toast.show({
         title: "Yandex AI Studio",
-        message: authWaitingMessage(data.profile, data.timeoutMs),
+        message: authWaitingMessage(data.profile, data.timeoutMs, data.method),
         variant: "warning",
       })
-      notify("OpenCode is waiting for a sign-in to Yandex Cloud", "yc opened a browser for you to log in")
+      notify(
+        "OpenCode is waiting for a sign-in to Yandex Cloud",
+        data.method === "oauth" ? "A browser is open for you to sign in to Yandex AI Studio" : "yc opened a browser for you to log in",
+      )
     })
 
     const stopSucceeded = auth.events.on("auth.succeeded", (event) => {

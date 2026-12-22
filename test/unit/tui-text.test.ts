@@ -34,6 +34,10 @@ describe("auth toasts", () => {
     expect(authWaitingMessage(undefined, 90_000)).toBe(
       "Sign in to Yandex Cloud (the default profile): a browser is open for you to log in. Waiting up to 2 min.",
     )
+    // The OAuth sign-in has no profile: the plugin opened the browser itself.
+    expect(authWaitingMessage(undefined, 90_000, "oauth")).toBe(
+      "Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to 2 min.",
+    )
   })
 
   test("success shows the time of day the token is valid until", () => {
@@ -62,6 +66,8 @@ describe("the window of attention", () => {
       "Finish the sign-in in the browser. OpenCode waits up to 5 min; closing this window cancels the sign-in.",
     )
     expect(SIGN_IN_WINDOW.profile("sandbox")).toBe("Profile: sandbox")
+    // The OAuth sign-in: the plugin opened the browser itself.
+    expect(SIGN_IN_WINDOW.leadOauth).toBe("A browser is open for you to sign in to Yandex AI Studio.")
   })
 })
 
@@ -262,6 +268,30 @@ describe("the /yc-debug window", () => {
     expect(rows(missing)).not.toHaveProperty("Token")
     expect(rows(missing)).not.toHaveProperty("Valid until")
     expect(rows(missing)).not.toHaveProperty("Error")
+  })
+
+  test("the OAuth sign-in: what it keeps follows the token, with the two cases that need the browser again as warnings", () => {
+    const oauth = (token: Partial<DebugReport["token"]>) => report({ token: { state: "valid", refreshing: false, method: "oauth", ...token } })
+    const present = oauth({ refresh: "present", refreshedAt: NOW - 5 * MINUTE, key: "present" })
+    expect(rows(present)["Refresh token"]).toBe("present")
+    expect(rows(present)["Last refresh"]).toBe("5 min ago")
+    expect(rows(present)["Sign-in key"]).toBe("present")
+    expect(colours(present)).toEqual({ State: "success" })
+    // The account gets no refresh token, or the server refused it: the sign-in is needed again every time the token ends.
+    expect(rows(oauth({ refresh: "none" }))["Refresh token"]).toBe("none: sign in again every 12 h")
+    expect(colours(oauth({ refresh: "none" }))["Refresh token"]).toBe("warning")
+    expect(rows(oauth({ refresh: "rejected" }))["Refresh token"]).toBe("rejected by the server: sign in again every 12 h")
+    expect(colours(oauth({ refresh: "rejected" }))["Refresh token"]).toBe("warning")
+    // The file of the key is damaged: an error, the plugin does not replace the file.
+    expect(rows(oauth({ key: "unreadable" }))["Sign-in key"]).toBe("unreadable")
+    expect(colours(oauth({ key: "unreadable" }))["Sign-in key"]).toBe("error")
+    expect(rows(oauth({ key: "not created yet" }))["Sign-in key"]).toBe("not created yet")
+    // What was not said is not shown; `yc` keeps nothing of the kind.
+    expect(rows(oauth({ refreshedAt: undefined }))).not.toHaveProperty("Last refresh")
+    expect(rows(report({ token: { state: "valid", refreshing: false, method: "yc" } }))).not.toHaveProperty("Refresh token")
+    expect(rows(report({ token: { state: "valid", refreshing: false } }))).not.toHaveProperty("Sign-in key")
+    // The copy keeps the rows next to the token.
+    expect(debugText(present, NOW)).toMatch(/Token: t0ken-…\(31\)\s+Refresh token: present\s+Last refresh: 5 min ago\s+Sign-in key: present/)
   })
 
   test("without a sign-in the state is named, and the reason follows it in full", () => {

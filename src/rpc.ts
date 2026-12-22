@@ -53,6 +53,14 @@ export interface DebugReport {
     readonly preview?: string
     /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
     readonly error?: string
+    /** How the plugin gets its token. */
+    readonly method?: "yc" | "oauth"
+    /** Only for `oauth`: the state of the saved refresh token. */
+    readonly refresh?: "present" | "none" | "rejected"
+    /** Only for `oauth`: when the token last came from the server; absent before the first time. */
+    readonly refreshedAt?: number
+    /** Only for `oauth`: the key the requests of the sign-in are signed with. */
+    readonly key?: "present" | "not created yet" | "unreadable"
   }
   readonly models: {
     readonly total: number
@@ -136,14 +144,16 @@ export const YandexAuth = Rpc.define({
           timeoutMs: { type: "number" },
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
+          method: { type: "string", enum: ["yc", "oauth"] },
         },
-        required: ["state"],
+        required: ["state", "method"],
         additionalProperties: false,
       },
     },
     /**
-     * Cancels the sign-in whose browser is open: `yc` is stopped and the
-     * state becomes `signed-out`. `cancelled` is false when there was no
+     * Cancels the sign-in whose browser is open: `yc` is stopped, or the
+     * listener of the OAuth sign-in is closed, and the state becomes
+     * `signed-out`. `cancelled` is false when there was no
      * such sign-in to cancel; then nothing happened.
      */
     cancel: {
@@ -235,8 +245,13 @@ export const YandexAuth = Rpc.define({
               preview: { type: "string" },
               /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
               error: { type: "string" },
+              /** How the plugin gets its token. */
+              method: { type: "string", enum: ["yc", "oauth"] },
+              refresh: { type: "string", enum: ["present", "none", "rejected"] },
+              refreshedAt: { type: "number" },
+              key: { type: "string", enum: ["present", "not created yet", "unreadable"] },
             },
-            required: ["state", "refreshing"],
+            required: ["state", "refreshing", "method"],
             additionalProperties: false,
           },
           models: {
@@ -323,8 +338,9 @@ export const YandexAuth = Rpc.define({
       },
     },
     /**
-     * `yc` opened a browser for re-authorization and is blocking until
-     * the user completes login (up to `timeoutMs`).
+     * A browser is open for the sign-in (`yc` opened it, or it is the OAuth
+     * sign-in) and the plugin waits until the user completes it (up to
+     * `timeoutMs`).
      */
     "auth.waiting": {
       schema: {
@@ -332,6 +348,7 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
+          method: { type: "string", enum: ["yc", "oauth"] },
           timeoutMs: { type: "number" },
         },
         required: ["timeoutMs"],
@@ -344,6 +361,7 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
+          method: { type: "string", enum: ["yc", "oauth"] },
           expiresAt: { type: "number" },
         },
         required: ["expiresAt"],
@@ -356,6 +374,7 @@ export const YandexAuth = Rpc.define({
         properties: {
           /** Undefined when the plugin runs without the `profile` option. */
           profile: { type: "string" },
+          method: { type: "string", enum: ["yc", "oauth"] },
           reason: { type: "string" },
           timedOut: { type: "boolean" },
         },

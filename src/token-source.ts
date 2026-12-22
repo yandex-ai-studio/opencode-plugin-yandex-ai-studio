@@ -17,10 +17,26 @@ export interface TokenSource {
    */
   acquire(handlers: TokenSourceHandlers): Promise<string>
   /**
-   * The fields of the lifecycle events that tell which way the sign-in goes,
-   * such as the profile of `yc`.
+   * The fields of the lifecycle events that tell which way the sign-in goes:
+   * the profile of `yc`, or the way itself (`method`) when it is not `yc`.
    */
-  readonly event: { readonly profile?: string }
+  readonly event: { readonly profile?: string; readonly method?: "yc" | "oauth" }
+  /**
+   * What the source knows about its own way of signing in, for the window of
+   * `/yc-debug`: of the OAuth sign-in, the refresh token, when it was last
+   * used, and its key. Nothing to show for `yc`.
+   */
+  details?(): TokenSourceDetails
+}
+
+/** What a source tells about itself; every field is optional, as only some sources have it. */
+export interface TokenSourceDetails {
+  /** `present`: a refresh token is saved; `none`: the account gets none, so the sign-in is repeated when the token ends; `rejected`: the server refused it for good. */
+  readonly refresh?: "present" | "none" | "rejected"
+  /** When the token was last refreshed with the refresh token. */
+  readonly refreshedAt?: number
+  /** The key the requests of the sign-in are signed with. */
+  readonly key?: "present" | "not created yet" | "unreadable"
 }
 
 export interface TokenSourceHandlers {

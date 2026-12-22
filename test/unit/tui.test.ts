@@ -79,6 +79,22 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts[0]?.message).toBe(authWaitingMessage(undefined, fiveMinutes))
     })
 
+    test("the OAuth sign-in is named in its warning and its notification; it has no profile", () => {
+      fake.emit("auth.waiting", { method: "oauth", timeoutMs: fiveMinutes })
+
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: authWaitingMessage(undefined, fiveMinutes, "oauth"), variant: "warning" },
+      ])
+      expect(fake.notifications).toEqual([
+        {
+          title: "OpenCode is waiting for a sign-in to Yandex Cloud",
+          message: "A browser is open for you to sign in to Yandex AI Studio",
+          notification: { when: "always" },
+        },
+      ])
+      expect(fake.dialogOpen()).toBe(true)
+    })
+
     test("the sign-in succeeded: a success message for three seconds, and the indicator is gone", async () => {
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
@@ -160,6 +176,17 @@ describe("the interface part of the plugin", () => {
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
       expect(asked()).toBe(1)
+    })
+
+    test("the window of the OAuth sign-in says that a browser is open, and names no profile", async () => {
+      await restart({}, { drawDialogs: true })
+      fake.emit("auth.waiting", { method: "oauth", timeoutMs: fiveMinutes })
+
+      const text = (await fake.dialogText()).join("\n")
+      expect(text).toContain("Yandex AI Studio: sign-in")
+      expect(text).toContain("A browser is open for you to sign in to Yandex AI Studio.")
+      expect(text).not.toContain("yc opened")
+      expect(text).not.toContain("Profile:")
     })
 
     test("the window says what is waited for and how to cancel it, and has no key of its own", async () => {
