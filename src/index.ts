@@ -242,18 +242,15 @@ async function oauthSourceFromOptions(
   // The key of the sign-in lives in a file of the data directory of OpenCode; a
   // damaged file is an error and is never replaced (see `loadOrCreateDpopKey`).
   const keyFile = dpopKeyFile()
-  let key
   try {
-    const made = await loadOrCreateDpopKey(keyFile)
-    key = made.key
-    if (made.created) log.info("oauth sign-in key created", { file: keyFile })
+    if ((await loadOrCreateDpopKey(keyFile)).created) log.info("oauth sign-in key created", { file: keyFile })
   } catch (err) {
     log.warn("oauth sign-in key is unreadable", { file: keyFile, error: (err as Error).message })
     return unusable(err as Error, "unreadable")
   }
   return createOAuthTokenSource({
     endpoints,
-    key,
+    keyFile,
     interactiveTimeoutMs: o.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
     // The storage of the plugin, like the token itself; the refresh token never goes elsewhere.
     store: {
@@ -432,6 +429,9 @@ export default Plugin.define({
         load: async () => (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined,
         save: async (state) => {
           await ctx.storage.set(STORAGE_KEY, state as unknown as Parameters<typeof ctx.storage.set>[1])
+        },
+        remove: async () => {
+          await ctx.storage.remove(STORAGE_KEY)
         },
         emit: async (event) => {
           try {
@@ -858,6 +858,30 @@ export default Plugin.define({
           }
         },
       })
+      // Only with the OAuth sign-in: its tokens are the ones the plugin can
+      // revoke. The sign-in of `yc` belongs to `yc`.
+      if (oauth !== undefined) {
+        editor.add({
+          name: "yc-signout",
+          description: "Sign out of Yandex AI Studio: its tokens are revoked and forgotten",
+          execute: async () => {
+            log.info("the /yc-signout command asked to sign out")
+            try {
+              const result = await manager.signOut()
+              await ctx.provider.reload()
+              const again = "To sign in again run /yc-auth."
+              if (result.problems.length === 0) {
+                await report(`Signed out of Yandex AI Studio: its tokens are revoked. ${again}`, "success")
+              } else {
+                // What the server did not revoke is no secret of the report: the log has the reasons.
+                await report(`Signed out of Yandex AI Studio, but its tokens could not all be revoked: they end by themselves. ${again}`, "warning")
+              }
+            } catch (err) {
+              await report(`Could not sign out of Yandex AI Studio: ${(err as Error).message}`, "error")
+            }
+          },
+        })
+      }
     })
 
     return () => {

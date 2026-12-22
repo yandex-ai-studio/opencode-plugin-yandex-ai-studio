@@ -21,6 +21,9 @@ export function fakeHost(store = new Map<string, TokenState>()): FakeHost {
     save: async (state) => {
       store.set("iam-token", state)
     },
+    remove: async () => {
+      store.delete("iam-token")
+    },
     emit: async (event) => {
       events.push(event)
     },
