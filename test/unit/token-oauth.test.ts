@@ -2,11 +2,11 @@
 // (`test/helpers/fake-oauth.ts`), with a real listener on a port the system chooses.
 import { afterAll, describe, expect, test } from "bun:test"
 import { createServer } from "node:http"
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Logger } from "../../src/log.js"
-import { loadOrCreateDpopKey } from "../../src/oauth.js"
+import { createOAuthClient, loadOrCreateDpopKey } from "../../src/oauth.js"
 import { createOAuthTokenSource, isFinalRefusal, openInBrowser, type OAuthSaved } from "../../src/token-oauth.js"
 import { TokenSourceError } from "../../src/token-source.js"
 import { TokenManager } from "../../src/token.js"
@@ -58,10 +58,10 @@ async function harness(
   const log = (level: string) => (message: string, fields?: Record<string, unknown>) => void logs.push({ level, message, fields: fields ?? {} })
   // The key of the sign-in is the same for every instance of the plugin: one file.
   const keyFile = options.shared?.keyFile ?? join(dir, `key-${made}.json`)
-  const { key } = await loadOrCreateDpopKey(keyFile)
+  await loadOrCreateDpopKey(keyFile)
   const source = createOAuthTokenSource({
     endpoints: { issuer: fake.issuer, iamBaseURL: fake.iamBaseURL, callbackPort: options.port ?? 0 },
-    key,
+    keyFile,
     interactiveTimeoutMs: options.timeoutMs ?? 5_000,
     // The storage of the plugin, as a list of what was saved.
     store: {
@@ -424,5 +424,120 @@ describe("opening the browser", () => {
     delete process.env.FAKE_BROWSER
     delete process.env.FAKE_BROWSER_LOG
     expect(JSON.parse(readFileSync(log, "utf8").trim())).toEqual({ address: "http://127.0.0.1:1/x" })
+  })
+})
+
+describe("the sign-out of the OAuth sign-in", () => {
+  /** Signs in through the fake browser and gives the source and the token it issued. */
+  async function signedIn(options: Parameters<typeof harness>[0] = {}) {
+    const h = await harness(options)
+    const token = await attempt(h.source).promise
+    return { h, token }
+  }
+
+  test("revokes the refresh token and the access token, forgets what it kept and deletes the key", async () => {
+    const { h, token } = await signedIn()
+    try {
+      const refreshToken = h.saved.at(-1)!.refreshToken!
+      h.logs.length = 0
+      const result = await h.source.signOut!(token)
+
+      expect(result).toEqual({ refresh: "revoked", access: "revoked", problems: [] })
+      // The server took both: the access token is no longer accepted, and the refresh token is refused for good.
+      expect(h.fake.accepts(token)).toBe(false)
+      const other = join(dir, `key-of-the-check-${made}.json`)
+      const { key } = await loadOrCreateDpopKey(other)
+      const client = createOAuthClient({ endpoints: { issuer: h.fake.issuer, iamBaseURL: h.fake.iamBaseURL, callbackPort: 0 }, key })
+      const refused = await client.refresh(refreshToken).catch((err: unknown) => err)
+      expect(isFinalRefusal(refused)).toBe(true)
+      // Nothing is kept, and the window of `/yc-debug` says so.
+      expect(h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
+      expect(existsSync(h.keyFile)).toBe(false)
+      expect(h.logs.filter((line) => line.level !== "debug").map((line) => [line.level, line.message])).toEqual([
+        ["info", "oauth token revoked"],
+        ["info", "oauth sign-in key deleted"],
+      ])
+    } finally {
+      h.fake.close()
+    }
+  })
+
+  test("the access token it is given may have ended: with a refresh token a fresh one is asked for, and both are revoked", async () => {
+    const { h } = await signedIn()
+    try {
+      // No access token from the manager at all.
+      const result = await h.source.signOut!(undefined)
+
+      expect(result).toEqual({ refresh: "revoked", access: "revoked", problems: [] })
+      // The refresh was asked for, then the revocation of the refresh token and of the access token the manager knew.
+      const paths = h.fake.requests.map((request) => request.path)
+      expect(paths.slice(-3)).toEqual(["/oauth/token", "/iam/v1/refreshTokens:revoke", "/iam/v1/tokens:revoke"])
+    } finally {
+      h.fake.close()
+    }
+  })
+
+  test("when the server cannot be reached nothing is revoked, and what was kept is forgotten anyway", async () => {
+    const { h, token } = await signedIn()
+    try {
+      const secrets = [token, h.saved.at(-1)!.refreshToken!]
+      h.fake.close()
+      const result = await h.source.signOut!(token)
+
+      expect(result.refresh).toBe("not revoked")
+      expect(result.access).toBe("not revoked")
+      expect(result.problems.length).toBeGreaterThan(0)
+      // No secret in the problems or in the log.
+      for (const secret of secrets) {
+        expect(JSON.stringify(result).includes(secret)).toBe(false)
+        expect(JSON.stringify(h.logs).includes(secret)).toBe(false)
+      }
+      expect(h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
+      expect(existsSync(h.keyFile)).toBe(false)
+    } finally {
+      h.fake.close()
+    }
+  })
+
+  test("after the sign-out the next sign-in makes a new key and works", async () => {
+    const { h, token } = await signedIn()
+    try {
+      const before = readFileSync(h.keyFile, "utf8")
+      await h.source.signOut!(token)
+      h.browser.set(personOf(h.fake))
+      const next = await attempt(h.source).promise
+
+      expect(h.fake.accepts(next)).toBe(true)
+      expect(h.source.details!()).toMatchObject({ refresh: "present", key: "present" })
+      expect(existsSync(h.keyFile)).toBe(true)
+      expect(readFileSync(h.keyFile, "utf8")).not.toBe(before)
+    } finally {
+      h.fake.close()
+    }
+  })
+
+  test("through the manager: the plugin asks for no sign-in by itself until /yc-auth", async () => {
+    const { h, token } = await signedIn()
+    try {
+      const host = fakeHost()
+      const manager = new TokenManager({ source: h.source, initial: { token, expiresAt: Date.now() + 3_600_000 } }, host.host)
+      await host.host.save({ token, expiresAt: Date.now() + 3_600_000 })
+      await manager.signOut()
+
+      expect(manager.phase()).toBe("signed-out")
+      expect(host.store.has("iam-token")).toBe(false)
+      // Neither the periodic check nor the answer 401 starts an attempt, even with autologin on.
+      await manager.ensure().catch(() => {})
+      await manager.renew().catch(() => {})
+      expect(h.browser.opens).toHaveLength(1)
+      expect(host.store.has("iam-token")).toBe(false)
+      // The command of the user starts one.
+      h.browser.set(personOf(h.fake))
+      await manager.force()
+      expect(h.browser.opens).toHaveLength(2)
+      expect(manager.phase()).toBe("valid")
+    } finally {
+      h.fake.close()
+    }
   })
 })

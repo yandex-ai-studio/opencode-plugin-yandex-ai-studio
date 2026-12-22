@@ -24,18 +24,25 @@ import { randomBytes } from "node:crypto"
 import { createServer, type Server } from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { unlink } from "node:fs/promises"
 import type { Logger } from "./log.js"
 import {
   CALLBACK_PATH,
   callbackUri,
   createOAuthClient,
   createPkce,
-  type DpopKey,
   type OAuthEndpoints,
   OAuthError,
+  loadOrCreateDpopKey,
   readCallback,
 } from "./oauth.js"
-import { TokenSourceError, type TokenSource, type TokenSourceDetails, type TokenSourceHandlers } from "./token-source.js"
+import {
+  TokenSourceError,
+  type SignOutResult,
+  type TokenSource,
+  type TokenSourceDetails,
+  type TokenSourceHandlers,
+} from "./token-source.js"
 
 /**
  * What the source keeps between its attempts, in the storage of the plugin
@@ -56,7 +63,8 @@ export interface OAuthStore {
 
 export interface OAuthTokenSourceOptions {
   readonly endpoints: OAuthEndpoints
-  readonly key: DpopKey
+  /** The file of the key of the sign-in (`dpopKeyFile()`): the sign-out deletes it and the next sign-in makes a new one. */
+  readonly keyFile: string
   /** How long the sign-in in the browser may take. The manager owns the number and passes it here. */
   readonly interactiveTimeoutMs: number
   readonly store: OAuthStore
@@ -94,8 +102,28 @@ const cancelled = (): TokenSourceError =>
  * attempt of one manager.
  */
 export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenSource {
-  const { endpoints, key, store, log } = options
-  const client = createOAuthClient({ endpoints, key, log })
+  const { endpoints, keyFile, store, log } = options
+  /** The client with the key of the file; made again after the sign-out deleted the file. */
+  let client: ReturnType<typeof createOAuthClient> | undefined
+  let keyState: NonNullable<TokenSourceDetails["key"]> = "present"
+  /**
+   * The client of the sign-in. The key is read from its file when there is
+   * none in memory: the sign-out deleted the file, and the next sign-in
+   * makes a new key there.
+   */
+  async function getClient(): Promise<ReturnType<typeof createOAuthClient>> {
+    if (client === undefined) {
+      try {
+        client = createOAuthClient({ endpoints, key: (await loadOrCreateDpopKey(keyFile)).key, log })
+      } catch (err) {
+        keyState = "unreadable"
+        const detail = `The key of the sign-in cannot be read: ${(err as Error).message}`
+        throw new TokenSourceError(`Yandex AI Studio: ${detail} Delete the file ${keyFile}, or make it readable, then try again (the /yc-auth command).`, false, detail)
+      }
+      keyState = "present"
+    }
+    return client
+  }
   /** What is saved, as this source last saw it; read at every attempt, so that the instances of the plugin agree. */
   let saved: OAuthSaved | undefined
   /** Ends the sign-in whose browser is open, while there is one. */
@@ -120,7 +148,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     const refreshToken = saved?.refreshToken
     if (refreshToken === undefined || refreshToken === "") return undefined
     try {
-      const tokens = await client.refresh(refreshToken)
+      const tokens = await (await getClient()).refresh(refreshToken)
       // Seen live: a working refresh gives the same refresh token back; one that the answer does not name stays.
       await keep({ refreshToken: tokens.refreshToken ?? refreshToken, refreshedAt: Date.now() })
       log.debug("oauth token refreshed with the refresh token", { hasNewRefreshToken: tokens.refreshToken !== undefined })
@@ -162,7 +190,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     )
 
   /** The sign-in in the browser. */
-  function signIn(browserOpen: (stop: () => void) => void): Promise<string> {
+  function signIn(browserOpen: (stop: () => void) => void, client: ReturnType<typeof createOAuthClient>): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       /** What the sign-in started with; the answer of the browser has to match it. */
       const pkce = createPkce()
@@ -291,14 +319,99 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     details: (): TokenSourceDetails => ({
       refresh: saved?.refreshToken !== undefined ? "present" : saved?.refreshRejected === true ? "rejected" : "none",
       ...(saved?.refreshedAt === undefined ? {} : { refreshedAt: saved.refreshedAt }),
-      key: "present",
+      key: keyState,
     }),
+    signOut: async (accessToken): Promise<SignOutResult> => {
+      const out: { refresh: SignOutResult["refresh"]; access: SignOutResult["access"]; problems: string[] } = {
+        refresh: "none",
+        access: "none",
+        problems: [],
+      }
+      /** Asks the server to revoke one token; a refusal becomes a problem of the report, never a line of the log with the token in it. */
+      const revoke = async (which: "refresh" | "access", run: () => Promise<void>) => {
+        try {
+          await run()
+          return true
+        } catch (err) {
+          const said = err instanceof OAuthError ? `${err.status}${err.code === undefined ? "" : ` ${err.code}`}` : (err as Error).message
+          log.warn("oauth token not revoked", { token: which, error: said })
+          out.problems.push(`the ${which} token: ${said}`)
+          return false
+        }
+      }
+      /** The client is needed for every request; without the key nothing can be revoked. */
+      const api = await getClient().catch((err: Error) => {
+        out.problems.push(`the key of the sign-in cannot be read (${err.message})`)
+        return undefined
+      })
+      saved = await store.load().catch(() => undefined)
+      let refreshToken = saved?.refreshToken
+      if (refreshToken === "") refreshToken = undefined
+      /**
+       * The access token that authorizes the revocations. The one the manager
+       * knew may have ended (they last 12 hours), so with a refresh token a
+       * fresh one is asked for first. A refresh token the server refused
+       * for good has nothing left to revoke.
+       */
+      let authorizing = accessToken
+      let fresh: string | undefined
+      if (api !== undefined && refreshToken !== undefined) {
+        try {
+          const tokens = await api.refresh(refreshToken)
+          // Seen live: a working refresh gives the same refresh token back.
+          refreshToken = tokens.refreshToken ?? refreshToken
+          authorizing = fresh = tokens.accessToken
+        } catch (err) {
+          // Refused for good: nothing is left to revoke. Not answered: the
+          // refresh token goes on being revoked with the token the manager knew.
+          if (isFinalRefusal(err)) refreshToken = undefined
+          out.problems.push(
+            isFinalRefusal(err)
+              ? `the refresh token was already refused by the server (${(err as OAuthError).code ?? (err as OAuthError).status})`
+              : `the sign-in server did not answer the request for a fresh token (${(err as Error).message})`,
+          )
+        }
+      }
+      // The refresh token goes first: its revocation is what the access token authorizes.
+      if (api === undefined) {
+        if (refreshToken !== undefined) out.refresh = "not revoked"
+      } else if (refreshToken !== undefined) {
+        if (authorizing === undefined) {
+          out.problems.push("the refresh token: there is no access token to authorize its revocation")
+        } else if (await revoke("refresh", () => api.revokeRefreshToken(authorizing, refreshToken))) out.refresh = "revoked"
+        if (out.refresh !== "revoked") out.refresh = "not revoked"
+      }
+      // Both access tokens when the fresh one is not the one the manager knew.
+      const access = [...new Set([fresh, accessToken].filter((token): token is string => token !== undefined))]
+      out.access = access.length === 0 ? "none" : "not revoked"
+      let every = access.length > 0
+      if (api !== undefined) {
+        for (const token of access) if (!(await revoke("access", () => api.revokeAccessToken(token)))) every = false
+      }
+      if (every) out.access = "revoked"
+      log.info("oauth token revoked", { refresh: out.refresh, access: out.access })
+      // What the source kept goes whatever the server answered: a token the
+      // server did not revoke ends by itself.
+      saved = {}
+      await store.save({}).catch((err: Error) => void out.problems.push(`the saved sign-in could not be cleared (${err.message})`))
+      client = undefined
+      keyState = "not created yet"
+      await unlink(keyFile).then(
+        () => void log.info("oauth sign-in key deleted", { file: keyFile }),
+        (err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") return
+          log.warn("oauth sign-in key not deleted", { file: keyFile, error: err.message })
+          out.problems.push(`the key of the sign-in was not deleted (${err.message})`)
+        },
+      )
+      return out
+    },
     acquire: async ({ browserOpen }: TokenSourceHandlers): Promise<string> => {
       saved = await store.load().catch(() => undefined)
       const refreshed = await refreshWith()
       if (refreshed !== undefined) return refreshed
-      return signIn(browserOpen)
-    },
+      const client = await getClient()
+      return signIn(browserOpen, client)    },
   }
 }
 
