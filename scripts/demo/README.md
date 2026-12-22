@@ -1,20 +1,20 @@
-# Демонстрационная копия: состояния входа
+# Демонстрационная копия плагина: состояния входа и виды окон
 
 Настоящий OpenCode с плагином из этого репозитория в трёх состояниях входа и в пяти видах окна `/yc-debug` — чтобы посмотреть, как выглядит строка состояния и окно `/yc-debug`, не трогая рабочий OpenCode. У копии свой домашний каталог, база и конфигурация, а `yc` и AI Studio заменены поддельными на этом же компьютере: наружу ничего не уходит.
 
 ## Запуск
 
 ```sh
-scripts/auth_demo/demo.sh failed       # yc не выдаёт токен: YC[ERROR]
-scripts/auth_demo/demo.sh signed-out   # YC[AUTH…] 5 секунд, затем YC[SIGN IN]
-scripts/auth_demo/demo.sh valid        # обычный вид с квотой, для сравнения
+scripts/demo/demo.sh failed       # yc не выдаёт токен: YC[ERROR]
+scripts/demo/demo.sh signed-out   # YC[AUTH…] 5 секунд, затем YC[SIGN IN]
+scripts/demo/demo.sh valid        # обычный вид с квотой, для сравнения
 
 # Другие виды окна /yc-debug:
-scripts/auth_demo/demo.sh subscriptions # folder не задан и найден в подписках
-scripts/auth_demo/demo.sh no-folder    # folder не найден
-scripts/auth_demo/demo.sh quota-limit  # квота исчерпана
-scripts/auth_demo/demo.sh no-models    # каталог моделей не отвечает
-scripts/auth_demo/demo.sh old-config  # в конфиге есть ключи, которые плагин не читает
+scripts/demo/demo.sh subscriptions # folder не задан и найден в подписках
+scripts/demo/demo.sh no-folder    # folder не найден
+scripts/demo/demo.sh quota-limit  # квота исчерпана
+scripts/demo/demo.sh no-models    # каталог моделей не отвечает
+scripts/demo/demo.sh old-config  # в конфиге есть ключи, которые плагин не читает
 ```
 
 Нужны Linux, `opencode` в `PATH`, `node` (поддельный `yc` — скрипт на нём) и установленные зависимости репозитория (`npm ci`). Выход — `/exit` или Ctrl+C; временный каталог копии удаляется.
@@ -40,7 +40,7 @@ scripts/auth_demo/demo.sh old-config  # в конфиге есть ключи, �
 `demo.test.ts` запускает копию в псевдотерминале, читает экран, для режимов с другими видами `/yc-debug` открывает это окно и ждёт строку этого вида, а команду `demo.sh` проверяет целиком, включая выход по Ctrl+C. В `npm test` проверка не входит: запускается вручную.
 
 ```sh
-node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
+node_modules/.bin/bun test scripts/demo/demo.test.ts
 ```
 
 Копия запускается с `--standalone`, без фонового сервиса: сервис слушает один порт на всю машину, и он занят рабочим OpenCode.

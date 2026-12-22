@@ -1,6 +1,6 @@
 // Checks of the demonstration copy, started by hand (they run the real
 // OpenCode and take about a minute):
-//   node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
+//   node_modules/.bin/bun test scripts/demo/demo.test.ts
 //
 // - every mode is started in a pseudoterminal and the status line is read;
 // - the command `demo.sh` itself is started the way a person starts it, and
@@ -110,7 +110,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration command", () =>
   test("demo.sh failed: YC[ERROR] on the screen, and Ctrl+C removes the temporary directory", async () => {
     const directories = () => Array.from(new Bun.Glob("/tmp/yandex-ai-studio-run-*").scanSync("."))
     const before = new Set(directories())
-    t = startCommand(["sh", join(REPO, "scripts", "auth_demo", "demo.sh"), "failed"])
+    t = startCommand(["sh", join(REPO, "scripts", "demo", "demo.sh"), "failed"])
     let shown = false
     for (let i = 0; i < 150 && !shown; i++) {
       await Bun.sleep(200)

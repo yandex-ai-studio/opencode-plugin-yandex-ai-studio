@@ -14,7 +14,7 @@
 //   demo.sh old-config       keys of the config that are not options of this version: "Ignored"
 //
 // What the copy shows is checked by demo.test.ts, started by hand:
-//   node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
+//   node_modules/.bin/bun test scripts/demo/demo.test.ts
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
