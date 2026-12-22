@@ -5,9 +5,14 @@
 ## Запуск
 
 ```sh
-scripts/demo/demo.sh failed       # yc не выдаёт токен: YC[ERROR]
-scripts/demo/demo.sh signed-out   # YC[AUTH…] 5 секунд, затем YC[SIGN IN]
+# Вход через yc:
+scripts/demo/demo.sh failed       # yc не выдаёт токен: YC[ERROR]scripts/demo/demo.sh signed-out   # YC[AUTH…] 5 секунд, затем YC[SIGN IN]
 scripts/demo/demo.sh valid        # обычный вид с квотой, для сравнения
+
+# Вход через аккаунт Яндекса (OAuth) — без yc, с поддельным сервером входа:
+scripts/demo/demo.sh oauth-valid      # браузер входит сам: обычный вид; попробуйте /yc-signout
+scripts/demo/demo.sh oauth-signed-out # окно входа 30 секунд, затем YC[SIGN IN]
+DEMO_BROWSER=xdg-open scripts/demo/demo.sh oauth-signed-out   # вход по-настоящему: страница выбора аккаунта в браузере
 
 # Другие виды окна /yc-debug:
 scripts/demo/demo.sh subscriptions # folder не задан и найден в подписках
@@ -25,7 +30,10 @@ scripts/demo/demo.sh old-config  # в конфиге есть ключи, кот
 - `signed-out` — сначала `YC[AUTH…]`, через 5 секунд `YC[SIGN IN]`, тост о том, что вход не выполнен, и подсказка `Run /yc-auth` постоянной строкой в самом низу экрана.
 - внутри сессии (отправьте любое сообщение — поддельный API ответит «pong») — под полем ввода один индикатор, а над полем ввода отдельная строка с целым предложением, в одной колонке с сообщениями агента и с пустой строкой до поля ввода.
 
-## Другие виды окна /yc-debug
+- `oauth-valid` — вход через OAuth: `YC[29%/35%]`; в `/yc-debug` строки `Refresh token present`, `Last refresh just now`, `Sign-in key present`. Команда `/yc-signout` отзывает токены: индикатор становится `YC[SIGN IN]`, в `/yc-debug` — `Refresh token none` и `Sign-in key not created yet`. Команды `/yc-signout` нет в режимах с `yc`.
+- `oauth-signed-out` — окно входа с текстом про Yandex AI Studio (`YC[AUTH…]` под строкой ввода); Esc отменяет вход, иначе через 30 секунд — `YC[SIGN IN]`. Поддельный сервер входа показывает страницу выбора аккаунта: в ней два аккаунта, один с refresh token, другой без.
+
+## Другие виды окна `/yc-debug`
 
 Откройте `/yc-debug` и сравните с обычным видом (`valid`):
 

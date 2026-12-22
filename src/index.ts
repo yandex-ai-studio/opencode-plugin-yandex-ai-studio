@@ -863,7 +863,7 @@ export default Plugin.define({
       if (oauth !== undefined) {
         editor.add({
           name: "yc-signout",
-          description: "Sign out of Yandex AI Studio: its tokens are revoked and forgotten",
+          description: "Sign out of Yandex AI Studio: revoke its tokens",
           execute: async () => {
             log.info("the /yc-signout command asked to sign out")
             try {

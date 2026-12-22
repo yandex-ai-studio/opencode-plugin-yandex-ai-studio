@@ -28,6 +28,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   for (const [mode, text, absent] of [
     ["failed", "YC[ERROR]", /YC\[SIGN IN\]|YC\[\d+%\/\d+%\]/],
     ["valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
+    ["oauth-valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
   ] as const) {
     test(`${mode}: ${text} in the status line`, async () => {
       demo = prepare(mode as Mode)
@@ -37,6 +38,17 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
       expect(tui.lines().some((line) => absent.test(line))).toBe(false)
     }, 60_000)
   }
+
+  test("oauth-signed-out: the window of the sign-in speaks of the OAuth sign-in; Esc cancels it and YC[SIGN IN] is in the status line", async () => {
+    demo = prepare("oauth-signed-out")
+    tui = startTui(demo.env, demo.project)
+    const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
+    expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
+    // Esc cancels the sign-in, as the window says.
+    tui.write("\x1b")
+    await tui.waitFor("YC[SIGN IN]", 40_000)
+    expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+  }, 90_000)
 
   test("signed-out: YC[SIGN IN] in the status line, and no longer YC[AUTH…]", async () => {
     demo = prepare("signed-out")
@@ -48,6 +60,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
 
 /** The modes that differ in what the window of `/yc-debug` shows, with a line each one must have. */
 const DEBUG_LINES: [Mode, RegExp][] = [
+  ["oauth-valid", /Refresh token\s+present/],
   ["subscriptions", /Folder source\s+from the subscription/],
   ["no-folder", /Folder\s+not found/],
   ["quota-limit", /Windows\s+5h 100% · 7d 92%/],
@@ -68,7 +81,7 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
   test("every mode after the three states of the sign-in has its line in the window of /yc-debug", () => {
     const checked = new Set(DEBUG_LINES.map(([mode]) => mode))
     for (const mode of Object.keys(MODES) as Mode[]) {
-      if (!["failed", "signed-out", "valid"].includes(mode)) expect(checked.has(mode)).toBe(true)
+      if (!["failed", "signed-out", "valid", "oauth-signed-out"].includes(mode)) expect(checked.has(mode)).toBe(true)
     }
   })
 

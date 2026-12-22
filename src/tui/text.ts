@@ -16,6 +16,11 @@ export interface UsagePercentages {
  * The browser is open for the sign-in and the plugin waits: who is signing
  * in (`yc` with its profile, or the OAuth sign-in) and for how long.
  */
+/** The time in minutes, or in seconds when there is less than a minute: for a sign-in that may take 30 seconds. */
+function waitingTime(timeoutMs: number): string {
+  return timeoutMs < 60_000 ? `${Math.round(timeoutMs / 1_000)} s` : `${Math.round(timeoutMs / 60_000)} min`
+}
+
 export function authWaitingMessage(profile: string | undefined, timeoutMs: number, method: "yc" | "oauth" = "yc"): string {
   const minutes = Math.round(timeoutMs / 60_000)
   if (method === "oauth") return `Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to ${minutes} min.`
@@ -44,7 +49,7 @@ export const SIGN_IN_WINDOW = {
   leadOauth: "A browser is open for you to sign in to Yandex AI Studio.",
   /** How long OpenCode waits, and what closing the window does. */
   waiting: (timeoutMs: number) =>
-    `Finish the sign-in in the browser. OpenCode waits up to ${Math.round(timeoutMs / 60_000)} min; closing this window cancels the sign-in.`,
+    `Finish the sign-in in the browser. OpenCode waits up to ${waitingTime(timeoutMs)}; closing this window cancels the sign-in.`,
   profile: (profile: string) => `Profile: ${profile}`,
 } as const
 

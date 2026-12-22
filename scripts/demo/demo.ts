@@ -13,14 +13,24 @@
 //   demo.sh no-models       the model catalog does not answer: the list is empty
 //   demo.sh old-config       keys of the config that are not options of this version: "Ignored"
 //
+// Two modes go by the OAuth sign-in (a fake sign-in server on 127.0.0.1, no `yc`):
+//   demo.sh oauth-valid      the browser signs in at once: the usual look; /yc-signout signs out
+//   demo.sh oauth-signed-out the browser waits and nobody signs in: the window of the sign-in, then YC[SIGN IN]
+//
+// To complete the sign-in in oauth-signed-out by hand, name the program that opens the
+// browser of the desktop in DEMO_BROWSER (for example DEMO_BROWSER=xdg-open): the page of
+// the fake server asks for an account, with or without a refresh token. Without it the
+// plugin gives up after 30 seconds (5 seconds is too soon to see the window).
+//
 // What the copy shows is checked by demo.test.ts, started by hand:
 //   node_modules/.bin/bun test scripts/demo/demo.test.ts
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { FAKE_YC, FOLDER, REPO, TOKEN, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
+import { FAKE_BROWSER, FAKE_YC, FOLDER, REPO, TOKEN, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
+import { startFakeOAuth } from "../../test/helpers/fake-oauth.ts"
 
-export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config" | "oauth-valid" | "oauth-signed-out"
 
 interface ModeSetup {
   title: string
@@ -29,6 +39,8 @@ interface ModeSetup {
   env: Record<string, string>
   /** Answers of the fake AI Studio that differ from the usual ones, by path. */
   answers?: Record<string, () => Response>
+  /** The mode goes by the OAuth sign-in: a fake sign-in server is started, and `yc` is not used. */
+  oauth?: { login: "auto" | "page"; browser: Record<string, string> }
 }
 
 const WITH_TOKEN = { FAKE_YC_TOKEN: TOKEN }
@@ -108,26 +120,50 @@ export const MODES: Record<Mode, ModeSetup> = {
     options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {} },
     env: WITH_TOKEN,
   },
+  "oauth-valid": {
+    title: "the OAuth sign-in: the browser signs in at once, the usual look",
+    options: { folderId: FOLDER },
+    env: {},
+    oauth: { login: "auto", browser: {} },
+  },
+  "oauth-signed-out": {
+    title: "the OAuth sign-in is not completed: the window of the sign-in, then the state is signed out",
+    // The program named in DEMO_BROWSER opens the page of the fake server for a person;
+    // without it the browser stays open and nobody signs in, which must not take 5 minutes.
+    options: { folderId: FOLDER, ...(process.env.DEMO_BROWSER === undefined ? { interactiveTimeoutMs: 30_000 } : {}) },
+    env: {},
+    oauth: { login: "page", browser: process.env.DEMO_BROWSER === undefined ? { FAKE_BROWSER: "never" } : {} },
+  },
 }
 
 /** The environment of OpenCode and the directory to start it in, for one of the modes. */
 export function prepare(mode: Mode) {
-  const { options, env, answers } = MODES[mode]
+  const { options, env, answers, oauth } = MODES[mode]
   const studio = startFakeStudio({}, answers)
+  // With the OAuth sign-in the server of the sign-in is a fake too, and the browser is the stand-in.
+  const signIn = oauth === undefined ? undefined : startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"], login: oauth.login })
   const box = sandbox()
-  box.setOptions({ baseURL: studio.baseURL, ...options })
+  box.setOptions({
+    baseURL: studio.baseURL,
+    ...options,
+    ...(oauth === undefined ? {} : { authMethod: "oauth", oauthBaseURL: signIn!.issuer, iamBaseURL: signIn!.iamBaseURL, oauthCallbackPort: 0 }),
+  })
   const project = join(box.dir, "project")
   mkdirSync(project)
   // COLORTERM is not kept by the sandbox, but true colours need it.
   const childEnv = box.env({
     ...env,
+    ...oauth?.browser,
     COLORTERM: process.env.COLORTERM,
+    // The browser is the stand-in unless the person named the program of the desktop.
+    ...(oauth === undefined ? {} : { BROWSER: process.env.DEMO_BROWSER ?? FAKE_BROWSER }),
   })
   const dispose = () => {
+    signIn?.close()
     studio.close()
     box.cleanup()
   }
-  return { project, env: childEnv, dispose, plugin: REPO, fakeYc: FAKE_YC }
+  return { project, env: childEnv, dispose, plugin: REPO, fakeYc: FAKE_YC, signIn }
 }
 
 if (import.meta.main) {
