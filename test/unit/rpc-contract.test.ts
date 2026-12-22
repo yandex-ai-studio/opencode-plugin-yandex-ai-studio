@@ -97,8 +97,18 @@ describe("YandexAuth contract", () => {
       token: { state: "missing", refreshing: false },
       models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
       usage: null,
+      log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
     }
     expect(validateSchema(debug, report)).toEqual([])
+    // The log: the file and the level are named, the count of the lost lines only when there are some.
+    expect(validateSchema(debug, { ...report, log: { ...report.log, failures: 0 } })).toEqual([])
+    expect(validateSchema(debug, { ...report, log: { file: "/log/opencode-plugin-yandex-ai-studio.log" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, log: { level: "INFO" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, log: { ...report.log, level: "debug" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, log: { ...report.log, failures: "none" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, log: { ...report.log, path: "/log/x" } })).not.toEqual([])
+    const { log: _log, ...withoutLog } = report
+    expect(validateSchema(debug, withoutLog)).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: ["modelsEndpoint"] })).toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
@@ -113,6 +123,7 @@ describe("YandexAuth contract", () => {
       token: { state: "expired", refreshing: true, expiresAt: 1, preview: "t0ken-…(31)" },
       models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
       usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
+      log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "DEBUG", failures: 3 },
     }
     expect(validateSchema(debug, full)).toEqual([])
     // While the folder is still being looked for, the report says so next to `folder: null`.

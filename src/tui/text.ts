@@ -312,6 +312,11 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),
+    // The messages of the plugin are in this file: it is the first place to look when something is off.
+    heading("Log"),
+    row("File", report.log.file),
+    row("Level", report.log.level),
+    ...(report.log.failures !== undefined ? [row("Lost", `${report.log.failures} lines could not be written`, "error")] : []),
   ]
 }
 

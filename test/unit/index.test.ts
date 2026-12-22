@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
+import { logFile } from "../../src/log.js"
+import { redact } from "../../src/token.js"
 import { type DebugReport, type UsageRefresh } from "../../src/rpc.js"
 import {
-  captureConsole,
   fakeContext,
+  pluginLog,
   startPlugin,
   untilReloads,
   type FakeContext,
@@ -86,10 +88,12 @@ function usageOverride(window: Partial<{ used_percent: number; reset_after_secon
 const temp = mkdtempSync(join(tmpdir(), "yandex-ai-studio-plugin-"))
 let overrides: Overrides
 let http: FetchStub
-let consoleOutput: ReturnType<typeof captureConsole>
 let cleanups: Array<() => void> = []
 
 const savedTemp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP }
+// The level of the log of the machine running the tests must not change what the tests see.
+const savedLogLevel = process.env.OPENCODE_LOG_LEVEL
+delete process.env.OPENCODE_LOG_LEVEL
 
 beforeAll(() => {
   // The refresh lock lives in the OS temp dir: keep the tests away from the
@@ -102,7 +106,9 @@ beforeAll(() => {
 beforeEach(() => {
   overrides = {}
   cleanups = []
-  consoleOutput = captureConsole()
+  // The lines of the log are the ones of this test.
+  rmSync(logFile(), { force: true })
+  delete process.env.OPENCODE_LOG_LEVEL
   http = stubFetch(aiStudio(overrides))
 })
 
@@ -110,7 +116,6 @@ afterEach(async () => {
   for (const cleanup of cleanups) cleanup()
   await sleep(0)
   http.restore()
-  consoleOutput.restore()
   for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_YC_")) delete process.env[name]
 })
 
@@ -119,6 +124,8 @@ afterAll(() => {
     if (savedTemp[name] === undefined) delete process.env[name]
     else process.env[name] = savedTemp[name]
   }
+  if (savedLogLevel === undefined) delete process.env.OPENCODE_LOG_LEVEL
+  else process.env.OPENCODE_LOG_LEVEL = savedLogLevel
   rmSync(temp, { recursive: true, force: true })
 })
 
@@ -232,7 +239,7 @@ describe("setup()", () => {
       "/api/codex/usage",
       "/models-codex",
     ])
-    expect(consoleOutput.log.join("\n")).toContain(`folder-id from the subscription ${FOLDER}`)
+    expect((await pluginLog()).info.join("\n")).toContain(`message="folder-id from the subscription" folder=${FOLDER} `)
   })
 
   test("the usage is asked for without waiting for the model catalog", async () => {
@@ -260,7 +267,7 @@ describe("setup()", () => {
     const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
-    expect(consoleOutput.warn.join("\n")).toContain("2 active subscriptions")
+    expect((await pluginLog()).warn.join("\n")).toMatch(/several active subscriptions.* subscriptions=2/)
   })
 
   test("an explicit folderId wins over the subscriptions", async () => {
@@ -301,7 +308,7 @@ describe("setup()", () => {
     await settle(context)
     expect(http.calls).toHaveLength(0)
     expect(lastProvider(context).models).toEqual([])
-    expect(consoleOutput.warn.join("\n")).toContain("the listing is switched off")
+    expect((await pluginLog()).warn.join("\n")).toContain("the listing is switched off")
     expect(context.handlers.usage).toBeDefined()
   })
 
@@ -319,7 +326,7 @@ describe("setup()", () => {
     expect(failure.reason).toContain("/yc-auth")
     // The failed attempt itself is reported once. What follows it is the settled
     // state of the plugin, not a failure to report: the background causes add nothing.
-    expect(consoleOutput.error.join("\n").match(/token refresh failed/g)).toHaveLength(1)
+    expect((await pluginLog()).error.join("\n").match(/token refresh failed/g)).toHaveLength(1)
   })
 
   test.skipIf(!POSIX)("with autologin off, after a failed attempt the background causes start no new one, and /yc-auth does", async () => {
@@ -353,7 +360,7 @@ describe("setup()", () => {
     await hook(event)
     expect(event.decision).toEqual({ retry: false })
     expect(calls()).toBe(1)
-    expect(consoleOutput.error.join("\n")).not.toContain("refresh during retry failed")
+    expect((await pluginLog()).error.join("\n")).not.toContain("refresh during retry failed")
     expect(context.contractViolations).toEqual([])
 
     // The command /yc-auth is the way to a new attempt.
@@ -599,7 +606,9 @@ describe("the debug method", () => {
     // The options as they were passed, including the one added by the test, and nothing derived from them.
     expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
-    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage"])
+    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage", "log"])
+    // The log of the plugin: the file of the tests, and the default level.
+    expect(report.log).toEqual({ file: logFile(), level: "INFO" })
 
     // The token is reported by its beginning and length only, never in full.
     const status = (await context.handlers.status(undefined as never)) as { state: string; expiresAt?: number }
@@ -634,8 +643,8 @@ describe("the debug method", () => {
     expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC })
     expect(report.unknownOptions).toEqual(["modelPrefixes", "modelsEndpoint"])
     // The log says it once, so that it is found without the window.
-    const said = consoleOutput.warn.filter((line) => line.includes("does not read"))
-    expect(said).toEqual(["yandex-ai-studio: options this version does not read: modelPrefixes, modelsEndpoint"])
+    const said = (await pluginLog()).warn.filter((line) => line.includes("does not read"))
+    expect(said).toEqual(['message="options this version does not read" options="modelPrefixes, modelsEndpoint"'])
   })
 
   test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
@@ -852,7 +861,7 @@ describe("the saved model list", () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
     await settle(context)
     expect(pathsCalled()).toContain("/models-codex")
-    expect(consoleOutput.error.join("\n")).toContain("model catalog failed")
+    expect((await pluginLog()).error.join("\n")).toContain("model catalog failed")
     expect(idsOf(context)).toEqual(ids)
     // The failed round leaves the saved list as it was.
     expect(savedIn(context)).toEqual(before)
@@ -947,5 +956,63 @@ describe("the saved model list", () => {
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
     expect(idsOf(context)).toEqual(ids)
+  })
+})
+
+const FRESH = "t0ken-fresh-0123456789-abcdef"
+
+describe("the log of the plugin", () => {
+  /** Replaces the four console methods of the test process and collects what reaches them. */
+  function listenToConsole() {
+    const said: string[] = []
+    const real = { log: console.log, warn: console.warn, error: console.error, info: console.info }
+    for (const [name, method] of Object.entries(real)) {
+      console[name as keyof typeof real] = (...args: unknown[]) => {
+        said.push(`${name}: ${args.map(String).join(" ")}`)
+        void method
+      }
+    }
+    return { said, restore: () => Object.assign(console, real) }
+  }
+
+  test("the messages go to the log file, and nothing goes to the console", async () => {
+    overrides["/models-codex"] = noListing
+    // The saved list is old, so that the listing is asked for again and fails.
+    const storage = await storageWithSavedList()
+    savedList(storage).checkedAt = Date.now() - 11 * MINUTE_MS
+    const consoleOutput = listenToConsole()
+    let context: FakeContext
+    try {
+      context = await start({ baseURL: BASE, folderId: FOLDER }, storage)
+      await settle(context)
+    } finally {
+      consoleOutput.restore()
+    }
+    expect(consoleOutput.said).toEqual([])
+    const log = await pluginLog()
+    expect(log.error.join("\n")).toContain('message="model catalog failed"')
+    expect(log.info.join("\n")).toContain('message="plugin loaded"')
+  })
+
+  // The fake `yc` is started as an executable, which needs a shebang: POSIX only.
+  test.skipIf(!POSIX)("with OPENCODE_LOG_LEVEL=debug the steps of the token manager are written as well, with the token only as its beginning", async () => {
+    process.env.OPENCODE_LOG_LEVEL = "debug"
+    // No token in storage: `yc` gives one, and the token manager tells the log about it.
+    process.env.FAKE_YC_TOKEN = FRESH
+    const context = await start({ baseURL: BASE, folderId: FOLDER })
+    await settle(context)
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.log.level).toBe("DEBUG")
+    const log = await pluginLog()
+    expect(log.debug.join("\n")).toMatch(/message="(yc returned a token|token refreshed)"/)
+    // Every token in the log is its beginning and its length, never the token.
+    const tokens = [...`${log.debug.join("\n")}\n${log.info.join("\n")}\n${log.warn.join("\n")}\n${log.error.join("\n")}`.matchAll(/token=("[^"]*"|\S+)/g)]
+    expect(tokens.length).toBeGreaterThan(0)
+    for (const [, token] of tokens) expect(token.replace(/^"|"$/g, "")).toBe(redact(FRESH))
+    // Below DEBUG the same lines are not written.
+    delete process.env.OPENCODE_LOG_LEVEL
+    rmSync(logFile(), { force: true })
+    await start({ baseURL: BASE, folderId: FOLDER })
+    expect((await pluginLog()).debug).toEqual([])
   })
 })

@@ -6,6 +6,9 @@
  * registered, the same way the host validates it.
  */
 import type { Model, Plugin, Provider } from "@opencode/plugin"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { whenWritten } from "../../../src/log.js"
 import { validateSchema, type Schema } from "./json-schema.js"
 
 export interface ProviderAdd {
@@ -181,21 +184,39 @@ export async function untilReloads(context: FakeContext, reloads = 1): Promise<v
   throw new Error(`the plugin did not ask for ${reloads} provider reload(s)`)
 }
 
-export interface ConsoleOutput {
-  readonly log: string[]
+export interface PluginLog {
+  readonly debug: string[]
+  readonly info: string[]
   readonly warn: string[]
   readonly error: string[]
 }
 
-/** Collects console output of the plugin for one test. */
-export function captureConsole(): ConsoleOutput & { restore(): void } {
-  const output = { log: [] as string[], warn: [] as string[], error: [] as string[] }
-  const real = { log: console.log, warn: console.warn, error: console.error }
-  console.log = (...args: unknown[]) => void output.log.push(args.map(String).join(" "))
-  console.warn = (...args: unknown[]) => void output.warn.push(args.map(String).join(" "))
-  console.error = (...args: unknown[]) => void output.error.push(args.map(String).join(" "))
-  return {
-    ...output,
-    restore: () => Object.assign(console, real),
+const LEVELS = ["debug", "info", "warn", "error"] as const
+
+/**
+ * The file of the log of the plugin: under the data directory of the tests
+ * (test/setup/log-home.ts). A test removes it before it starts, so that the
+ * lines it reads are its own.
+ */
+export function pluginLogFile(): string {
+  return join(process.env.XDG_DATA_HOME ?? "", "opencode", "log", "opencode-plugin-yandex-ai-studio.log")
+}
+
+/**
+ * The lines of the log of the plugin, by level, without the timestamp. A line
+ * is written shortly after the call that asked for it: the file is read once
+ * every line asked for so far is written.
+ */
+export async function pluginLog(): Promise<PluginLog> {
+  await whenWritten()
+  return byLevel(await readFile(pluginLogFile(), "utf8").catch(() => ""))
+}
+
+function byLevel(text: string): PluginLog {
+  const log: Record<(typeof LEVELS)[number], string[]> = { debug: [], info: [], warn: [], error: [] }
+  for (const line of text.split("\n")) {
+    const level = line.match(/^timestamp=\S+ level=(DEBUG|INFO|WARN|ERROR) /)?.[1].toLowerCase() as (typeof LEVELS)[number] | undefined
+    if (level !== undefined) log[level].push(line.slice(line.indexOf(" message=") + 1))
   }
+  return log
 }
