@@ -112,7 +112,10 @@ function formatValue(value: unknown): string {
  * process that finds the lock skips this round, unless the lock is older than
  * `LOG_TRIM_LOCK_STALE_MS`: then its owner died while trimming.
  */
-export async function trimLogFile(file: string, options: { max?: number; keep?: number; now?: () => number } = {}): Promise<void> {
+export async function trimLogFile(
+  file: string,
+  options: { max?: number; keep?: number; now?: () => number } = {},
+): Promise<{ before: number; after: number } | undefined> {
   const max = options.max ?? LOG_MAX_BYTES
   const keep = options.keep ?? LOG_KEEP_BYTES
   const lock = `${file}.trim`
@@ -137,6 +140,7 @@ export async function trimLogFile(file: string, options: { max?: number; keep?: 
         written += bytesRead
       }
       await handle.truncate(written)
+      return { before: size, after: written }
     } finally {
       await handle.close()
     }
@@ -217,9 +221,13 @@ export function createLogger(options: LoggerOptions = {}): Logger {
     interval === undefined
       ? undefined
       : setInterval(() => {
-          void trimLogFile(file, { now: () => now().getTime() }).catch(() => {
-            failures++
-          })
+          void trimLogFile(file, { now: () => now().getTime() })
+            .then((trimmed) => {
+              if (trimmed !== undefined) write("info", "log file trimmed", { bytesBefore: trimmed.before, bytesAfter: trimmed.after })
+            })
+            .catch(() => {
+              failures++
+            })
         }, interval)
   timer?.unref()
 
