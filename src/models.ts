@@ -66,21 +66,29 @@ type RequestLog = Pick<Logger, "debug" | "warn">
 type FetchOptions = { timeoutMs?: number; signal?: AbortSignal; log?: RequestLog }
 
 /**
- * One request to AI Studio, for the log: the address (it holds no secret),
- * the status and the time it took. An answer that is not a success is a
- * warning, so that it is found without the DEBUG level. The headers and the
- * body are never written: the headers carry the token.
+ * One request, for the log: the address (it holds no secret), the status and
+ * the time it took. An answer that is not a success is a warning, so that it
+ * is found without the DEBUG level. The headers and the body are never
+ * written: the headers carry the token.
+ *
+ * `kind` names the server in the messages: `api` for AI Studio (the default)
+ * and `oauth` for the servers of the OAuth sign-in (`src/oauth.ts`).
  */
-async function request(log: RequestLog | undefined, endpoint: string, init: RequestInit): Promise<Response> {
+export async function request(
+  log: RequestLog | undefined,
+  endpoint: string,
+  init: RequestInit,
+  kind: "api" | "oauth" = "api",
+): Promise<Response> {
   const started = Date.now()
   try {
     const res = await fetch(endpoint, init)
     const fields = { endpoint, status: res.status, tookMs: Date.now() - started }
-    if (res.ok) log?.debug("api request answered", fields)
-    else log?.warn("api request rejected", fields)
+    if (res.ok) log?.debug(`${kind} request answered`, fields)
+    else log?.warn(`${kind} request rejected`, fields)
     return res
   } catch (err) {
-    log?.warn("api request did not complete", { endpoint, tookMs: Date.now() - started, error: (err as Error).message })
+    log?.warn(`${kind} request did not complete`, { endpoint, tookMs: Date.now() - started, error: (err as Error).message })
     throw err
   }
 }
