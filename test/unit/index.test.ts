@@ -647,6 +647,49 @@ describe("the debug method", () => {
     expect(said).toEqual(['message="options this version does not read" options="modelPrefixes, modelsEndpoint"'])
   })
 
+  test("the option authMethod with a value this version does not know: it is named once in the log, and the plugin signs in with yc", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
+    const context = await start({ baseURL: BASE, folderId: FOLDER, authMethod: "google" })
+    await settle(context)
+
+    expect(context.contractViolations).toEqual([])
+    // The value stays among the options of the window: it is what the config says.
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.options.authMethod).toBe("google")
+    // The log names the value once, so that it is found without the window.
+    const said = (await pluginLog()).warn.filter((line) => line.includes("authMethod is not understood"))
+    expect(said).toHaveLength(1)
+    expect(said[0]).toContain('message="the option authMethod is not understood; signing in with yc"')
+    expect(said[0]).toContain("google")
+    // The token still comes from yc.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
+  })
+
+  test("the option authMethod is oauth: until that sign-in is made the plugin says so and signs in with yc", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
+    const context = await start({ baseURL: BASE, folderId: FOLDER, authMethod: "oauth" })
+    await settle(context)
+
+    expect(context.contractViolations).toEqual([])
+    const log = await pluginLog()
+    expect(log.warn.filter((line) => line.includes("oauth sign-in is not made"))).toHaveLength(1)
+    expect(log.info.filter((line) => line.includes("the way to sign in is chosen"))).toEqual([
+      'message="the way to sign in is chosen" method=yc requested=oauth',
+    ])
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
+  })
+
+  test("without the option authMethod nothing is said about it, and the way to sign in is yc", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
+    const context = await start({ baseURL: BASE, folderId: FOLDER })
+    await settle(context)
+
+    const log = await pluginLog()
+    expect(log.warn.filter((line) => line.includes("authMethod"))).toEqual([])
+    expect(log.info.filter((line) => line.includes("the way to sign in is chosen"))).toEqual([
+      'message="the way to sign in is chosen" method=yc'
+    ])
+  })
   test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
     const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
     await settle(context)

@@ -1,5 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
+import { chooseAuthMethod } from "./auth-method.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
@@ -63,6 +64,11 @@ export interface Options {
    * or a new start of OpenCode starts a new attempt.
    */
   autologin?: boolean
+  /**
+   * How the plugin gets its token (default: `yc`): `yc` asks the Yandex
+   * Cloud CLI, `oauth` signs in through the browser.
+   */
+  authMethod?: "yc" | "oauth"
 }
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
@@ -97,6 +103,7 @@ export const OPTION_NAMES = [
   "tokenTtlMs",
   "safetyMs",
   "autologin",
+  "authMethod",
 ] as const satisfies readonly (keyof Options)[]
 type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
 const everyOptionIsNamed: EveryOptionIsNamed = true
@@ -206,6 +213,19 @@ export default Plugin.define({
       .map(([name]) => name)
       .sort()
     if (unknownOptions.length > 0) log.warn("options this version does not read", { options: unknownOptions.join(", ") })
+    // The way to sign in. A value this version does not know is not taken,
+    // and the oauth sign-in is announced until it is made: the plugin signs
+    // in with yc, and the log says why.
+    const auth = chooseAuthMethod(o.authMethod)
+    if (auth.problem !== undefined) log.warn("the option authMethod is not understood; signing in with yc", { error: auth.problem })
+    else if (auth.method === "oauth") log.warn("the oauth sign-in is not made in this version yet; signing in with yc", {})
+    // The way that works now. The oauth sign-in is not made yet, so until
+    // then the token comes from yc whatever the option says.
+    const effectiveAuthMethod = auth.method === "oauth" ? "yc" : auth.method
+    log.info("the way to sign in is chosen", {
+      method: effectiveAuthMethod,
+      ...(effectiveAuthMethod !== auth.method ? { requested: auth.method } : {}),
+    })
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
