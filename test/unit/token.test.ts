@@ -619,3 +619,55 @@ describe("TokenManager", () => {
     expect(manager.phase()).toBe("valid")
   })
 })
+
+describe("the log of the token manager", () => {
+  const at = (logs: ReturnType<typeof fakeHost>["logs"], level: string) => logs.filter((line) => level === "" || line.level === level).map((line) => line.message)
+
+  test("a sign-in through the browser: the transitions go to info, the steps to debug, the token only as its beginning", async () => {
+    const { host, logs } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 30)
+    await pending
+    expect(at(logs, "info")).toEqual(["token refresh started", "the browser sign-in is waiting for the user", "token refreshed"])
+    expect(at(logs, "debug")).toEqual(["refresh lock acquired", "yc started", "yc returned a token"])
+    expect(at(logs, "warn")).toEqual([])
+    const refreshed = logs.find((line) => line.message === "token refreshed")!
+    expect(refreshed.data).toMatchObject({ interactive: true })
+    expect(typeof refreshed.data?.tookMs).toBe("number")
+    expect(JSON.stringify(logs)).not.toContain(TOKEN)
+    expect(JSON.stringify(logs)).toContain(redact(TOKEN))
+  })
+
+  test("a failed attempt is a warning with the state it led to and the error", async () => {
+    const { host, logs } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
+    await pending.catch(() => {})
+    expect(logs.at(-1)).toMatchObject({
+      level: "warn",
+      message: "sign-in attempt failed",
+      data: { state: "failed", browserSignIns: 0, error: expect.stringContaining("EWRONGPROFILE") },
+    })
+    expect(at(logs, "debug")).toContain("yc finished without a token")
+    expect(JSON.stringify(logs)).not.toContain(TOKEN)
+  })
+
+  test("a cancelled sign-in is named", async () => {
+    const { host, logs } = fakeHost()
+    const { manager, yc } = managerWith(host)
+    const pending = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => manager.phase() === "interactive")
+    expect(manager.cancel()).toBe(true)
+    await pending.catch(() => {})
+    expect(at(logs, "info")).toContain("the browser sign-in was cancelled by the user")
+    // The attempt ended without a sign-in: the warning says so with the state it led to.
+    expect(logs.at(-1)).toMatchObject({ level: "warn", message: "sign-in attempt failed", data: { state: "signed-out" } })
+    expect(JSON.stringify(logs)).not.toContain(TOKEN)
+  })
+})

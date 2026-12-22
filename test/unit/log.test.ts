@@ -115,7 +115,8 @@ describe("the log of the plugin", () => {
     test("a file over the bound loses its head: about the kept bytes are left, from the start of a line", async () => {
       const file = join(temporary(), LOG_FILE_NAME)
       fill(file, 1000) // 64 000 bytes
-      await trimLogFile(file, { max: 50_000, keep: 25_000 })
+      // The result tells the sizes, for the log to say that its file was trimmed.
+      expect(await trimLogFile(file, { max: 50_000, keep: 25_000 })).toEqual({ before: 64_000, after: 390 * 64 })
       const text = readFileSync(file, "utf8")
       // 25 000 bytes is not a whole number of lines: the first whole line after them is kept.
       expect(text.length).toBe(390 * 64)
@@ -130,6 +131,7 @@ describe("the log of the plugin", () => {
       await trimLogFile(file, { max: 50_000, keep: 25_000 })
       expect(statSync(file).size).toBe(640)
       expect(statSync(file).mtimeMs).toBe(before)
+      // Nothing was trimmed, so there is nothing to report.
       // And no lock is left behind.
       expect(() => statSync(`${file}.trim`)).toThrow()
     })
