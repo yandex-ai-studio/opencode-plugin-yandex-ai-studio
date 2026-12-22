@@ -166,6 +166,7 @@ async function saveInventory(log: Logger, storage: Plugin.Context["storage"], re
 async function resolveFolderId(log: Logger, o: Options, profile: string | undefined, ycBin: string): Promise<string | undefined> {
   if (o.folderId) return o.folderId
   const args = profile === undefined ? ["config", "get", "folder-id"] : ["config", "get", "folder-id", "--profile", profile]
+  log.debug("asking yc for the folder", { command: `${ycBin} ${args.join(" ")}` })
   try {
     const out = await new Promise<string>((resolve, reject) => {
       execFile(
@@ -180,9 +181,10 @@ async function resolveFolderId(log: Logger, o: Options, profile: string | undefi
       log.info("folder-id taken from the yc profile", { profile: profile ?? "(active)" })
       return folderId
     }
-  } catch {
+  } catch (err) {
     // Profiles without folder-id (pure federation auth) are normal; the
     // subscriptions API may still discover the folder once a token exists.
+    log.debug("yc did not tell the folder", { command: `${ycBin} ${args.join(" ")}`, error: (err as Error).message })
   }
   return undefined
 }
@@ -195,6 +197,8 @@ export default Plugin.define({
     const log = createLogger()
     log.info("plugin loaded", { level: log.level })
     const o = (ctx.options ?? {}) as Options
+    // The names only: the values are in the window of `/yc-debug`, and the log must stay short.
+    log.debug("options set", { options: Object.keys(o).filter((name) => o[name as keyof Options] !== undefined).sort() })
     // A key of the config that is not an option of this version is ignored;
     // it is said in the log once and shown in the window of `/yc-debug`.
     const unknownOptions = Object.entries(o)
@@ -297,10 +301,13 @@ export default Plugin.define({
 
     /** Report via a TUI toast (usage.report event), not a synthetic session
      * message: the report must never become a prompt the agent answers to. */
-    const report = (text: string, variant: "info" | "success" | "warning" | "error") =>
-      rpc.events
+    const report = (text: string, variant: "info" | "success" | "warning" | "error") => {
+      // Every report is also a line of the log: what the user was told, and when.
+      log.info("report shown to the user", { variant, text })
+      return rpc.events
         .emit("usage.report", { text, variant } as never)
         .catch((err: unknown) => void log.error("report emit failed", { error: String(err) }))
+    }
 
     // Resolves as soon as `yc` opens the browser: waiting for a login is not
     // the application's business (see the wait for the first listing below).
@@ -343,6 +350,7 @@ export default Plugin.define({
             // OpenCode rejects such an event whole, and the interface part
             // would never learn that the browser is waiting or that the
             // sign-in failed.
+            log.debug("event emitted to the interface part", { event: event.type })
             const { type: name, ...rest } = event
             const payload = withoutEmpty(rest)
             if (name === "auth.waiting") announceLogin?.()
@@ -354,7 +362,7 @@ export default Plugin.define({
             log.error("failed to emit auth event", { error: String(err) })
           }
         },
-        log: (message, data) => log.debug(message, data),
+        log,
       },
     )
 
@@ -386,10 +394,17 @@ export default Plugin.define({
         try {
           const token = manager.peek() ?? stored?.token
           if (!token) return
-          const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId })
+          const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId, log })
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
+          log.debug("usage fetched", {
+            plan: snapshot.planType,
+            primaryPercent: snapshot.primaryPercent,
+            secondaryPercent: snapshot.secondaryPercent,
+            limitReached: snapshot.limitReached,
+          })
           usage.error = undefined
+          log.debug("event emitted to the interface part", { event: "usage.updated" })
           await rpc.events.emit("usage.updated", withoutEmpty(snapshot) as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
@@ -420,6 +435,7 @@ export default Plugin.define({
     // until the API brings a fresh one. `folder` is the folder of its model ids.
     const saved = await loadInventory(ctx.storage, { baseURL, providerID, folderId })
     if (saved) {
+      log.debug("the model list of the previous run is loaded", { models: saved.models.length, savedMsAgo: Date.now() - saved.checkedAt })
       inventory.models = saved.models
       inventory.checkedAt = saved.checkedAt
       inventory.folder = saved.folderId
@@ -461,12 +477,13 @@ export default Plugin.define({
           // after the real token already expired). Self-heal: force a fresh
           // `yc iam create-token` and retry the listing once.
           const fetchCatalog = async () =>
-            allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder }))
+            allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder, log }))
           let curated: readonly CodexCatalogModel[]
           try {
             curated = await fetchCatalog()
           } catch (err) {
             if (!(err instanceof ApiHttpError) || (err.status !== 401 && err.status !== 403)) throw err
+            log.debug("the listing was rejected; asking for a new token and repeating", { status: err.status })
             // A new token only while the plugin may still ask for a sign-in by itself.
             token = (await manager.renew()).token
             currentToken = token
@@ -508,11 +525,16 @@ export default Plugin.define({
             inventory.checkedAt = Date.now()
             inventory.folder = folder
             inventory.saved = false
+            log.debug("model listing fetched", { catalog: curated.length, served: inventory.models.length, configured: configured.length })
             void saveInventory(log, ctx.storage, { baseURL, providerID, folderId: folder, checkedAt: inventory.checkedAt, models: inventory.models })
           }
         } catch (err) {
           // Keep the last successful inventory through transient outages.
-          log.error("model catalog failed", { error: (err as Error).message })
+          log.error("model catalog failed", {
+            error: (err as Error).message,
+            // What the provider serves meanwhile: the list of the previous run, or nothing.
+            served: inventory.saved ? `${inventory.models.length} models from the list of the previous run` : "no models",
+          })
         } finally {
           inventoryInflight = undefined
         }
@@ -555,7 +577,8 @@ export default Plugin.define({
             try {
               const token = manager.peek()
               if (token) {
-                const subs = await fetchSubscriptions(subscriptionsEndpoint, token)
+                const subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log })
+                log.debug("subscriptions fetched", { subscriptions: subs.length })
                 const first = subs.find((s) => s.folderId)
                 selectedSubscription = first?.raw
                 if (subs.length > 1) {
@@ -590,6 +613,7 @@ export default Plugin.define({
           if (!folderId && inventory.folder !== undefined) dropInventory()
           if (!folderId && !folderWarningShown) {
             folderWarningShown = true
+            log.warn("folder is not found: not in the options, not in the subscriptions, not in the yc profile; the models will not load")
             void report(
               "folderId is not found (not in the options, not in the subscriptions, not in the yc profile): the models will not load without OpenAI-Project",
               "warning",
@@ -696,12 +720,14 @@ export default Plugin.define({
         return
       }
       if (event.attempt >= 3) {
+        log.warn("the request is not repeated: three attempts are over", { attempt: event.attempt })
         event.decision = { retry: false }
         return
       }
       const s = manager.status()
       if (!s.refreshing && manager.isValid()) {
         // Token already fresh again (a previous retry beat us to it).
+        log.debug("retry: the token is fresh again")
         event.decision = { retry: true, delay: 500 }
         return
       }
@@ -712,6 +738,7 @@ export default Plugin.define({
         // advice to run `/yc-auth`.
         await manager.ensure()
         await ctx.provider.reload()
+        log.debug("retry: the token is renewed, the request is repeated", { attempt: event.attempt })
         event.decision = { retry: true, delay: 500 }
       } catch (err) {
         event.decision = { retry: false }
@@ -725,6 +752,7 @@ export default Plugin.define({
         name: "yc-auth",
         description: "Refresh the Yandex Cloud IAM token (yc iam create-token)",
         execute: async () => {
+          log.info("the /yc-auth command asked for a new token")
           try {
             const state = await manager.force()
             await ctx.provider.reload()
@@ -744,6 +772,8 @@ export default Plugin.define({
       if (usageTimer !== undefined) clearInterval(usageTimer)
       if (folderTimer !== undefined) clearInterval(folderTimer)
       void retryHook.dispose()
+      log.info("plugin unloaded")
+      // The lines that wait are written before the log is closed.
       void log.dispose()
     }
   },

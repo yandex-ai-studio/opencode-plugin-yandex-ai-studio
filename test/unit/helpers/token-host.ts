@@ -5,7 +5,7 @@ export interface FakeHost {
   /** The plugin-scoped storage, shared when several managers must see one token. */
   readonly store: Map<string, TokenState>
   readonly events: TokenEvent[]
-  readonly logs: { message: string; data?: Record<string, unknown> }[]
+  readonly logs: { level: string; message: string; data?: Record<string, unknown> }[]
 }
 
 /** A token that stays valid for the next 11 hours. */
@@ -24,8 +24,11 @@ export function fakeHost(store = new Map<string, TokenState>()): FakeHost {
     emit: async (event) => {
       events.push(event)
     },
-    log: (message, data) => {
-      logs.push({ message, data })
+    log: {
+      debug: (message, data) => void logs.push({ level: "debug", message, data }),
+      info: (message, data) => void logs.push({ level: "info", message, data }),
+      warn: (message, data) => void logs.push({ level: "warn", message, data }),
+      error: (message, data) => void logs.push({ level: "error", message, data }),
     },
   }
   return { host, store, events, logs }

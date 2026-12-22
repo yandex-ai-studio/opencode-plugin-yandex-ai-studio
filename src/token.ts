@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process"
 import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import type { Logger } from "./log.js"
 
 /**
  * `yc` prioritizes credential env vars (`YC_API_KEY`, `YC_TOKEN`, …) over the
@@ -226,8 +227,11 @@ export interface TokenManagerHost {
   save(state: TokenState): Promise<void>
   /** Emit a lifecycle event (RPC events, logs, ...). */
   emit(event: TokenEvent): Promise<void> | void
-  /** Structured log sink; never pass the raw token here. */
-  log(message: string, data?: Record<string, unknown>): void
+  /**
+   * The log of the plugin; never pass the raw token here. The transitions
+   * of the sign-in go to `info`, the steps in between to `debug`.
+   */
+  log: Pick<Logger, "debug" | "info" | "warn" | "error">
 }
 
 export class TokenManager {
@@ -331,6 +335,7 @@ export class TokenManager {
     // The stored token may be the stale one we are rejecting right now:
     // skip the storage fallback once so ensure() really calls `yc`.
     this.ignoreStorage = true
+    this.host.log.debug("a forced refresh is requested")
     return this.ensure()
   }
 
@@ -359,7 +364,7 @@ export class TokenManager {
     if (this.inflight === undefined || !this.browserOpen || this.cancelOpen === undefined) return false
     this.cancelled = true
     this.cancelOpen()
-    this.host.log("interactive re-auth: the sign-in was cancelled")
+    this.host.log.info("the browser sign-in was cancelled by the user")
     return true
   }
 
@@ -398,7 +403,7 @@ export class TokenManager {
       this.state = stored
       this.stopped = undefined
       this.browserFailures = 0
-      this.host.log("token picked up from storage: signed in from another instance", { expiresAt: stored.expiresAt })
+      this.host.log.info("token picked up from the storage: signed in from another instance", { expiresAt: stored.expiresAt })
       return stored
     }
     throw new SignInStoppedError(this.stopped!)
@@ -426,7 +431,7 @@ export class TokenManager {
       if (stored && stored.token) {
         this.state = stored
         if (this.isValid(stored)) {
-          this.host.log("token loaded from storage", { expiresAt: stored.expiresAt })
+          this.host.log.debug("token loaded from the storage", { expiresAt: stored.expiresAt })
           return stored
         }
         this.state = undefined
@@ -435,17 +440,25 @@ export class TokenManager {
       }
     }
 
+    // Why `yc` is asked for a token: there is none, the old one is past its
+    // time, it is close to it, or the API has just rejected it.
+    this.host.log.info("token refresh started", {
+      reason: this.state === undefined ? (skipStorage ? "forced" : "no token") : this.isExpired() ? "expired" : "expiring",
+    })
     return this.refreshWithLock(skipStorage)
   }
 
   private async refreshWithLock(skipStorage: boolean): Promise<TokenState> {
     const lock = this.lockPath ?? refreshLockPath()
+    const waitedFrom = Date.now()
     const acquired = await this.acquireLock(lock)
     if (acquired.kind === "borrowed") {
       this.state = acquired.state
-      this.host.log("token picked up from a concurrent refresh", { expiresAt: acquired.state.expiresAt })
+      this.host.log.info("token picked up from a concurrent refresh", { expiresAt: acquired.state.expiresAt })
       return acquired.state
     }
+    if (acquired.kind === "timeout") this.host.log.warn("gave up waiting for the token refresh of another instance", { waitedMs: Date.now() - waitedFrom })
+    else this.host.log.debug("refresh lock acquired")
     if (acquired.kind === "timeout") {
       // Another instance is refreshing (perhaps waiting for the browser): from here it is its attempt.
       return this.fail(
@@ -464,7 +477,7 @@ export class TokenManager {
         const stored = await this.host.load()
         if (stored?.token && this.isValid(stored)) {
           this.state = stored
-          this.host.log("token picked up from storage under the refresh lock", { expiresAt: stored.expiresAt })
+          this.host.log.info("token picked up from the storage under the refresh lock", { expiresAt: stored.expiresAt })
           return stored
         }
       }
@@ -474,7 +487,11 @@ export class TokenManager {
       this.lastError = undefined
       this.stopped = undefined
       this.browserFailures = 0
-      this.host.log("token refreshed", { expiresAt: this.state.expiresAt })
+      this.host.log.info("token refreshed", {
+        expiresAt: this.state.expiresAt,
+        interactive: this.browserOpen,
+        tookMs: Date.now() - waitedFrom,
+      })
       this.attemptOver = true
       await this.host.emit({ type: "auth.succeeded", profile: this.profile, expiresAt: this.state.expiresAt })
       return this.state
@@ -523,6 +540,11 @@ export class TokenManager {
     }
     this.lastError = err
     this.attemptOver = true
+    this.host.log.warn(usable ? "token refresh failed; the previous token is kept" : "sign-in attempt failed", {
+      state: this.stopped?.kind ?? "valid",
+      browserSignIns: this.browserFailures,
+      error: err.message,
+    })
     void this.host.emit({
       type: "auth.failed",
       profile: this.profile,
@@ -597,6 +619,8 @@ export class TokenManager {
     // Display/диагностика: команда ровно в том виде, в котором она запускается.
     const cli = this.profile === undefined ? `${this.ycBin} iam create-token` : `${this.ycBin} iam create-token --profile ${this.profile}`
     const args = this.profile === undefined ? ["iam", "create-token"] : ["iam", "create-token", "--profile", this.profile]
+    this.host.log.debug("yc started", { command: cli, timeoutMs: quietMs })
+    const startedAt = Date.now()
     const child = this.spawn(this.ycBin, args, {
       stdio: ["ignore", "pipe", "pipe"],
       env: cleanYcEnv(process.env),
@@ -628,7 +652,7 @@ export class TokenManager {
         // From here the user may cancel the sign-in: the window of the
         // interface part stops `yc` through this.
         this.cancelOpen = kill
-        this.host.log("interactive re-auth: browser opened, waiting for login", {
+        this.host.log.info("the browser sign-in is waiting for the user", {
           timeoutMs: this.interactiveTimeoutMs,
         })
         void this.host.emit({
@@ -675,6 +699,8 @@ export class TokenManager {
     const token = stdout.trim()
     if (code !== 0 || !token) {
       const output = stderr.trim()
+      // The token is printed on stdout, so the error output can be quoted.
+      this.host.log.debug("yc finished without a token", { code, interactive: this.browserOpen, tookMs: Date.now() - startedAt, output: output.slice(0, 300) })
       // -1 is the code of a `yc` that could not be started at all.
       const detail =
         code === -1
@@ -689,7 +715,7 @@ export class TokenManager {
       throw new YcExitError(reason, code, stderr, this.browserOpen, detail)
     }
 
-    this.host.log("yc returned a token", { token: redact(token), interactive: this.browserOpen })
+    this.host.log.debug("yc returned a token", { token: redact(token), interactive: this.browserOpen, tookMs: Date.now() - startedAt })
     return token
   }
 }

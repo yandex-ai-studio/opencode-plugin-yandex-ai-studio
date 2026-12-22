@@ -2,6 +2,8 @@
  * HTTP error from a Yandex AI Studio endpoint. Carries the status so callers
  * (auth self-heal, 429 backoff) can branch on it instead of parsing the text.
  */
+import type { Logger } from "./log.js"
+
 export class ApiHttpError extends Error {
   constructor(
     message: string,
@@ -56,17 +58,44 @@ export interface CodexUsage {
  * Fetch the subscription usage snapshot. Used for quota display and to
  * schedule a smart retry after a 429.
  */
+
+/** What the requests to AI Studio report to the log. */
+type RequestLog = Pick<Logger, "debug" | "warn">
+
+/** The options every request to AI Studio takes. */
+type FetchOptions = { timeoutMs?: number; signal?: AbortSignal; log?: RequestLog }
+
+/**
+ * One request to AI Studio, for the log: the address (it holds no secret),
+ * the status and the time it took. An answer that is not a success is a
+ * warning, so that it is found without the DEBUG level. The headers and the
+ * body are never written: the headers carry the token.
+ */
+async function request(log: RequestLog | undefined, endpoint: string, init: RequestInit): Promise<Response> {
+  const started = Date.now()
+  try {
+    const res = await fetch(endpoint, init)
+    const fields = { endpoint, status: res.status, tookMs: Date.now() - started }
+    if (res.ok) log?.debug("api request answered", fields)
+    else log?.warn("api request rejected", fields)
+    return res
+  } catch (err) {
+    log?.warn("api request did not complete", { endpoint, tookMs: Date.now() - started, error: (err as Error).message })
+    throw err
+  }
+}
+
 export async function fetchCodexUsage(
   endpoint: string,
   token: string,
-  opts: { timeoutMs?: number; signal?: AbortSignal; folderId?: string } = {},
+  opts: FetchOptions & { folderId?: string } = {},
 ): Promise<CodexUsage> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000)
   const onAbort = () => controller.abort()
   opts.signal?.addEventListener("abort", onAbort)
   try {
-    const res = await fetch(endpoint, {
+    const res = await request(opts.log, endpoint, {
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/json",
@@ -137,7 +166,7 @@ export interface UserSubscription {
 export async function fetchSubscriptions(
   endpoint: string,
   token: string,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: FetchOptions = {},
 ): Promise<readonly UserSubscription[]> {
   // The endpoint is flaky upstream: intermittent `500 internal server error`
   // responses were observed in production (roughly 1 in 4 calls). A single
@@ -161,14 +190,14 @@ export async function fetchSubscriptions(
 async function fetchSubscriptionsOnce(
   endpoint: string,
   token: string,
-  opts: { timeoutMs?: number; signal?: AbortSignal },
+  opts: FetchOptions,
 ): Promise<readonly UserSubscription[]> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000)
   const onAbort = () => controller.abort()
   opts.signal?.addEventListener("abort", onAbort)
   try {
-    const res = await fetch(endpoint, {
+    const res = await request(opts.log, endpoint, {
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/json",
@@ -216,14 +245,14 @@ async function fetchSubscriptionsOnce(
 export async function fetchCodexModels(
   endpoint: string,
   token: string,
-  opts: { timeoutMs?: number; signal?: AbortSignal; folderId?: string } = {},
+  opts: FetchOptions & { folderId?: string } = {},
 ): Promise<readonly CodexCatalogModel[]> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000)
   const onAbort = () => controller.abort()
   opts.signal?.addEventListener("abort", onAbort)
   try {
-    const res = await fetch(endpoint, {
+    const res = await request(opts.log, endpoint, {
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/json",

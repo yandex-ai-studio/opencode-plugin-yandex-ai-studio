@@ -234,3 +234,58 @@ describe("fetchCodexModels", () => {
     expect(s.calls[0].headers["x-folder-id"]).toBeUndefined()
   })
 })
+
+describe("the log of the requests", () => {
+  /** A log that keeps its lines with their level and fields. */
+  function fakeLog() {
+    const lines: { level: string; message: string; fields: Record<string, unknown> }[] = []
+    const at = (level: string) => (message: string, fields: Record<string, unknown> = {}) => void lines.push({ level, message, fields })
+    return { lines, log: { debug: at("debug"), warn: at("warn") } }
+  }
+  const END = `${ENDPOINT}/subscriptions`
+
+  test("an answered request is a debug line with the address, the status and the time", async () => {
+    stub(() => ({ body: fixture("subscriptions.json") }))
+    const { lines, log } = fakeLog()
+    await fetchSubscriptions(END, TOKEN, { log })
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ level: "debug", message: "api request answered", fields: { endpoint: END, status: 200 } })
+    expect(typeof lines[0].fields.tookMs).toBe("number")
+  })
+
+  test("a rejected request is a warning with the status, one per attempt", async () => {
+    stub(() => ({ status: 503, body: "unavailable" }))
+    const { lines, log } = fakeLog()
+    await fetchSubscriptions(END, TOKEN, { log }).catch(() => {})
+    expect(lines.map((line) => [line.level, line.message, line.fields.status])).toEqual([
+      ["warn", "api request rejected", 503],
+      ["warn", "api request rejected", 503],
+      ["warn", "api request rejected", 503],
+    ])
+  })
+
+  test("a request that does not complete is a warning with the error", async () => {
+    stub(() => new Promise<Reply>(() => {}))
+    const { lines, log } = fakeLog()
+    await fetchSubscriptions(END, TOKEN, { log, timeoutMs: 20 }).catch(() => {})
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ level: "warn", message: "api request did not complete" })
+    expect(String(lines[0].fields.error)).not.toBe("")
+  })
+
+  test("nothing is written without a log", async () => {
+    stub(() => ({ body: fixture("subscriptions.json") }))
+    await expect(fetchSubscriptions(END, TOKEN)).resolves.toBeDefined()
+  })
+
+  test("the token reaches the log in no case: it is in the headers, which are never written", async () => {
+    stub(() => ({ status: 401, body: `bad ${TOKEN}` }))
+    const { lines, log } = fakeLog()
+    await fetchCodexUsage(`${ENDPOINT}/api/codex/usage`, TOKEN, { log }).catch(() => {})
+    await fetchCodexModels(`${ENDPOINT}/models-codex`, TOKEN, { log, folderId: FOLDER }).catch(() => {})
+    expect(lines).toHaveLength(2)
+    expect(JSON.stringify(lines)).not.toContain(TOKEN)
+    // The body of the answer is not written either.
+    expect(JSON.stringify(lines)).not.toContain("bad")
+  })
+})

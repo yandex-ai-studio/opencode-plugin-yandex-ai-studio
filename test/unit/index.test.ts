@@ -1016,3 +1016,45 @@ describe("the log of the plugin", () => {
     expect((await pluginLog()).debug).toEqual([])
   })
 })
+
+describe("the log of the plugin in work", () => {
+  test("every request, every listing, every usage fetch and every event is in the log at debug", async () => {
+    process.env.OPENCODE_LOG_LEVEL = "debug"
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const debug = (await pluginLog()).debug.join("\n")
+    expect(debug).toContain(`message="options set" options="[\\"baseURL\\",\\"folderId\\",\\"ycBin\\"]"`)
+    expect(debug).toMatch(/message="api request answered" endpoint=\S+\/models-codex status=200/)
+    expect(debug).toMatch(/message="api request answered" endpoint=\S+\/api\/codex\/usage status=200/)
+    expect(debug).toContain('message="model listing fetched"')
+    expect(debug).toContain('message="usage fetched"')
+    expect(debug).toMatch(/message="event emitted to the interface part" event=usage\.updated/)
+    // The unload is the last line: the lines that wait are written before the log is closed.
+    for (const cleanup of cleanups.splice(0)) cleanup()
+    const info = (await pluginLog()).info.join("\n")
+    expect(info).toContain('message="plugin loaded"')
+    expect(info).toContain('message="plugin unloaded"')
+    expect(info.trimEnd().endsWith('message="plugin unloaded"')).toBe(true)
+  })
+
+  test("a report shown to the user is a line of the log", async () => {
+    process.env.OPENCODE_LOG_LEVEL = "debug"
+    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
+    await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    await sleep(400)
+    const log = await pluginLog()
+    const info = log.info.join("\n")
+    expect(info).toContain('message="report shown to the user" variant=warning text="folderId is not found')
+    expect(log.warn.join("\n")).toContain('message="folder is not found')
+    expect(log.debug.join("\n")).toContain('message="yc did not tell the folder"')
+  })
+
+  test("a listing that fails is an error with what the provider serves meanwhile", async () => {
+    const storage = await storageWithSavedList()
+    savedList(storage).checkedAt = Date.now() - 11 * MINUTE_MS
+    overrides["/models-codex"] = noListing
+    await start({ baseURL: BASE, folderId: FOLDER }, storage)
+    await sleep(400)
+    expect((await pluginLog()).error.join("\n")).toMatch(/message="model catalog failed".*served="\d+ models from the list of the previous run"/)
+  })
+})
