@@ -647,7 +647,7 @@ describe("the debug method", () => {
     expect(said).toEqual(['message="options this version does not read" options="modelPrefixes, modelsEndpoint"'])
   })
 
-  test("the option authMethod with a value this version does not know: it is named once in the log, and the plugin signs in with yc", async () => {
+  test.skipIf(!POSIX)("the option authMethod with a value this version does not know: it is named once in the log, and the plugin signs in with yc", async () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     const context = await start({ baseURL: BASE, folderId: FOLDER, authMethod: "google" })
     await settle(context)
@@ -665,7 +665,7 @@ describe("the debug method", () => {
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
   })
 
-  test("the option authMethod is oauth: until that sign-in is made the plugin says so and signs in with yc", async () => {
+  test.skipIf(!POSIX)("the option authMethod is oauth: until that sign-in is made the plugin says so and signs in with yc", async () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     const context = await start({ baseURL: BASE, folderId: FOLDER, authMethod: "oauth" })
     await settle(context)
@@ -679,7 +679,7 @@ describe("the debug method", () => {
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: "t0ken-fresh-0123456789-abcdef" })
   })
 
-  test("without the option authMethod nothing is said about it, and the way to sign in is yc", async () => {
+  test.skipIf(!POSIX)("without the option authMethod nothing is said about it, and the way to sign in is yc", async () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     const context = await start({ baseURL: BASE, folderId: FOLDER })
     await settle(context)
