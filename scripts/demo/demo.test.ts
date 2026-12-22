@@ -1,6 +1,6 @@
 // Checks of the demonstration copy, started by hand (they run the real
 // OpenCode and take about a minute):
-//   node_modules/.bin/bun test scripts/auth_demo/demo.test.ts
+//   node_modules/.bin/bun test scripts/demo/demo.test.ts
 //
 // - every mode is started in a pseudoterminal and the status line is read;
 // - the command `demo.sh` itself is started the way a person starts it, and
@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
-import { type Mode, prepare } from "./demo.ts"
+import { MODES, type Mode, prepare } from "./demo.ts"
 import { REPO } from "../../test/integration/opencode-run/helpers.ts"
 import { type Tui, startTui } from "../../test/integration/tui/helpers.ts"
 
@@ -46,6 +46,46 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   }, 90_000)
 })
 
+/** The modes that differ in what the window of `/yc-debug` shows, with a line each one must have. */
+const DEBUG_LINES: [Mode, RegExp][] = [
+  ["subscriptions", /Folder source\s+from the subscription/],
+  ["no-folder", /Folder\s+not found/],
+  ["quota-limit", /Windows\s+5h 100% · 7d 92%/],
+  ["no-models", /Total\s+1: 1 from the options, 0 from the API/],
+  ["old-config", /Ignored\s+options this version does not read: modelPrefixes, modelsEndpoint/],
+]
+
+describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the demonstration copy", () => {
+  let demo: ReturnType<typeof prepare>
+  let tui: Tui | undefined
+
+  afterEach(async () => {
+    await tui?.close()
+    demo?.dispose()
+  }, 60_000)
+
+  // The list of the modes of the command is kept whole: a mode without a line here is not checked.
+  test("every mode after the three states of the sign-in has its line in the window of /yc-debug", () => {
+    const checked = new Set(DEBUG_LINES.map(([mode]) => mode))
+    for (const mode of Object.keys(MODES) as Mode[]) {
+      if (!["failed", "signed-out", "valid"].includes(mode)) expect(checked.has(mode)).toBe(true)
+    }
+  })
+
+  for (const [mode, line] of DEBUG_LINES) {
+    test(`${mode}: ${line} in the window of /yc-debug`, async () => {
+      demo = prepare(mode)
+      tui = startTui(demo.env, demo.project)
+      await tui.waitFor("ctrl+p commands")
+      // The folder and the quota are asked for after the start; the window shows them once they came.
+      await Bun.sleep(2_000)
+      await tui.runCommand("/yc-debug", "Options, token, models and quota")
+      await tui.waitFor("Yandex AI Studio: debug")
+      expect(tui.lines().some((text) => line.test(text))).toBe(true)
+    }, 60_000)
+  }
+})
+
 /** The command of the demonstration copy in a pseudoterminal, with the screen read as text. */
 function startCommand(command: string[]) {
   const term = spawn(command[0]!, command.slice(1), { name: "xterm-256color", cols: COLS, rows: ROWS })
@@ -70,7 +110,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration command", () =>
   test("demo.sh failed: YC[ERROR] on the screen, and Ctrl+C removes the temporary directory", async () => {
     const directories = () => Array.from(new Bun.Glob("/tmp/yandex-ai-studio-run-*").scanSync("."))
     const before = new Set(directories())
-    t = startCommand(["sh", join(REPO, "scripts", "auth_demo", "demo.sh"), "failed"])
+    t = startCommand(["sh", join(REPO, "scripts", "demo", "demo.sh"), "failed"])
     let shown = false
     for (let i = 0; i < 150 && !shown; i++) {
       await Bun.sleep(200)
