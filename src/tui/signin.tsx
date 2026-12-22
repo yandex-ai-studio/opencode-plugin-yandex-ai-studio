@@ -5,7 +5,8 @@ import { SIGN_IN_WINDOW } from "./text.js"
 import { INSET } from "./window.js"
 
 /**
- * The window of attention: `yc` opened a browser and waits for the sign-in.
+ * The window of attention: a browser is open for the sign-in (`yc` opened it,
+ * or it is the OAuth sign-in) and the plugin waits for it.
  * It says what is waited for and how to cancel it. The texts are in
  * `text.ts`, so they can be checked without the TUI runtime; this only draws.
  *
@@ -19,6 +20,8 @@ import { INSET } from "./window.js"
  */
 export function SignInWindow(props: {
   context: Plugin.Context
+  /** How the plugin signs in; `yc` when the server part did not say. */
+  method?: "yc" | "oauth"
   /** The `yc` profile that is signing in; undefined without the option `profile`. */
   profile?: string
   /** How long the browser sign-in may take. */
@@ -36,7 +39,7 @@ export function SignInWindow(props: {
           esc
         </text>
       </box>
-      <text fg={theme().text.base}>{SIGN_IN_WINDOW.lead}</text>
+      <text fg={theme().text.base}>{props.method === "oauth" ? SIGN_IN_WINDOW.leadOauth : SIGN_IN_WINDOW.lead}</text>
       <text fg={theme().text.muted}>{SIGN_IN_WINDOW.waiting(props.timeoutMs)}</text>
       <Show when={props.profile !== undefined}>
         <text fg={theme().text.muted}>{SIGN_IN_WINDOW.profile(props.profile!)}</text>

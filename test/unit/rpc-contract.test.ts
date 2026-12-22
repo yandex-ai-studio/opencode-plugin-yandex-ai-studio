@@ -60,10 +60,14 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(method("status").input as Schema, {})).toEqual([])
     expect(validateSchema(method("status").input as Schema, { verbose: true })).not.toEqual([])
     const status = method("status").output as Schema
-    expect(validateSchema(status, { state: "missing" })).toEqual([])
-    expect(validateSchema(status, { state: "valid", expiresAt: 1, profile: "sandbox" })).toEqual([])
+    expect(validateSchema(status, { state: "missing" })).not.toEqual([])
+    expect(validateSchema(status, { state: "missing", method: "yc" })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, profile: "sandbox", method: "yc" })).toEqual([])
+    // The OAuth sign-in sends no profile; the way of the sign-in is named.
+    expect(validateSchema(status, { state: "interactive", method: "oauth", timeoutMs: 1 })).toEqual([])
+    expect(validateSchema(status, { state: "valid", method: "google" })).not.toEqual([])
     // The two states without a sign-in are part of the contract; the first was never sent before.
-    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state })).toEqual([])
+    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state, method: "yc" })).toEqual([])
     expect(validateSchema(status, { state: "ready" })).not.toEqual([])
     const cancel = method("cancel").output as Schema
     expect(validateSchema(cancel, { cancelled: true })).toEqual([])
@@ -94,7 +98,7 @@ describe("YandexAuth contract", () => {
     const report = {
       options: {},
       subscription: { folder: null },
-      token: { state: "missing", refreshing: false },
+      token: { state: "missing", refreshing: false, method: "yc" },
       models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
       usage: null,
       log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
@@ -107,6 +111,13 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, log: { ...report.log, level: "debug" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, log: { ...report.log, failures: "none" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, log: { ...report.log, path: "/log/x" } })).not.toEqual([])
+    // What the OAuth sign-in keeps: only the named values go through.
+    const token = { ...report.token, method: "oauth" }
+    for (const extra of [{ refresh: "present" }, { refresh: "rejected" }, { key: "unreadable" }, { key: "not created yet" }]) {
+      expect(validateSchema(debug, { ...report, token: { ...token, ...extra } })).toEqual([])
+    }
+    expect(validateSchema(debug, { ...report, token: { ...token, refresh: "maybe" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, token: { ...token, key: "missing" } })).not.toEqual([])
     const { log: _log, ...withoutLog } = report
     expect(validateSchema(debug, withoutLog)).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: ["modelsEndpoint"] })).toEqual([])
@@ -120,7 +131,16 @@ describe("YandexAuth contract", () => {
         folder: { id: "b1g", source: "yc" },
         selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
       },
-      token: { state: "expired", refreshing: true, expiresAt: 1, preview: "t0ken-…(31)" },
+      token: {
+        state: "expired",
+        refreshing: true,
+        expiresAt: 1,
+        preview: "t0ken-…(31)",
+        method: "oauth",
+        refresh: "none",
+        refreshedAt: 1,
+        key: "present",
+      },
       models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
       usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
       log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "DEBUG", failures: 3 },
@@ -141,7 +161,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
     // The states without a sign-in come with the reason, in full.
     for (const state of ["interactive", "signed-out", "failed"]) {
-      expect(validateSchema(debug, { ...full, token: { state, refreshing: false, error: "yc exited with code 1" } })).toEqual([])
+      expect(validateSchema(debug, { ...full, token: { state, method: "yc", refreshing: false, error: "yc exited with code 1" } })).toEqual([])
     }
     // A state that does not exist, and a reason that is not text.
     expect(validateSchema(debug, { ...full, token: { ...full.token, state: "unknown" } })).not.toEqual([])

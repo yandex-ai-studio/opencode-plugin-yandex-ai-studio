@@ -4,7 +4,12 @@ import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
 import { createYcTokenSource } from "./token-yc.js"
-import { TokenSourceError, type TokenSource } from "./token-source.js"
+import { TokenSourceError, type TokenSource, type TokenSourceDetails } from "./token-source.js"
+
+/** The way of the source in the log lines about the token: only when it is not `yc`. */
+function sourceFields(source: TokenSource): { method?: "yc" | "oauth" } {
+  return source.event.method === undefined || source.event.method === "yc" ? {} : { method: source.event.method }
+}
 
 export { redact } from "./token-source.js"
 
@@ -50,9 +55,9 @@ function isProcessAlive(pid: number): boolean {
 }
 
 export type TokenEvent =
-  | { type: "auth.waiting"; profile?: string; timeoutMs: number }
-  | { type: "auth.succeeded"; profile?: string; expiresAt: number }
-  | { type: "auth.failed"; profile?: string; reason: string; timedOut: boolean }
+  | { type: "auth.waiting"; profile?: string; method?: "yc" | "oauth"; timeoutMs: number }
+  | { type: "auth.succeeded"; profile?: string; method?: "yc" | "oauth"; expiresAt: number }
+  | { type: "auth.failed"; profile?: string; method?: "yc" | "oauth"; reason: string; timedOut: boolean }
 
 /**
  * What became of the last attempt to get a token, once the plugin has stopped
@@ -322,6 +327,11 @@ export class TokenManager {
     return this.interactiveTimeoutMs
   }
 
+  /** What the source knows about its way of signing in; nothing to show for `yc`. */
+  details(): TokenSourceDetails {
+    return this.source.details?.() ?? {}
+  }
+
   /** What made the plugin stop asking for a sign-in by itself; undefined while it goes on trying. */
   failure(): SignInFailure | undefined {
     return this.stopped
@@ -380,6 +390,7 @@ export class TokenManager {
     // time, it is close to it, or the API has just rejected it.
     this.host.log.info("token refresh started", {
       reason: this.state === undefined ? (skipStorage ? "forced" : "no token") : this.isExpired() ? "expired" : "expiring",
+      ...sourceFields(this.source),
     })
     return this.refreshWithLock(skipStorage)
   }
@@ -445,6 +456,7 @@ export class TokenManager {
         expiresAt: this.state.expiresAt,
         interactive: this.browserOpen,
         tookMs: Date.now() - waitedFrom,
+        ...sourceFields(this.source),
       })
       this.attemptOver = true
       await this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: this.state.expiresAt })

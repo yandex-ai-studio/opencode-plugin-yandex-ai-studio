@@ -15,6 +15,9 @@ import {
   type SignInState,
   type TokenState,
 } from "./token.js"
+import { loadOrCreateDpopKey, resolveOAuthEndpoints } from "./oauth.js"
+import type { TokenSource, TokenSourceDetails } from "./token-source.js"
+import { createOAuthTokenSource, dpopKeyFile, type OAuthSaved, openInBrowser, unusableOAuthSource } from "./token-oauth.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS } from "./token-yc.js"
 
 /**
@@ -68,6 +71,20 @@ export interface Options {
    * Cloud CLI, `oauth` signs in through the browser.
    */
   authMethod?: "yc" | "oauth"
+  /**
+   * Address of the sign-in server for `authMethod: "oauth"`. Without it the
+   * real server is used; tests and the demonstration copy name a fake one.
+   */
+  oauthBaseURL?: string
+  /** Address of the API of IAM for `authMethod: "oauth"`. Without it the real one is used. */
+  iamBaseURL?: string
+  /**
+   * Port of the listener that waits for the browser after the OAuth sign-in
+   * (default `1455`, the only port the real sign-in server returns to). `0`
+   * asks the system for a free port: for a fake sign-in server, when several
+   * tests or copies run at a time.
+   */
+  oauthCallbackPort?: number
 }
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
@@ -103,6 +120,9 @@ export const OPTION_NAMES = [
   "safetyMs",
   "autologin",
   "authMethod",
+  "oauthBaseURL",
+  "iamBaseURL",
+  "oauthCallbackPort",
 ] as const satisfies readonly (keyof Options)[]
 type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
 const everyOptionIsNamed: EveryOptionIsNamed = true
@@ -195,6 +215,58 @@ async function resolveFolderId(log: Logger, o: Options, profile: string | undefi
   return undefined
 }
 
+/** The key of the storage of the plugin under which the OAuth sign-in keeps its refresh token. */
+const OAUTH_KEY = "oauth-sign-in"
+
+/**
+ * The source of tokens of the OAuth sign-in, made from the options and the
+ * storage of the plugin. When an option of the sign-in cannot be used, or
+ * the key of the sign-in cannot be read, the result is a source that says
+ * so on every attempt and asks the user for nothing until it is fixed.
+ */
+async function oauthSourceFromOptions(
+  o: Options,
+  storage: Plugin.Context["storage"],
+  log: Logger,
+): Promise<TokenSource> {
+  const unusable = (error: Error, key: TokenSourceDetails["key"]): TokenSource => {
+    log.error("the oauth sign-in cannot work", { error: error.message })
+    return unusableOAuthSource(error, { key })
+  }
+  let endpoints
+  try {
+    endpoints = resolveOAuthEndpoints({ issuer: o.oauthBaseURL, iamBaseURL: o.iamBaseURL, callbackPort: o.oauthCallbackPort })
+  } catch (err) {
+    return unusable(err as Error, "not created yet")
+  }
+  // The key of the sign-in lives in a file of the data directory of OpenCode; a
+  // damaged file is an error and is never replaced (see `loadOrCreateDpopKey`).
+  const keyFile = dpopKeyFile()
+  let key
+  try {
+    const made = await loadOrCreateDpopKey(keyFile)
+    key = made.key
+    if (made.created) log.info("oauth sign-in key created", { file: keyFile })
+  } catch (err) {
+    log.warn("oauth sign-in key is unreadable", { file: keyFile, error: (err as Error).message })
+    return unusable(err as Error, "unreadable")
+  }
+  return createOAuthTokenSource({
+    endpoints,
+    key,
+    interactiveTimeoutMs: o.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
+    // The storage of the plugin, like the token itself; the refresh token never goes elsewhere.
+    store: {
+      load: async () => await storage.get(OAUTH_KEY) as OAuthSaved | undefined,
+      save: async (saved) => {
+        await storage.set(OAUTH_KEY, saved as unknown as Parameters<typeof storage.set>[1])
+      },
+    },
+    openBrowser: openInBrowser,
+    log,
+  })
+}
+
 export default Plugin.define({
   id: "yandex-ai-studio",
   async setup(ctx) {
@@ -212,19 +284,12 @@ export default Plugin.define({
       .map(([name]) => name)
       .sort()
     if (unknownOptions.length > 0) log.warn("options this version does not read", { options: unknownOptions.join(", ") })
-    // The way to sign in. A value this version does not know is not taken,
-    // and the oauth sign-in is announced until it is made: the plugin signs
-    // in with yc, and the log says why.
+    // The way to sign in. A value this version does not know is not taken:
+    // the plugin signs in with yc, and the log says why.
     const auth = chooseAuthMethod(o.authMethod)
     if (auth.problem !== undefined) log.warn("the option authMethod is not understood; signing in with yc", { error: auth.problem })
-    else if (auth.method === "oauth") log.warn("the oauth sign-in is not made in this version yet; signing in with yc", {})
-    // The way that works now. The oauth sign-in is not made yet, so until
-    // then the token comes from yc whatever the option says.
-    const effectiveAuthMethod = auth.method === "oauth" ? "yc" : auth.method
-    log.info("the way to sign in is chosen", {
-      method: effectiveAuthMethod,
-      ...(effectiveAuthMethod !== auth.method ? { requested: auth.method } : {}),
-    })
+    const effectiveAuthMethod = auth.method
+    log.info("the way to sign in is chosen", { method: effectiveAuthMethod })
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
@@ -232,6 +297,9 @@ export default Plugin.define({
     const baseURL = o.baseURL ?? DEFAULT_BASE_URL
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
     const ycBin = o.ycBin ?? "yc"
+    // The source of tokens of the OAuth sign-in is made only when the option
+    // asks for it: the key of the sign-in is not made otherwise.
+    const oauth = effectiveAuthMethod === "oauth" ? await oauthSourceFromOptions(o, ctx.storage, log) : undefined
 
     // The folder comes from the option, the `yc` profile or the subscriptions
     // API. `yc` may take seconds, and the provider must not wait for it: the
@@ -241,7 +309,8 @@ export default Plugin.define({
     let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
     /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
     let selectedSubscription: Readonly<Record<string, string>> | undefined
-    const folderFromYc = o.folderId ? undefined : resolveFolderId(log, o, profile, ycBin)
+    // With the OAuth sign-in `yc` is not asked: the folder comes from an option or from the subscriptions.
+    const folderFromYc = o.folderId || oauth !== undefined ? undefined : resolveFolderId(log, o, profile, ycBin)
 
     const subscriptionsEndpoint =
       o.subscriptionsEndpoint === null
@@ -257,8 +326,11 @@ export default Plugin.define({
       status: async () => {
 
         const s = manager.status()
-        const out: { state: SignInState; profile?: string; expiresAt?: number; timeoutMs?: number } = { state: manager.phase() }
-        if (profile !== undefined) out.profile = profile
+        const out: { state: SignInState; method: "yc" | "oauth"; profile?: string; expiresAt?: number; timeoutMs?: number } = {
+          state: manager.phase(),
+          method: effectiveAuthMethod,
+        }
+        if (profile !== undefined && oauth === undefined) out.profile = profile
         if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
         // How long the browser sign-in may take, while it is waited for.
         if (out.state === "interactive") out.timeoutMs = manager.signInTimeoutMs()
@@ -303,6 +375,9 @@ export default Plugin.define({
             ...(token !== undefined ? { preview: redact(token) } : {}),
             // Why there is no sign-in: the reason of the last attempt that failed.
             ...(failure !== undefined ? { error: failure.reason } : {}),
+            method: effectiveAuthMethod,
+            // What the OAuth sign-in keeps; `yc` has nothing of the kind.
+            ...(oauth === undefined ? {} : withoutEmpty(manager.details())),
           },
           models: {
             total: configured.length + inventory.models.length,
@@ -342,9 +417,8 @@ export default Plugin.define({
     const stored = (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined
     const manager = new TokenManager(
       {
-        profile,
-        ycBin,
-        quietTimeoutMs: o.quietTimeoutMs,
+        // With the OAuth sign-in the source is given and `yc` is not used.
+        ...(oauth === undefined ? { profile, ycBin, quietTimeoutMs: o.quietTimeoutMs } : { source: oauth }),
         interactiveTimeoutMs: o.interactiveTimeoutMs,
         tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
         safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
@@ -769,7 +843,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "yc-auth",
-        description: "Refresh the Yandex Cloud IAM token (yc iam create-token)",
+        description: oauth === undefined ? "Refresh the Yandex Cloud IAM token (yc iam create-token)" : "Sign in to Yandex AI Studio again (the browser)",
         execute: async () => {
           log.info("the /yc-auth command asked for a new token")
           try {
