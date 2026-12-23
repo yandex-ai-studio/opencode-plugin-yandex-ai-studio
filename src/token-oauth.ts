@@ -124,33 +124,24 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     }
     return client
   }
-  /** What is saved, as this source last saw it; read at every attempt, so that the instances of the plugin agree. */
-  let saved: OAuthSaved | undefined
+  /**
+   * The source keeps no memory of the sign-in it saved. The storage is one
+   * for every copy of the plugin, and a copy that remembered its last sight
+   * of it would go by a sign-in that is over; so the storage is read every
+   * time the saved sign-in is needed.
+   */
+  const loadSaved = (): Promise<OAuthSaved | undefined> => store.load().catch(() => undefined)
   /** Ends the sign-in whose browser is open, while there is one. */
   let stopOpen: (() => void) | undefined
-  // What is saved is read at once too: the window of `/yc-debug` must know
-  // about a saved refresh token while the token itself still works.
-  void store
-    .load()
-    .then((stored) => {
-      if (saved === undefined) saved = stored
-    })
-    .catch(() => {})
-
-  /** Saves what the source keeps, here and in the storage of the plugin. */
-  const keep = async (next: OAuthSaved): Promise<void> => {
-    saved = next
-    await store.save(next)
-  }
 
   /** The token from the refresh token, when there is one that works. */
   async function refreshWith(): Promise<string | undefined> {
-    const refreshToken = saved?.refreshToken
+    const refreshToken = (await loadSaved())?.refreshToken
     if (refreshToken === undefined || refreshToken === "") return undefined
     try {
       const tokens = await (await getClient()).refresh(refreshToken)
       // Seen live: a working refresh gives the same refresh token back; one that the answer does not name stays.
-      await keep({ refreshToken: tokens.refreshToken ?? refreshToken, refreshedAt: Date.now() })
+      await store.save({ refreshToken: tokens.refreshToken ?? refreshToken, refreshedAt: Date.now() })
       log.debug("oauth token refreshed with the refresh token", { hasNewRefreshToken: tokens.refreshToken !== undefined })
       return tokens.accessToken
     } catch (err) {
@@ -158,7 +149,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
         const refusal = err as OAuthError
         log.warn("oauth refresh rejected", { final: true, status: refusal.status, code: refusal.code })
         // The account has to sign in again; the sign-in of this attempt goes on.
-        await keep({ refreshRejected: true })
+        await store.save({ refreshRejected: true })
         return undefined
       }
       log.warn("oauth refresh rejected", { final: false, error: (err as Error).message })
@@ -238,7 +229,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
           .then(async (tokens) => {
             response.writeHead(200, html).end(page("Signed in to Yandex AI Studio. You can close this tab."))
             finish(() => {
-              void keep(tokens.refreshToken === undefined ? {} : { refreshToken: tokens.refreshToken, refreshedAt: Date.now() })
+              void store.save(tokens.refreshToken === undefined ? {} : { refreshToken: tokens.refreshToken, refreshedAt: Date.now() })
                 // The account gets no refresh token: the sign-in is needed again when this token ends.
                 .then(() => {
                   if (tokens.refreshToken === undefined) log.warn("oauth server gives no refresh token", {})
@@ -316,11 +307,14 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
 
   return {
     event: { method: "oauth" },
-    details: (): TokenSourceDetails => ({
-      refresh: saved?.refreshToken !== undefined ? "present" : saved?.refreshRejected === true ? "rejected" : "none",
-      ...(saved?.refreshedAt === undefined ? {} : { refreshedAt: saved.refreshedAt }),
-      key: keyState,
-    }),
+    details: async (): Promise<TokenSourceDetails> => {
+      const saved = await loadSaved()
+      return {
+        refresh: saved?.refreshToken !== undefined ? "present" : saved?.refreshRejected === true ? "rejected" : "none",
+        ...(saved?.refreshedAt === undefined ? {} : { refreshedAt: saved.refreshedAt }),
+        key: keyState,
+      }
+    },
     signOut: async (accessToken): Promise<SignOutResult> => {
       const out: { refresh: SignOutResult["refresh"]; access: SignOutResult["access"]; problems: string[] } = {
         refresh: "none",
@@ -344,7 +338,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
         out.problems.push(`the key of the sign-in cannot be read (${err.message})`)
         return undefined
       })
-      saved = await store.load().catch(() => undefined)
+      const saved = await loadSaved()
       let refreshToken = saved?.refreshToken
       if (refreshToken === "") refreshToken = undefined
       /**
@@ -392,7 +386,6 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       log.info("oauth token revoked", { refresh: out.refresh, access: out.access })
       // What the source kept goes whatever the server answered: a token the
       // server did not revoke ends by itself.
-      saved = {}
       await store.save({}).catch((err: Error) => void out.problems.push(`the saved sign-in could not be cleared (${err.message})`))
       client = undefined
       keyState = "not created yet"
@@ -407,7 +400,6 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       return out
     },
     acquire: async ({ browserOpen }: TokenSourceHandlers): Promise<string> => {
-      saved = await store.load().catch(() => undefined)
       const refreshed = await refreshWith()
       if (refreshed !== undefined) return refreshed
       const client = await getClient()
@@ -432,7 +424,7 @@ export function dpopKeyFile(env: NodeJS.ProcessEnv = process.env): string {
 export function unusableOAuthSource(error: Error, details: TokenSourceDetails): TokenSource {
   return {
     event: { method: "oauth" },
-    details: () => details,
+    details: async () => details,
     acquire: async () => {
       throw new TokenSourceError(error.message, false, error.message)
     },
