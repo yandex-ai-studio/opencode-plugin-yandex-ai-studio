@@ -528,7 +528,7 @@ describe("the sign-out of the OAuth sign-in", () => {
       expect(host.store.has("iam-token")).toBe(false)
       // Neither the periodic check nor the answer 401 starts an attempt, even with autologin on.
       await manager.ensure().catch(() => {})
-      await manager.renew().catch(() => {})
+      await manager.renew(token).catch(() => {})
       expect(h.browser.opens).toHaveLength(1)
       expect(host.store.has("iam-token")).toBe(false)
       // The command of the user starts one.

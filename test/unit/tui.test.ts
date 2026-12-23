@@ -129,6 +129,18 @@ describe("the interface part of the plugin", () => {
       ])
     })
 
+    test("with the OAuth sign-in the notification speaks of the sign-in, not of the token of the CLI", () => {
+      fake.emit("auth.failed", { reason: "Timed out", timedOut: true, method: "oauth" })
+
+      expect(fake.notifications).toEqual([
+        {
+          title: "Could not sign in to Yandex AI Studio",
+          message: "The browser sign-in was not completed in time",
+          notification: { when: "always" },
+        },
+      ])
+    })
+
     test("while the sign-in is waited for, the indicator keeps its place over the quota", async () => {
       fake.emit("usage.updated", { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false })
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })

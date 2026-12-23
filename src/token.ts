@@ -28,11 +28,16 @@ export interface TokenState {
 
 /**
  * Refresh is serialized across plugin instances with a lock file: OpenCode
- * instantiates the plugin once per location (and a second OpenCode process has
- * its own instances), while the token itself is shared through the plugin
- * storage. Without the lock an expired token makes every instance spawn
+ * instantiates the plugin once per location (and a second OpenCode process
+ * has its own instances), while the token itself is shared through the
+ * plugin storage. Without the lock an expired token makes every instance spawn
  * `yc iam create-token` at once — and `yc` opens a browser login tab per
  * invocation, so the user sees several tabs at startup.
+ *
+ * The lock tells only that an attempt is running somewhere. What became of it,
+ * and the sign-out, are told through the storage (see `TokenMarks`): the
+ * instances that waited for the attempt learn of it before they ask for a
+ * sign-in themselves.
  */
 function refreshLockPath(): string {
   const uid = typeof process.getuid === "function" ? process.getuid() : "user"
@@ -73,13 +78,32 @@ export type TokenEvent =
  */
 export interface SignInFailure {
   /**
-   * `signed-out`: the browser was opened for the user, who did not sign in.
+   * `signed-out`: there is no sign-in, and nobody is asked for one in this
+   * window: the browser was opened and the sign-in did not happen, the user
+   * signed out (in this or in another window), or another window was asked
+   * for the sign-in and did not complete it.
    * `failed`: the attempt broke before the browser was opened (`yc` is not
    * installed, no network), so the user was not asked for anything.
    */
   readonly kind: "signed-out" | "failed"
   /** What happened, in full: for the window of `/yc-debug`. */
   readonly reason: string
+}
+
+/**
+ * What the instances of the plugin (the windows of OpenCode) tell each other
+ * through its storage. An instance takes a mark into account only when it
+ * was running at the time: one that started later (a new start of OpenCode)
+ * signs in by itself again.
+ */
+export interface TokenMarks {
+  /** When the user signed out in an instance of the plugin, in ms. */
+  readonly signedOutAt?: number
+  /**
+   * The last attempt of an instance of the plugin that ended without a
+   * token: when, in ms, and whether that attempt had opened the browser.
+   */
+  readonly failedAttempt?: { readonly at: number; readonly browser: boolean }
 }
 
 /**
@@ -90,6 +114,9 @@ export interface SignInFailure {
  */
 export const SIGN_IN_ATTEMPTS_LIMIT = 3
 
+/** How often a window whose browser is open for the sign-in looks whether the user signed out in another window, in ms. */
+export const SIGN_OUT_WATCH_MS = 1_000
+
 /** The plugin does not ask for a sign-in by itself: `/yc-auth` or a new start of OpenCode starts a new attempt. */
 export class SignInStoppedError extends Error {
   constructor(readonly failure: SignInFailure) {
@@ -98,9 +125,30 @@ export class SignInStoppedError extends Error {
   }
 }
 
+/** A sign-in was asked for in another window of OpenCode and was not completed while this window waited for it. */
+const NOT_COMPLETED_ELSEWHERE =
+  "Yandex AI Studio: the sign-in was not completed in another window of OpenCode while this one waited for it. " +
+  "Run the /yc-auth command to sign in here, or start opencode again."
+
+/** The user signed out in another window of OpenCode. */
+const SIGNED_OUT_ELSEWHERE =
+  "Yandex AI Studio: signed out in another window of OpenCode. To sign in run the /yc-auth command, or start opencode again."
+
 /** The text as one finished sentence, so that another one can follow it. */
 function sentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`
+}
+
+/**
+ * The attempt of another instance of the plugin that ended since `since`
+ * opened the browser and did not end in a sign-in. The window that asked is
+ * the one to ask again (up to the limit); the windows that only waited for it
+ * ask for nothing by themselves, or each of them would open a browser of its
+ * own for the same sign-in.
+ */
+function signInFailedElsewhere(marks: TokenMarks | undefined, since: number): boolean {
+  const failed = marks?.failedAttempt
+  return failed !== undefined && failed.browser && failed.at >= since
 }
 
 /**
@@ -113,7 +161,7 @@ function sentence(text: string): string {
  * | `valid` | there is a token that can be used |
  * | `interactive` | `yc` has opened the browser and waits for the sign-in |
  * | `refreshing` | a quiet attempt to get a token is running |
- * | `signed-out` | there is no token: the sign-in was cancelled or not completed in time, or the user signed out (`signOut()`) |
+ * | `signed-out` | there is no token: the sign-in was cancelled or not completed in time, the user signed out (`signOut()`, in this or in another window), or another window was asked for the sign-in and did not complete it |
  * | `failed` | there is no token: the attempt broke before the browser was opened |
  * | `expired` | the saved token has expired and no attempt is running |
  * | `missing` | there is no token and no attempt is running |
@@ -124,9 +172,13 @@ function sentence(text: string): string {
  *   `/yc-auth`) or a new start of OpenCode starts one.
  * - `true` (the default): a background cause (the periodic check, an answer
  *   401) starts a new attempt, which may open the browser again.
- * The sign-out by the user (`signOut()`) is the exception: the plugin asks
- * for no sign-in by itself until `/yc-auth`, a new start of OpenCode, or a
- * token that another instance of the plugin made meanwhile.
+ * Two things make the plugin stop asking by itself before the count is full:
+ * - the sign-out by the user (`signOut()`), in this window or in another one,
+ *   which the other windows learn of from the storage. It ends with `/yc-auth`,
+ *   a new start of OpenCode, or a token that another instance of the plugin
+ *   makes meanwhile;
+ * - a browser sign-in of another window that ended without a sign-in while
+ *   this window waited for it: the asking stays with the window that asked.
  * While a token can still be used, a failed quiet refresh goes on being
  * retried, and none of the two states is ever entered.
  */
@@ -175,6 +227,17 @@ export interface TokenManagerHost {
   save(state: TokenState): Promise<void>
   /** Forget the token state in the storage (the sign-out). */
   remove(): Promise<void>
+  /**
+   * The marks that the instances of the plugin leave each other in the
+   * storage (see `TokenMarks`). Without the method there are none to read,
+   * and the plugin behaves as if it were the only instance.
+   */
+  marks?(): Promise<TokenMarks>
+  /**
+   * The attempt that held the refresh lock ended without a token. The other
+   * instances learn of it through this (see `TokenMarks`).
+   */
+  attemptFailed?(browser: boolean): Promise<void>
   /** Emit a lifecycle event (RPC events, logs, ...). */
   emit(event: TokenEvent): Promise<void> | void
   /**
@@ -197,11 +260,28 @@ export class TokenManager {
   private inflight: Promise<TokenState> | undefined
   private ignoreStorage = false
   /**
-   * True after the sign-out by the user: the plugin asks for no sign-in by
-   * itself until `/yc-auth`, a new start of OpenCode, or a token that another
-   * instance of the plugin made meanwhile.
+   * The token the API has just rejected (`renew()`). It is not taken from
+   * the storage again: another window of OpenCode may have saved a new one
+   * meanwhile, and that one is used instead of asking for a sign-in.
+   */
+  private rejected: string | undefined
+  /**
+   * The token a forced refresh (`force()`) replaces. While that attempt
+   * waits for the lock of another instance of the plugin, the token is not
+   * taken back from the storage: it may be the very one the API has just
+   * rejected. Should the attempt fail, the token is kept as before.
+   */
+  private replaced: string | undefined
+  /**
+   * True after a sign-out, in this window or in another one: the plugin asks
+   * for no sign-in by itself until `/yc-auth`, a new start of OpenCode, or a
+   * token that another instance of the plugin makes meanwhile.
    */
   private signedOut = false
+  /** When this instance started: a sign-out made before it does not count here (a new start of OpenCode signs in by itself again). */
+  private readonly startedAt = Date.now()
+  /** The sign-out this instance took into account already, its own or that of another window: it is told of one sign-out once. */
+  private appliedSignOut: number | undefined
   private lastError: Error | undefined
   /**
    * The last attempt that failed without leaving a usable token. Whether the
@@ -224,6 +304,28 @@ export class TokenManager {
   private attemptOver = false
   /** Stops the running attempt while its browser is open; undefined otherwise. */
   private cancelOpen: (() => void) | undefined
+  /**
+   * The running attempt waits for the refresh lock of another instance of the
+   * plugin right now: that one is signing in, perhaps in its browser. Such an
+   * attempt asks the user for nothing in this window.
+   */
+  private waitingElsewhere = false
+  /** This attempt waited for the lock of another instance of the plugin, for however short. */
+  private waitedForAnother = false
+  /** The wait for another instance is to end at once (the sign-out of this window). */
+  private stopWaiting = false
+  /**
+   * A browser sign-in was asked for in another window and was not completed
+   * while this window waited for it. From then this window asks for no
+   * sign-in by itself: the window that asks does so again (up to the limit),
+   * and the others would open one browser after another for the same sign-in.
+   */
+  private handedOver = false
+  /**
+   * A forced refresh (`force()`) was asked while the attempt of this window
+   * waited for another instance: then it asks for the sign-in here itself.
+   */
+  private askHere = false
 
   constructor(options: TokenManagerOptions, host: TokenManagerHost) {
     this.interactiveTimeoutMs = options.interactiveTimeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS
@@ -287,7 +389,9 @@ export class TokenManager {
   /**
    * Force a refresh even when the cache is still valid. Starts a new attempt
    * after a failure, and it is the user's doing: the count of the browser
-   * sign-ins that ended without one starts again.
+   * sign-ins that ended without one starts again, and so does a sign-out.
+   * The stored token is never reused: it may be the very one the API has
+   * just rejected.
    */
   async force(): Promise<TokenState> {
     // An attempt whose outcome is already known may still be releasing its
@@ -295,51 +399,106 @@ export class TokenManager {
     // join it otherwise and bring back the very token that is being replaced,
     // and the attempt answers with the state it has at its end.
     if (this.inflight !== undefined && this.attemptOver) await this.inflight.catch(() => {})
+    if (this.inflight !== undefined) {
+      // The attempt of this window goes on, and this one waits for its end:
+      // it may be the sign-in of this window, with its browser open. Only
+      // when it waits for the sign-in of another window must it ask here.
+      if (this.waitingElsewhere) this.askHere = true
+      try {
+        return await this.inflight
+      } catch (err) {
+        // It ended without a token, and the user has just asked for one: a
+        // new attempt starts below. Not after a sign-out made meanwhile, in
+        // this window or in another one: it is the later doing.
+        if (this.signedOut) throw err
+      }
+    }
     this.stopped = undefined
     this.signedOut = false
+    this.handedOver = false
     this.browserFailures = 0
+    // The token that is being replaced — the one this window had, or the one
+    // in the storage — must not come back while the forced attempt waits for
+    // the lock of another window: it may be the very token the API has just
+    // rejected. A token another window makes meanwhile is taken; when the
+    // attempt fails, the replaced token is kept as before (`fail()`).
+    this.replaced = this.state?.token ?? (await this.host.load().catch(() => undefined))?.token
     this.state = undefined
     // The stored token may be the stale one we are rejecting right now:
-    // skip the storage fallback once so ensure() really calls `yc`.
+    // skip the storage fallback once so ensure() really asks for a token.
     this.ignoreStorage = true
     this.host.log.debug("a forced refresh is requested")
     return this.ensure()
   }
 
   /**
-   * A forced refresh for a token the API has just rejected. Unlike `force()`
-   * it does not start an attempt once the plugin has stopped asking for a
-   * sign-in by itself: the answer 401 is then only a consequence of having
-   * no token.
+   * A token the API has just rejected is replaced. The token of the storage
+   * is taken when it is another one (another window of OpenCode signed in
+   * meanwhile); otherwise a new attempt starts, which joins the one that
+   * runs (it may be the sign-in of 5 minutes). Unlike `force()` it is a
+   * background cause: it starts no attempt once the plugin has stopped
+   * asking for a sign-in by itself, and the count of the browser sign-ins
+   * goes on.
    */
-  async renew(): Promise<TokenState> {
-    if (this.stopped !== undefined && (this.signedOut || !this.asksByItself())) return this.pickUpOrStop()
-    return this.force()
+  async renew(rejected: string): Promise<TokenState> {
+    // The rejected token is never taken from the storage again: another
+    // window of OpenCode may have saved a new one meanwhile, and that one
+    // is used instead of asking for a sign-in.
+    this.rejected = rejected
+    // The token of this manager is not the one the API rejected: it was
+    // renewed or replaced already, and it is used as it is.
+    if (this.isValid() && this.state?.token !== rejected) return this.state!
+    if (this.state?.token === rejected) this.state = undefined
+    // Without a sign-in that the plugin may ask for by itself, the answer 401
+    // is only a consequence of having no token: a token of another window is
+    // taken when there is one, and otherwise the answer is the refusal.
+    if (this.signedOut || (this.stopped !== undefined && !this.asksByItself())) return this.pickUpOrStop()
+    return this.ensure()
   }
 
   /** Whether the plugin goes on asking for a sign-in by itself after a failed attempt. */
-  private asksByItself(): boolean {
-    return this.autologin && this.browserFailures < SIGN_IN_ATTEMPTS_LIMIT
+  asksByItself(): boolean {
+    return this.autologin && !this.handedOver && this.browserFailures < SIGN_IN_ATTEMPTS_LIMIT
+  }
+
+  /**
+   * The running attempt only waits for another instance of the plugin: the
+   * sign-in is asked for there (perhaps in its browser), and nothing in this
+   * window. A forced refresh asked meanwhile joins that wait.
+   */
+  isWaitingForAnother(): boolean {
+    return this.inflight !== undefined && this.waitingElsewhere
   }
 
   /**
    * Cancel the sign-in whose browser is open: `yc` is stopped, and the state
-   * becomes `signed-out`. Returns false when there is no such attempt (nothing
-   * is running, or its browser is not open); then nothing happens.
+   * becomes `signed-out`. An attempt that only waits for another instance of
+   * the plugin stops waiting. Returns false when there is no such attempt
+   * (nothing is running, or it is busy in another way); then nothing happens.
    */
   cancel(): boolean {
-    if (this.inflight === undefined || !this.browserOpen || this.cancelOpen === undefined) return false
-    this.cancelOpen()
-    this.host.log.info("the browser sign-in was cancelled by the user")
-    return true
+    if (this.inflight === undefined) return false
+    if (this.browserOpen && this.cancelOpen !== undefined) {
+      this.cancelOpen()
+      this.host.log.info("the browser sign-in was cancelled by the user")
+      return true
+    }
+    if (this.waitingElsewhere) {
+      this.stopWaiting = true
+      this.host.log.info("waiting for the sign-in of another window is stopped")
+      return true
+    }
+    return false
   }
 
   /**
    * The user signs out: the token is forgotten here and in the storage, the
    * source revokes what it kept for the server, and from now the plugin asks
    * for no sign-in by itself. `/yc-auth` or a new start of OpenCode starts
-   * one. A source that keeps nothing has no sign-out: the result then says
-   * that only the token was forgotten.
+   * one. The sign-out holds in the other windows of OpenCode too: they learn
+   * of it from the storage, and a window that was waiting for a sign-in asks
+   * for none. A source that keeps nothing has no sign-out: the result then
+   * says that only the token was forgotten.
    */
   async signOut(): Promise<SignOutResult> {
     // A sign-in whose browser is open ends first; one that is running without it is waited for.
@@ -353,6 +512,11 @@ export class TokenManager {
     }
     // From here no new attempt starts by itself, whatever asks for a token while the sign-out goes on.
     forget()
+    // The token is forgotten, and the mark is left, before the attempt of
+    // this window ends and its lock is set free: the windows that wait for
+    // that lock read the mark as soon as they get it, and ask for no sign-in.
+    await this.host.remove()
+    this.appliedSignOut = (await this.host.marks?.().catch(() => undefined))?.signedOutAt
     this.cancel()
     if (this.inflight !== undefined) await this.inflight.catch(() => {})
     // The token the manager knew, or the one another instance saved meanwhile.
@@ -360,8 +524,10 @@ export class TokenManager {
     this.state = undefined
     this.lastError = undefined
     this.browserFailures = 0
+    this.rejected = undefined
+    // Again, in case an attempt of this window that just ended saved a token.
     await this.host.remove()
-    // Again, in case an attempt picked up the token of another instance meanwhile.
+    this.appliedSignOut = (await this.host.marks?.().catch(() => undefined))?.signedOutAt
     forget()
     this.state = undefined
     this.host.log.info("the user signed out", { ...sourceFields(this.source) })
@@ -403,16 +569,100 @@ export class TokenManager {
    * the answer is the refusal, without `yc` being started.
    */
   private async pickUpOrStop(): Promise<TokenState> {
-    const stored = await this.host.load().catch(() => undefined)
-    if (stored?.token && this.isValid(stored)) {
-      this.state = stored
-      this.stopped = undefined
-      this.signedOut = false
-      this.browserFailures = 0
-      this.host.log.info("token picked up from the storage: signed in from another instance", { expiresAt: stored.expiresAt })
-      return stored
-    }
+    const stored = await this.storedUsable()
+    if (stored && this.isValid(stored)) return this.adopt(stored, "another instance")
     throw new SignInStoppedError(this.stopped!)
+  }
+
+  /**
+   * Another instance of the plugin (another window of OpenCode) shares the
+   * token through the storage and may have changed it meanwhile: signed in
+   * again, with another account perhaps, or signed out. Says what this
+   * instance did not know yet: a token it did not have (another window signed
+   * in), or a sign-out of another window. An attempt that is running reads
+   * the storage by itself.
+   */
+  async sync(): Promise<"adopted" | "signed-out" | undefined> {
+    // An attempt that is running reads the storage by itself, and a forced
+    // refresh that is about to start must not be anticipated by a token of the storage.
+    if (this.inflight !== undefined || this.ignoreStorage) return undefined
+    const marks = await this.host.marks?.().catch(() => undefined)
+    if (this.signOutOfAnotherWindow(marks)) {
+      this.state = undefined
+      this.rejected = undefined
+      this.lastError = undefined
+      this.stopped = { kind: "signed-out", reason: SIGNED_OUT_ELSEWHERE }
+      this.signedOut = true
+      return "signed-out"
+    }
+    const stored = await this.storedUsable()
+    // An attempt that began meanwhile is the one to say what the token is.
+    if (this.inflight !== undefined) return undefined
+    if (stored === undefined || stored.token === this.state?.token || !this.isValid(stored)) return undefined
+    this.adopt(stored, "another instance")
+    return "adopted"
+  }
+
+  /**
+   * Takes the sign-out of another window into account: true when the marks
+   * tell of one that this instance did not know of yet. A sign-out made
+   * before this instance started is no news: a new start of OpenCode signs
+   * in by itself again.
+   */
+  private signOutOfAnotherWindow(marks: TokenMarks | undefined): boolean {
+    const at = marks?.signedOutAt
+    if (at === undefined || at < this.startedAt || at === this.appliedSignOut) return false
+    this.appliedSignOut = at
+    this.host.log.info("signed out in another instance of the plugin: the token is forgotten", { ...sourceFields(this.source) })
+    return true
+  }
+
+  /** The record of the storage when it can be used: not the token the API has just rejected, and not the one a forced refresh replaces while it looks for another one. */
+  private async storedUsable(replaced?: string): Promise<TokenState | undefined> {
+    const stored = await this.host.load().catch(() => undefined)
+    return stored?.token && stored.token !== this.rejected && stored.token !== replaced ? stored : undefined
+  }
+
+  /**
+   * A token that no attempt of this manager made is now the one to use: it
+   * was saved by another instance of the plugin, or was found in the
+   * storage. From then there is a sign-in, whatever was stopped before, and
+   * the interface part is told as after an attempt of its own — unless this
+   * window could work before: a token that only replaces another one is no
+   * news for it.
+   */
+  private adopt(
+    stored: TokenState,
+    from: "concurrent refresh" | "under the refresh lock" | "storage" | "another instance",
+  ): TokenState {
+    // Whether this window is without a sign-in and learns that there is one
+    // again. A token that only replaces another one is no news for a window
+    // that could work, and one found at the start is the start.
+    const news = this.stopped !== undefined || (from !== "storage" && !this.isValid())
+    this.state = stored
+    this.stopped = undefined
+    this.signedOut = false
+    this.handedOver = false
+    this.lastError = undefined
+    this.browserFailures = 0
+    this.rejected = undefined
+    if (from === "storage") {
+      this.host.log.debug("token loaded from the storage", { expiresAt: stored.expiresAt })
+    } else {
+      const message =
+        from === "concurrent refresh"
+          ? "token picked up from a concurrent refresh"
+          : from === "under the refresh lock"
+            ? "token picked up from the storage under the refresh lock"
+            : "token picked up from the storage: signed in from another instance"
+      this.host.log.info(message, { expiresAt: stored.expiresAt })
+    }
+    if (news) {
+      // The event tells of a state that is already reached (see `attemptOver`).
+      this.attemptOver = true
+      void this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: stored.expiresAt })
+    }
+    return stored
   }
 
   /** Is a refresh running now? An attempt whose outcome was already reported is over, even while its lock is released. */
@@ -428,18 +678,21 @@ export class TokenManager {
     // A new attempt: the flags of the previous one say nothing about it.
     this.attemptOver = false
     this.browserOpen = false
+    this.waitingElsewhere = false
+    this.waitedForAnother = false
+    this.stopWaiting = false
+    this.askHere = false
     const skipStorage = this.ignoreStorage
     this.ignoreStorage = false
+    // The token a forced refresh replaces is not taken from the storage during this attempt.
+    const replaced = this.replaced
+    this.replaced = undefined
     if (this.state !== undefined) {
       if (this.isValid(this.state)) return this.state
     } else if (!skipStorage) {
-      const stored = await this.host.load()
-      if (stored && stored.token) {
-        this.state = stored
-        if (this.isValid(stored)) {
-          this.host.log.debug("token loaded from the storage", { expiresAt: stored.expiresAt })
-          return stored
-        }
+      const stored = await this.storedUsable()
+      if (stored) {
+        if (this.isValid(stored)) return this.adopt(stored, "storage")
         this.state = undefined
         // Stored token is close to expiry: fall through to a fresh `yc` call
         // (it is cheap and silent while the yc session is alive).
@@ -447,50 +700,101 @@ export class TokenManager {
     }
 
     // Why `yc` is asked for a token: there is none, the old one is past its
-    // time, it is close to it, or the API has just rejected it.
+    // time, it is close to it, the API has just rejected it, or the user asked.
     this.host.log.info("token refresh started", {
-      reason: this.state === undefined ? (skipStorage ? "forced" : "no token") : this.isExpired() ? "expired" : "expiring",
+      reason:
+        this.state === undefined
+          ? skipStorage
+            ? "forced"
+            : this.rejected !== undefined
+              ? "rejected"
+              : "no token"
+          : this.isExpired()
+            ? "expired"
+            : "expiring",
       ...sourceFields(this.source),
     })
-    return this.refreshWithLock(skipStorage)
+    return this.refreshWithLock(skipStorage, replaced)
   }
 
-  private async refreshWithLock(skipStorage: boolean): Promise<TokenState> {
+  private async refreshWithLock(skipStorage: boolean, replaced: string | undefined): Promise<TokenState> {
     const lock = this.lockPath ?? refreshLockPath()
     const waitedFrom = Date.now()
-    const acquired = await this.acquireLock(lock)
-    if (acquired.kind === "borrowed") {
-      this.state = acquired.state
-      this.host.log.info("token picked up from a concurrent refresh", { expiresAt: acquired.state.expiresAt })
-      return acquired.state
-    }
-    if (acquired.kind === "timeout") this.host.log.warn("gave up waiting for the token refresh of another instance", { waitedMs: Date.now() - waitedFrom })
-    else this.host.log.debug("refresh lock acquired")
-    if (acquired.kind === "timeout") {
-      // Another instance is refreshing (perhaps waiting for the browser): from here it is its attempt.
-      return this.fail(
-        // Not a failure of the source: nobody was asked for anything, and the time limit is over.
-        new TokenSourceError(
-          "Yandex AI Studio: the IAM token is already being refreshed in another instance of opencode. " +
-            "Finish the sign-in in the browser or try later (the /yc-auth command).",
-          false,
-          undefined,
-          true,
-        ),
+    const acquired = await this.acquireLock(lock, replaced)
+    if (acquired.kind === "borrowed") return this.adopt(acquired.state, "concurrent refresh")
+    if (acquired.kind === "timeout") this.host.log.warn("gave up waiting for the sign-in of another window", { waitedMs: Date.now() - waitedFrom })
+    else if (acquired.kind === "acquired") this.host.log.debug("refresh lock acquired")
+    if (acquired.kind === "cancelled") {
+      // The sign-out of this window stopped the wait. The state is `signed-out`
+      // already, and nothing is reported: the sign-out reports itself.
+      throw new SignInStoppedError(
+        this.stopped ?? { kind: "signed-out", reason: "Yandex AI Studio: waiting for the sign-in of another window was cancelled." },
       )
     }
+    if (acquired.kind === "timeout") {
+      // Another window was asked for the sign-in (perhaps in its browser),
+      // and it was not completed while this window waited: nobody was asked
+      // for anything here. The asking stays with the window that asks.
+      return this.fail(new TokenSourceError(NOT_COMPLETED_ELSEWHERE, false, undefined, true), {
+        failure: { kind: "signed-out", reason: NOT_COMPLETED_ELSEWHERE },
+        handedOver: true,
+      })
+    }
+    // What another window made of the sign-in or the sign-out is decided
+    // here, and `fail()` is told: the attempt broke for nobody in this window.
+    let stop: { failure: SignInFailure; signedOut?: boolean; handedOver?: boolean } | undefined
+    // The user signed out in another window while the browser of this one was open for the sign-in.
+    let signedOutElsewhere = false
+    // While the browser of this window is open for the sign-in, it is looked
+    // whether the user signed out in another window: then the sign-in ends
+    // here too, and the window that signed out does not come back to a
+    // sign-in made by a browser tab it meant to get rid of.
+    const signOutWatch = this.host.marks
+      ? setInterval(() => {
+          if (!this.browserOpen) return
+          void this.host
+            .marks!()
+            .then((marks) => {
+              if (this.browserOpen && this.signOutOfAnotherWindow(marks)) {
+                signedOutElsewhere = true
+                this.cancelOpen?.()
+              }
+            })
+            .catch(() => {})
+        }, SIGN_OUT_WATCH_MS)
+      : undefined
     try {
+      // The user signed out in this window while its attempt waited for the
+      // lock of another one: no token is asked for. (`cancel()` stops that
+      // wait, but the lock may have come free in the meantime.)
+      if (this.signedOut) throw new SignInStoppedError(this.stopped!)
+      // What the other windows did meanwhile is read under the lock, so that
+      // it is the truth at the moment this window takes over from them.
+      const marks = await this.host.marks?.().catch(() => undefined)
+      if (this.signOutOfAnotherWindow(marks)) {
+        // The sign-out of another window holds here too: the attempt began
+        // before this instance knew of it.
+        stop = { failure: { kind: "signed-out", reason: SIGNED_OUT_ELSEWHERE }, signedOut: true }
+        throw new TokenSourceError(SIGNED_OUT_ELSEWHERE, false)
+      }
       // A forced refresh never reuses the stored token: it may be the very
       // token the API has just rejected as stale.
       if (!skipStorage) {
         // Someone could have refreshed between our storage read and the lock.
-        const stored = await this.host.load()
-        if (stored?.token && this.isValid(stored)) {
-          this.state = stored
-          this.host.log.info("token picked up from the storage under the refresh lock", { expiresAt: stored.expiresAt })
-          return stored
-        }
+        const stored = await this.storedUsable(replaced)
+        if (stored && this.isValid(stored)) return this.adopt(stored, "under the refresh lock")
       }
+      // This window waited for the sign-in another window was asked for, and
+      // that one did not end in a sign-in after the browser was opened: this
+      // window asks for nothing now. That window asks again by itself (up to
+      // the limit), and the windows that only waited would otherwise open
+      // one browser after another for the same sign-in. The user's `/yc-auth`
+      // is the exception: it asks here.
+      if (this.waitedForAnother && !skipStorage && !this.askHere && signInFailedElsewhere(marks, waitedFrom)) {
+        stop = { failure: { kind: "signed-out", reason: NOT_COMPLETED_ELSEWHERE }, handedOver: true }
+        throw new TokenSourceError(NOT_COMPLETED_ELSEWHERE, false, undefined, true)
+      }
+      this.askHere = false
       const token = await this.source.acquire({
         browserOpen: (stop) => {
           this.browserOpen = true
@@ -512,6 +816,7 @@ export class TokenManager {
       this.lastError = undefined
       this.stopped = undefined
       this.browserFailures = 0
+      this.rejected = undefined
       this.host.log.info("token refreshed", {
         expiresAt: this.state.expiresAt,
         interactive: this.browserOpen,
@@ -522,10 +827,22 @@ export class TokenManager {
       await this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: this.state.expiresAt })
       return this.state
     } catch (err) {
+      // The sign-out of this window reports itself (`signOut()`): the end of
+      // the attempt it stopped is no failure to tell of.
+      if (err instanceof SignInStoppedError) {
+        this.attemptOver = true
+        throw err
+      }
+      if (signedOutElsewhere) {
+        stop = { failure: { kind: "signed-out", reason: SIGNED_OUT_ELSEWHERE }, signedOut: true }
+      }
       // `await`, not `return`: while the `finally` below releases the lock,
-      // a returned promise would be left without a handler.
-      throw await this.fail(err as Error)
+      // a returned promise would be left without a handler. The promise is
+      // not returned from inside the `try` either, for the same reason: the
+      // `finally` awaits before the caller gets it.
+      throw await this.fail(err as Error, stop)
     } finally {
+      if (signOutWatch !== undefined) clearInterval(signOutWatch)
       await this.releaseLock(lock, acquired.startedAt)
     }
   }
@@ -541,12 +858,23 @@ export class TokenManager {
    * quiet refresh goes on being retried as before, so a working sign-in is
    * never lost to one failure.
    */
-  private async fail(err: Error): Promise<never> {
-    const stored = await this.host.load().catch(() => undefined)
-    const usable = stored?.token && this.isValid(stored) ? stored : undefined
+  private async fail(
+    err: Error,
+    /**
+     * The state is decided by the caller: nobody was asked for a sign-in in
+     * this window, so the attempt broke for nobody here.
+     */
+    stop?: { failure: SignInFailure; signedOut?: boolean; handedOver?: boolean },
+  ): Promise<never> {
+    const stored = await this.storedUsable()
+    const usable = this.isValid(stored) ? stored : undefined
     if (usable) {
       // A forced refresh discarded the token and failed: take the saved one back.
       this.state ??= usable
+    } else if (stop !== undefined) {
+      this.stopped = stop.failure
+      this.signedOut = stop.signedOut === true
+      this.handedOver = stop.handedOver === true
     } else {
       // Only a browser sign-in counts: an attempt that broke before the
       // browser did not ask the user for anything.
@@ -563,6 +891,9 @@ export class TokenManager {
               ? err.detail
               : err.message,
       }
+      // The other windows learn of the attempt before this one lets the lock
+      // go (they read the marks under the lock).
+      await this.host.attemptFailed?.(interactive).catch(() => {})
     }
     this.lastError = err
     this.attemptOver = true
@@ -574,7 +905,8 @@ export class TokenManager {
     void this.host.emit({
       type: "auth.failed",
       ...this.source.event,
-      reason: err.message,
+      // The reason the state names: when nobody was asked for a sign-in in this window, it is not the error of the attempt.
+      reason: stop?.failure.reason ?? err.message,
       timedOut: err instanceof TokenSourceError && err.timedOut,
     })
     throw err
@@ -590,15 +922,22 @@ export class TokenManager {
 
   /**
    * Wait for the cross-instance refresh lock. While waiting, poll the shared
-   * storage: the lock holder publishes the fresh token there, so the waiters
-   * reuse it instead of opening yet another browser tab.
+   * storage: the lock holder publishes a fresh token there, so the waiters
+   * reuse it instead of opening yet another browser tab. The wait ends with
+   * the time limit of the sign-in: the holder cannot be signing in for longer.
    */
   private async acquireLock(
     lock: string,
-  ): Promise<{ kind: "acquired"; startedAt: number } | { kind: "borrowed"; state: TokenState } | { kind: "timeout" }> {
-    const deadline = Date.now() + this.interactiveTimeoutMs + 30_000
-    const staleMs = this.interactiveTimeoutMs + 60_000
+    replaced: string | undefined,
+  ): Promise<{ kind: "acquired"; startedAt: number } | { kind: "borrowed"; state: TokenState } | { kind: "timeout" } | { kind: "cancelled" }> {
+    const deadline = Date.now() + this.interactiveTimeoutMs + this.lockGraceMs()
+    const staleMs = this.interactiveTimeoutMs + 2 * this.lockGraceMs()
+    this.stopWaiting = false
     for (;;) {
+      if (this.stopWaiting) {
+        this.stopWaiting = false
+        return { kind: "cancelled" }
+      }
       try {
         const startedAt = Date.now()
         const handle = await open(lock, "wx")
@@ -607,11 +946,15 @@ export class TokenManager {
         } finally {
           await handle.close()
         }
+        this.waitingElsewhere = false
         return { kind: "acquired", startedAt }
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err
       }
 
+      // Held by another instance of the plugin.
+      this.waitingElsewhere = true
+      this.waitedForAnother = true
       const info = await stat(lock).catch(() => undefined)
       if (info === undefined) continue
       const holder = await readLockHolder(lock)
@@ -623,10 +966,27 @@ export class TokenManager {
         continue
       }
 
-      const stored = await this.host.load().catch(() => undefined)
-      if (stored?.token && this.isValid(stored)) return { kind: "borrowed", state: stored }
-      if (Date.now() > deadline) return { kind: "timeout" }
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      // A token the holder of the lock published is used instead of asking
+      // for one more sign-in — never the one a forced refresh replaces.
+      const stored = await this.storedUsable(replaced)
+      if (stored && this.isValid(stored)) {
+        this.waitingElsewhere = false
+        return { kind: "borrowed", state: stored }
+      }
+      if (Date.now() > deadline) {
+        this.waitingElsewhere = false
+        return { kind: "timeout" }
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500, this.lockGraceMs())))
     }
+  }
+
+  /**
+   * How long after the time limit of the sign-in the lock of another
+   * instance may still be kept: 30 s with the limit of 5 minutes. A tenth of
+   * the limit, so that a short limit (in tests) makes the wait short too.
+   */
+  private lockGraceMs(): number {
+    return Math.min(30_000, this.interactiveTimeoutMs / 10)
   }
 }

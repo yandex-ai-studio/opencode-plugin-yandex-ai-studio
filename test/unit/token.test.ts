@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
+import { unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   DEFAULT_REFRESH_INTERVAL_MS,
@@ -75,14 +76,57 @@ describe("TokenManager", () => {
     ])
   })
 
-  test("a valid stored token is used without calling yc", async () => {
+  test("a forced refresh that waits for the lock of another window does not take the old token back from the storage", async () => {
     const { host, store } = fakeHost()
+    const OLD = "t0ken-old-0123456789"
+    const lockPath = join(dir, `lock-${Math.random()}.lock`)
+    const { manager, yc } = managerWith(host, { lockPath })
+    store.set("iam-token", freshToken(OLD))
+    expect((await manager.ensure()).token).toBe(OLD)
+
+    // Another window holds the lock of the refresh; this process stands for it.
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+    const forced = manager.force()
+    await until(() => manager.isWaitingForAnother())
+
+    // That window is done, and nobody signed in: the token is asked for here.
+    await unlink(lockPath)
+    const NEW = "t0ken-new-0123456789"
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.succeed(NEW)
+    expect((await forced).token).toBe(NEW)
+    expect(manager.peek()).toBe(NEW)
+  })
+
+  test("a forced refresh that waits for the lock of another window takes the token that window signed in with", async () => {
+    const { host, store } = fakeHost()
+    const OLD = "t0ken-old-0123456789"
+    const lockPath = join(dir, `lock-${Math.random()}.lock`)
+    const { manager, yc } = managerWith(host, { lockPath })
+    store.set("iam-token", freshToken(OLD))
+    await manager.ensure()
+
+    await writeFile(lockPath, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+    const forced = manager.force()
+    await until(() => manager.isWaitingForAnother())
+
+    // The other window signed in while this one waited for its lock.
+    const OTHER = "t0ken-signed-in-elsewhere-0123456789"
+    store.set("iam-token", freshToken(OTHER))
+    expect((await forced).token).toBe(OTHER)
+    expect(yc.calls).toHaveLength(0)
+  })
+
+  test("a valid stored token is used without calling yc", async () => {
+    const { host, store, events } = fakeHost()
     store.set("iam-token", freshToken())
     const { manager, yc } = managerWith(host)
     expect((await manager.ensure()).token).toBe("t0ken-fresh-0123456789")
     expect(yc.calls).toHaveLength(0)
     expect(manager.isValid()).toBe(true)
     expect(manager.isExpired()).toBe(false)
+    // A token that was there from the start is no news: nothing is told to the interface part.
+    expect(events).toEqual([])
   })
 
   test("the initial state is the manager's from the start, before any refresh", async () => {
@@ -309,7 +353,7 @@ describe("TokenManager", () => {
     const second = manager.ensure().catch((e: unknown) => e)
     expect(await second).toBeInstanceOf(SignInStoppedError)
     expect((await second as SignInStoppedError).message).toContain("EWRONGPROFILE")
-    expect(await manager.renew().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(await manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
     expect(yc.calls).toHaveLength(1)
     expect(manager.phase()).toBe("failed")
 
@@ -609,7 +653,7 @@ describe("TokenManager", () => {
   })
 
   test("with autologin off, while the plugin has stopped, a token signed in from another instance is taken from the storage", async () => {
-    const { host, store } = fakeHost()
+    const { host, store, events } = fakeHost()
     const { manager, yc } = managerWith(host, { autologin: false })
     const pending = manager.ensure()
     await until(() => yc.calls.length === 1)
@@ -624,6 +668,242 @@ describe("TokenManager", () => {
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
     expect(yc.calls).toHaveLength(1)
+    // The interface part is told as after a sign-in of this window: its state
+    // line leaves the error, which it would keep without the event.
+    expect(events.at(-1)).toMatchObject({ type: "auth.succeeded", expiresAt: token.expiresAt })
+  })
+
+  /** Two windows of OpenCode: two managers with one storage, one set of marks and one refresh lock. */
+  const windows = (options: Partial<TokenManagerOptions> = {}) => {
+    const shared = fakeHost()
+    const lockPath = join(dir, `lock-${Math.random()}.lock`)
+    return {
+      shared,
+      first: managerWith(shared.host, { lockPath, ...options }),
+      second: managerWith(shared.host, { lockPath, ...options }),
+    }
+  }
+
+  /**
+   * The first window is asked for the sign-in: its browser is open. The
+   * second window asks for a token meanwhile, and waits for that attempt.
+   */
+  const askedElsewhere = async (first: ReturnType<typeof managerWith>, second: ReturnType<typeof managerWith>) => {
+    const pending = first.manager.ensure().catch((e: unknown) => e)
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.manager.phase() === "interactive")
+    const waiting = second.manager.ensure().catch((e: unknown) => e)
+    await until(() => second.manager.isWaitingForAnother())
+    return { pending, waiting }
+  }
+
+  test("a window that waited for the browser sign-in of another window opens no browser of its own when that sign-in is not completed", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 300 })
+    const { pending, waiting } = await askedElsewhere(first, second)
+
+    // The sign-in of the first window is not completed in time.
+    await pending
+    const err = (await waiting) as Error
+    expect(err.message).toContain("the sign-in was not completed in another window of OpenCode while this one waited for it")
+    expect(second.yc.calls).toHaveLength(0)
+    expect(second.manager.phase()).toBe("signed-out")
+    expect(second.manager.asksByItself()).toBe(false)
+    expect(shared.marks.failedAttempt).toMatchObject({ browser: true })
+    // The window that only waited is told the same as the one that asked.
+    expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", timedOut: true })
+
+    // A background cause of the second window starts no attempt: the asking stays with the window that asked.
+    expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(second.yc.calls).toHaveLength(0)
+    const again = first.manager.ensure()
+    await until(() => first.yc.calls.length === 2)
+
+    // That sign-in ends well: the second window takes the token, is told of it, and may ask again.
+    first.yc.calls[1].child.succeed(TOKEN)
+    await again
+    expect(await second.manager.sync()).toBe("adopted")
+    expect(second.manager.peek()).toBe(TOKEN)
+    expect(second.manager.phase()).toBe("valid")
+    expect(second.manager.asksByItself()).toBe(true)
+    expect(shared.events.at(-1)).toMatchObject({ type: "auth.succeeded" })
+  })
+
+  test("/yc-auth asked in a window that waits for the sign-in of another window makes it ask in its own right", async () => {
+    const { first, second } = windows({ interactiveTimeoutMs: 300 })
+    const { pending, waiting } = await askedElsewhere(first, second)
+
+    const forced = second.manager.force()
+    await pending
+
+    // The second window does not leave the asking to the first one: it asks itself.
+    await until(() => second.yc.calls.length === 1)
+    const OWN = "t0ken-own-window-0123456789"
+    second.yc.calls[0].child.succeed(OWN)
+    expect((await forced).token).toBe(OWN)
+    expect(((await waiting) as TokenState).token).toBe(OWN)
+    expect(second.manager.phase()).toBe("valid")
+  })
+
+  test("/yc-auth in a window that gave up asking starts a new attempt there", async () => {
+    const { first, second } = windows({ interactiveTimeoutMs: 300 })
+    const { pending, waiting } = await askedElsewhere(first, second)
+    await pending
+    await waiting
+    expect(second.manager.asksByItself()).toBe(false)
+
+    const forced = second.manager.force()
+    await until(() => second.yc.calls.length === 1)
+    second.yc.calls[0].child.succeed(TOKEN)
+    expect((await forced).token).toBe(TOKEN)
+  })
+
+  test("the sign-out in one window ends the attempt another window was waiting for, and that window asks for no sign-in", async () => {
+    const { shared, first, second } = windows()
+    const { pending, waiting } = await askedElsewhere(first, second)
+
+    await first.manager.signOut()
+    await pending
+    await waiting
+
+    expect(second.yc.calls).toHaveLength(0)
+    expect(second.manager.phase()).toBe("signed-out")
+    expect(second.manager.failure()?.reason).toContain("signed out in another window of OpenCode")
+    expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(second.yc.calls).toHaveLength(0)
+    expect(shared.store.has("iam-token")).toBe(false)
+  })
+
+  test("the sign-out in another window ends the browser sign-in of the window that asked, and that window asks for no more", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 5_000 })
+    const pending = first.manager.ensure().catch((e: unknown) => e)
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.manager.phase() === "interactive")
+
+    // The user signs out in the second window while the browser of the first one is open.
+    await second.manager.signOut()
+    await until(() => first.manager.phase() === "signed-out")
+    await pending
+    // The state and the event name the sign-out of the other window, not the cancellation it caused.
+    expect(first.manager.failure()?.reason).toContain("signed out in another window of OpenCode")
+    expect(await first.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    // The browser tab is of no use: its sign-in is not kept, even if it were completed now.
+    expect(shared.store.has("iam-token")).toBe(false)
+    expect(first.yc.calls).toHaveLength(1)
+    expect(shared.events.filter((event) => event.type === "auth.failed").at(-1)).toMatchObject({
+      type: "auth.failed",
+      reason: expect.stringContaining("signed out in another window of OpenCode"),
+    })
+  })
+
+  test("after an attempt of another window that broke before the browser, the window that waited asks as before", async () => {
+    // Only a browser sign-in that was not completed is left to the window that asked.
+    const { first, second } = windows({ quietTimeoutMs: 1_000 })
+    const pending = first.manager.ensure().catch((e: unknown) => e)
+    await until(() => first.yc.calls.length === 1)
+    const waiting = second.manager.ensure().catch((e: unknown) => e)
+    await until(() => second.manager.isWaitingForAnother())
+    first.yc.calls[0].child.closeAfter(1)
+    await pending
+
+    await until(() => second.yc.calls.length === 1)
+    second.yc.calls[0].child.succeed(TOKEN)
+    expect(((await waiting) as TokenState).token).toBe(TOKEN)
+    expect(second.manager.phase()).toBe("valid")
+  })
+
+  test("sync(): a token another window made is taken without a word in a window that could work; a sign-out of another window is taken into account once", async () => {
+    const { shared, first, second } = windows()
+    const FIRST = "t0ken-first-window-0123456789"
+    shared.store.set("iam-token", freshToken(FIRST))
+    expect((await first.manager.ensure()).token).toBe(FIRST)
+    expect((await second.manager.ensure()).token).toBe(FIRST)
+
+    // Another token is in the storage: another window signed in again (with another account, perhaps, or renewed it).
+    const OTHER = "t0ken-other-window-0123456789"
+    shared.store.set("iam-token", freshToken(OTHER))
+    expect(await second.manager.sync()).toBe("adopted")
+    expect(second.manager.peek()).toBe(OTHER)
+    // The window could work before and goes on working: nothing is announced.
+    expect(shared.events).toEqual([])
+    // Nothing changed since: nothing is said.
+    expect(await second.manager.sync()).toBeUndefined()
+
+    // The sign-out in the first window: the token of the second one is no good any more.
+    await first.manager.signOut()
+    expect(await second.manager.sync()).toBe("signed-out")
+    expect(second.manager.peek()).toBeUndefined()
+    expect(second.manager.phase()).toBe("signed-out")
+    expect(second.manager.failure()?.reason).toContain("signed out in another window of OpenCode")
+    expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(second.yc.calls).toHaveLength(0)
+    // It is told of the sign-out once; the log says it once too.
+    expect(await second.manager.sync()).toBeUndefined()
+    expect(shared.logs.filter((line) => line.message === "signed out in another instance of the plugin: the token is forgotten")).toHaveLength(1)
+
+    // A sign-in in the first window ends the sign-out in the second one too.
+    const signedIn = first.manager.force()
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.succeed(OTHER)
+    await signedIn
+    expect(await second.manager.sync()).toBe("adopted")
+    expect(second.manager.phase()).toBe("valid")
+  })
+
+  test("renew(): a token the API rejected is replaced by another one of the storage, or by a new attempt that all callers share", async () => {
+    const { shared } = windows()
+    const REJECTED = "t0ken-rejected-0123456789"
+    shared.store.set("iam-token", freshToken(REJECTED))
+    const { manager, yc } = managerWith(shared.host)
+    expect((await manager.ensure()).token).toBe(REJECTED)
+
+    // Another window signed in meanwhile: its token is used, and nothing is asked.
+    const NEWER = "t0ken-newer-0123456789"
+    shared.store.set("iam-token", freshToken(NEWER))
+    expect((await manager.renew(REJECTED)).token).toBe(NEWER)
+    expect(yc.calls).toHaveLength(0)
+    // The token the manager has is not the one the API rejected: it is used as it is.
+    expect((await manager.renew(REJECTED)).token).toBe(NEWER)
+
+    // The API rejects that one too, and the storage holds no other: the rejected one is not taken again.
+    const one = manager.renew(NEWER)
+    const two = manager.renew(NEWER)
+    await until(() => yc.calls.length === 1)
+    expect(manager.peek()).toBeUndefined()
+    const THIRD = "t0ken-third-0123456789"
+    yc.calls[0].child.succeed(THIRD)
+    expect((await one).token).toBe(THIRD)
+    expect((await two).token).toBe(THIRD)
+    expect(yc.calls).toHaveLength(1)
+    expect(shared.logs.find((line) => line.message === "token refresh started")?.data).toMatchObject({ reason: "rejected" })
+  })
+
+  test("renew() is a background cause: the browser sign-ins go on being counted, and after the sign-out it starts nothing", async () => {
+    const { host, store } = fakeHost()
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
+    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, yc)
+
+    // An answer 401 of the API causes the third browser sign-in, which is the last the plugin starts by itself.
+    const third = manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)
+    await until(() => yc.calls.length === 3)
+    yc.calls[2].child.interactiveLogin(TOKEN, 5_000)
+    await third
+    expect(manager.failure()?.reason).toContain("3 times in a row")
+    expect(await manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(yc.calls).toHaveLength(3)
+
+    // After the sign-out of the user the answer 401 only tells that there is no token: nothing is started.
+    const signedIn = manager.force()
+    await until(() => yc.calls.length === 4)
+    yc.calls[3].child.succeed(TOKEN)
+    const token = (await signedIn).token
+    await manager.signOut()
+    expect(await manager.renew(token).catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    // A token that another window made meanwhile is taken all the same.
+    store.set("iam-token", freshToken("t0ken-elsewhere-0123456789"))
+    expect((await manager.renew(token)).token).toBe("t0ken-elsewhere-0123456789")
   })
 
   test("the state of the sign-in follows the token and the attempt", async () => {
