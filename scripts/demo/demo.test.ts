@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
-import { MODES, type Mode, prepare } from "./demo.ts"
+import { DESKTOP_VARIABLES, MODES, type Mode, prepare } from "./demo.ts"
 import { REPO } from "../../test/integration/opencode-run/helpers.ts"
 import { type Tui, startTui } from "../../test/integration/tui/helpers.ts"
 
@@ -147,4 +147,33 @@ describe.skipIf(process.platform !== "linux")("the demonstration command", () =>
     const created = directories().filter((dir) => !before.has(dir))
     expect(created).toEqual([])
   }, 90_000)
+})
+
+describe("the browser of the desktop in the demonstration copy", () => {
+  test("with DEMO_BROWSER the variables of the graphical session reach the copy; without it they do not", async () => {
+    // The mode is read when demo.ts is loaded, so the variable is set for a process of its own.
+    // It starts no OpenCode and no browser: only the environment is looked at.
+    const probe = [
+      'const demo = await import("./demo.ts")',
+      'const prepared = demo.prepare("oauth-signed-out")',
+      "prepared.dispose()",
+      'process.stdout.write(JSON.stringify({ browser: prepared.env.BROWSER, hasDisplay: "DISPLAY" in prepared.env, hasDataHome: "XDG_DATA_HOME" in prepared.env }))',
+    ].join("\n")
+    const run = (extra: Record<string, string>) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => DESKTOP_VARIABLES.includes(name)))
+      const out = Bun.spawnSync(["sh", "-c", `exec "$1" -e "$2"`, "sh", join(REPO, "node_modules", ".bin", "bun"), probe], {
+        cwd: join(REPO, "scripts", "demo"),
+        env: { ...env, ...extra },
+      })
+      return JSON.parse(out.stdout.toString().trim())
+    }
+    // A display that is surely not on this machine: the copy must pass it through as it is.
+    const withDisplay = run({ DEMO_BROWSER: "/usr/bin/xdg-open", DISPLAY: ":4242" })
+    expect(withDisplay).toEqual({ browser: "/usr/bin/xdg-open", hasDisplay: true, hasDataHome: true })
+
+    // Without DEMO_BROWSER the browser is the stand-in and the display is not passed: the tests must not reach the desktop.
+    const without = run({ DISPLAY: ":4242" })
+    expect(without.browser.endsWith("fake-browser.mjs")).toBe(true)
+    expect(without.hasDisplay).toBe(false)
+  }, 30_000)
 })

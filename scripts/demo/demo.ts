@@ -45,6 +45,15 @@ interface ModeSetup {
 
 const WITH_TOKEN = { FAKE_YC_TOKEN: TOKEN }
 
+/**
+ * The variables of the graphical session. The copy of OpenCode starts in a
+ * cleared environment (nothing of this machine must reach the tests), but
+ * the program of the desktop named in `DEMO_BROWSER` finds neither a display
+ * nor a browser without them (`xdg-open` ends with the code 3). They are
+ * passed only for that program, so the tests never get a display.
+ */
+export const DESKTOP_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
+
 export const MODES: Record<Mode, ModeSetup> = {
   failed: {
     title: "yc gives no token: the sign-in state is failed",
@@ -155,8 +164,12 @@ export function prepare(mode: Mode) {
     ...env,
     ...oauth?.browser,
     COLORTERM: process.env.COLORTERM,
-    // The browser is the stand-in unless the person named the program of the desktop.
+    // The browser is the stand-in unless the person named the program of the desktop;
+    // that one needs the graphical session, which the cleared environment does not have.
     ...(oauth === undefined ? {} : { BROWSER: process.env.DEMO_BROWSER ?? FAKE_BROWSER }),
+    ...(process.env.DEMO_BROWSER === undefined
+      ? {}
+      : Object.fromEntries(DESKTOP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))),
   })
   const dispose = () => {
     signIn?.close()
