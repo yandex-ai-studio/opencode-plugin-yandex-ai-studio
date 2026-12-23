@@ -223,6 +223,14 @@ function publicJwk(jwk: EcPrivateJwk): string {
 }
 
 /**
+ * The key of its file: undefined when there is no file, an error when the
+ * file cannot be read as a key. Nothing is made and nothing is written.
+ */
+export async function loadDpopKey(file: string): Promise<DpopKey | undefined> {
+  return readKey(file)
+}
+
+/**
  * Loads the key from its file, or makes one and saves it there (readable by
  * the owner only). An existing file is never replaced: a file that is not a
  * key is an error, so that nothing of the user is overwritten.

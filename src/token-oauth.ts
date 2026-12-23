@@ -33,6 +33,7 @@ import {
   createPkce,
   type OAuthEndpoints,
   OAuthError,
+  loadDpopKey,
   loadOrCreateDpopKey,
   readCallback,
 } from "./oauth.js"
@@ -103,26 +104,27 @@ const cancelled = (): TokenSourceError =>
  */
 export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenSource {
   const { endpoints, keyFile, store, log } = options
-  /** The client with the key of the file; made again after the sign-out deleted the file. */
-  let client: ReturnType<typeof createOAuthClient> | undefined
-  let keyState: NonNullable<TokenSourceDetails["key"]> = "present"
   /**
-   * The client of the sign-in. The key is read from its file when there is
-   * none in memory: the sign-out deleted the file, and the next sign-in
-   * makes a new key there.
+   * The client of the sign-in, made from the key of its file at every call.
+   * The file is one for every copy of the plugin: the sign-out of another
+   * copy deletes it and the next sign-in makes a new key there, so a client
+   * kept in memory would go on signing with a key that is gone.
    */
   async function getClient(): Promise<ReturnType<typeof createOAuthClient>> {
-    if (client === undefined) {
-      try {
-        client = createOAuthClient({ endpoints, key: (await loadOrCreateDpopKey(keyFile)).key, log })
-      } catch (err) {
-        keyState = "unreadable"
-        const detail = `The key of the sign-in cannot be read: ${(err as Error).message}`
-        throw new TokenSourceError(`Yandex AI Studio: ${detail} Delete the file ${keyFile}, or make it readable, then try again (the /yc-auth command).`, false, detail)
-      }
-      keyState = "present"
+    try {
+      return createOAuthClient({ endpoints, key: (await loadOrCreateDpopKey(keyFile)).key, log })
+    } catch (err) {
+      const detail = `The key of the sign-in cannot be read: ${(err as Error).message}`
+      throw new TokenSourceError(`Yandex AI Studio: ${detail} Delete the file ${keyFile}, or make it readable, then try again (the /yc-auth command).`, false, detail)
     }
-    return client
+  }
+  /** The state of the file of the key, read from the file at every call: the file is one for every copy of the plugin. */
+  async function keyFileState(): Promise<NonNullable<TokenSourceDetails["key"]>> {
+    try {
+      return (await loadDpopKey(keyFile)) === undefined ? "not created yet" : "present"
+    } catch {
+      return "unreadable"
+    }
   }
   /**
    * The source keeps no memory of the sign-in it saved. The storage is one
@@ -312,7 +314,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       return {
         refresh: saved?.refreshToken !== undefined ? "present" : saved?.refreshRejected === true ? "rejected" : "none",
         ...(saved?.refreshedAt === undefined ? {} : { refreshedAt: saved.refreshedAt }),
-        key: keyState,
+        key: await keyFileState(),
       }
     },
     signOut: async (accessToken): Promise<SignOutResult> => {
@@ -387,8 +389,6 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       // What the source kept goes whatever the server answered: a token the
       // server did not revoke ends by itself.
       await store.save({}).catch((err: Error) => void out.problems.push(`the saved sign-in could not be cleared (${err.message})`))
-      client = undefined
-      keyState = "not created yet"
       await unlink(keyFile).then(
         () => void log.info("oauth sign-in key deleted", { file: keyFile }),
         (err: NodeJS.ErrnoException) => {

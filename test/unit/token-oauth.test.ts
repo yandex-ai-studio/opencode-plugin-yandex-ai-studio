@@ -161,6 +161,33 @@ describe("the source of tokens of the OAuth sign-in", () => {
     }
   })
 
+  test("the key of the sign-in is the one of the file, whoever deleted it: the source keeps no state of the file", async () => {
+    const first = await harness()
+    try {
+      const keyBefore = readFileSync(first.keyFile, "utf8")
+      // Another copy of the plugin over the same file; it signed in itself, as a window that stays open does.
+      const next = await harness({ shared: first })
+      await attempt(next.source).promise
+      expect(await next.source.details!()).toMatchObject({ key: "present" })
+
+      // The other copy signs out: the file of the key is deleted.
+      await first.source.signOut!(undefined)
+      expect(existsSync(next.keyFile)).toBe(false)
+      expect(await next.source.details!()).toMatchObject({ key: "not created yet" })
+
+      // This copy signs in: the key comes from the file, so a new one is made there.
+      await attempt(next.source).promise
+      expect(await next.source.details!()).toMatchObject({ key: "present" })
+      expect(readFileSync(next.keyFile, "utf8")).not.toBe(keyBefore)
+
+      // A file that is no key is said to be unreadable, before any attempt.
+      writeFileSync(next.keyFile, "not a key")
+      expect(await next.source.details!()).toMatchObject({ key: "unreadable" })
+    } finally {
+      first.fake.close()
+    }
+  })
+
   test("with a saved refresh token the next token comes silently: no browser", async () => {
     const h = await harness()
     try {
