@@ -452,11 +452,17 @@ describe("the interface part of the plugin", () => {
       await fake.runCommand("yandex-ai-studio.usage")
       expect(fake.dialogOpen()).toBe(true)
       expect(fake.dialogSize()).toBe("large")
+      // The small window stays a quarter of the way down the screen, where it
+      // does not cover the prompt input and the status line of the home screen.
+      expect(fake.dialogCentered()).toBeUndefined()
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
 
+      // The window of `/yc-debug` grows with its body: it is in the middle of the screen,
+      // and its body keeps to the screen at any size of the terminal (see `Window`).
       await fake.runCommand("yandex-ai-studio.debug")
       expect(fake.dialogSize()).toBe("xlarge")
+      expect(fake.dialogCentered()).toBe(true)
     })
 
     test("while the window of /yc-usage is open the quota brings no toast, and the exhausted limit is told once the window is closed", async () => {
