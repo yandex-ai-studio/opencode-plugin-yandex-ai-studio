@@ -13,6 +13,7 @@ import {
   startPlugin,
   untilReloads,
   type FakeContext,
+  type FakeSession,
   type RetryEvent,
 } from "./helpers/fake-context.js"
 import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
@@ -155,9 +156,10 @@ afterAll(() => {
   rmSync(temp, { recursive: true, force: true })
 })
 
-async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}): Promise<FakeContext> {
+async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}, sessions: readonly FakeSession[] = []): Promise<FakeContext> {
   // The fake `yc` unless a test asks for another one: the real `yc` must never run.
   const context = fakeContext({ ycBin: FAKE_YC, ...options }, storage)
+  context.sessions.push(...sessions)
   cleanups.push(await startPlugin(plugin, context))
   return context
 }
@@ -881,6 +883,70 @@ describe("the account of the token", () => {
     await settle(context)
     expect(told().length).toBeGreaterThan(1)
     expect(context.contractViolations).toEqual([])
+  })
+
+  /** The catalog answers by the folder that asks: the first folder gets two models, the second one only the first of them. */
+  const catalogByFolder = () => {
+    const models = (fixture("models-codex.json") as { models: unknown[] }).models
+    overrides["/models-codex"] = (call: HttpCall) => ({ body: { models: call.headers["x-folder-id"] === "folder-two" ? models.slice(0, 1) : models.slice(0, 2) } })
+  }
+  /** The sessions of this server of OpenCode, as the host lists them by two per page. */
+  const sessionsOfTheFirstFolder = (): FakeSession[] => {
+    const ours = (id: string, variant?: string) => ({ providerID: "yandex-ai-studio", id: `gpt://folder-one/${id}/latest`, ...(variant ? { variant } : {}) })
+    return [
+      { id: "ses-same", model: ours("aliceai-llm-flash", "high") },
+      { id: "ses-gone", model: ours("deepseek-v4.1-flash") },
+      // A model with that name, but of another provider.
+      { id: "ses-other", model: { providerID: "another-studio", id: "gpt://folder-one/aliceai-llm-flash/latest" } },
+      { id: "ses-none" },
+      { id: "ses-old", model: ours("not-listed-any-more") },
+    ]
+  }
+  const movedToTheSecondFolder = [
+    { sessionID: "ses-same", model: { providerID: "yandex-ai-studio", id: "gpt://folder-two/aliceai-llm-flash/latest", variant: "high" } },
+    { sessionID: "ses-gone", model: { providerID: "yandex-ai-studio", id: "gpt://folder-two/aliceai-llm-flash/latest" } },
+    { sessionID: "ses-old", model: { providerID: "yandex-ai-studio", id: "gpt://folder-two/aliceai-llm-flash/latest" } },
+  ]
+
+  test("with the folder of another account the sessions of the provider go to its models: the same model by name, or the first model the provider offers", async () => {
+    subscriptionsOfTheAccount()
+    catalogByFolder()
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) }, sessionsOfTheFirstFolder())
+    context.pages.size = 2
+    await settle(context)
+    // The folder did not change: no session was touched.
+    expect(context.modelSwitches).toEqual([])
+
+    // Another account signed in: its folder has `aliceai-llm-flash` and has neither `deepseek-v4.1-flash` nor the model that is not listed.
+    context.storage.set(STORAGE_KEY, storedState(TWO))
+    changedElsewhere(context)
+    await until("the sessions of the models of the first folder moved", () => context.modelSwitches.length === movedToTheSecondFolder.length)
+    expect(context.modelSwitches).toEqual(movedToTheSecondFolder)
+    // The provider offers the models of the new folder.
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-two" })
+  })
+
+  test("a copy that starts after another account signed in moves the sessions too: the saved list was of the folder before", async () => {
+    subscriptionsOfTheAccount()
+    catalogByFolder()
+    // The copy starts with what a run before the change left in the storage: the list of the first folder and the token of the second account.
+    const savedListOfTheFirstFolder: Record<string, unknown> = {
+      [INVENTORY_KEY]: {
+        baseURL: BASE,
+        providerID: "yandex-ai-studio",
+        folderId: "folder-one",
+        checkedAt: Date.now(),
+        models: [{ id: "gpt://folder-one/aliceai-llm-flash/latest", modelID: "gpt://folder-one/aliceai-llm-flash/latest" }],
+      },
+    }
+    const context = await start(
+      { baseURL: BASE, ycBin: join(temp, "no-yc-here") },
+      { ...savedListOfTheFirstFolder, [STORAGE_KEY]: storedState(TWO) },
+      sessionsOfTheFirstFolder(),
+    )
+    context.pages.size = 2
+    await until("the sessions of the models of the first folder moved", () => context.modelSwitches.length === movedToTheSecondFolder.length)
+    expect(context.modelSwitches).toEqual(movedToTheSecondFolder)
   })
 
   test("the two-minute check takes the token another window made, and the folder follows it", async () => {
