@@ -37,7 +37,7 @@ const BASE = "https://resource-manager.api.cloud.yandex.net:443"
 const FOLDER_PATH = `/resource-manager/v1/folders/${FOLDER}`
 const CLOUD_PATH = `/resource-manager/v1/clouds/${CLOUD_ID}`
 const ASK = { token: TOKEN }
-/** Far away: the limit of one call is tested by the two tests that move the clock. */
+/** Far away: how long one request may take is the business of `yandex-cloud.test.ts`; the one test here that moves the clock cuts its request with a signal of its own. */
 const NO_LIMIT = { ...ASK, timeoutMs: 60_000 }
 const FOLDER_ANSWER: Reply = { body: cloudFixture("folder.json") }
 const CLOUD_ANSWER: Reply = { body: cloudFixture("cloud.json") }
@@ -148,77 +148,41 @@ describe("createResourceManager", () => {
   })
 })
 
-describe("the names of a folder and of its cloud", () => {
-  test("both are asked for in one call, and kept", async () => {
+describe("the folder and its cloud", () => {
+  test("the answer about the folder names the cloud, and that cloud answers for itself", async () => {
     const s = fakeManager({ [FOLDER_PATH]: () => FOLDER_ANSWER, [CLOUD_PATH]: () => CLOUD_ANSWER })
     const rm = manager()
 
-    const names = await rm.names(FOLDER, NO_LIMIT)
-    expect(names).toEqual({ folderName: "fixtures-folder", cloudName: "fixtures-cloud" })
-    expect(await rm.names(FOLDER, NO_LIMIT)).toEqual(names)
+    const folder = await rm.folder(FOLDER, ASK)
+    expect(await rm.cloud(folder?.cloudId ?? "no-cloud", ASK)).toEqual({ id: CLOUD_ID, name: "fixtures-cloud" })
     // The document, the folder and the cloud: once each.
     expect(urls(s)).toEqual([ENDPOINTS, `${BASE}${FOLDER_PATH}`, `${BASE}${CLOUD_PATH}`])
   })
 
-  test("the cloud is the one the answer about the folder names, whatever the caller knows", async () => {
-    const s = fakeManager({ [FOLDER_PATH]: () => FOLDER_ANSWER, [CLOUD_PATH]: () => CLOUD_ANSWER })
-    const rm = manager()
-
-    expect(await rm.names(FOLDER, { ...NO_LIMIT, cloudId: "another-cloud" })).toEqual({ folderName: "fixtures-folder", cloudName: "fixtures-cloud" })
-    expect(s.calls.some((call) => call.url.includes("another-cloud"))).toBe(false)
-  })
-
-  test("when the folder is refused, the cloud the caller knows is named all the same", async () => {
-    const s = fakeManager({ [FOLDER_PATH]: () => ({ status: 403 }), [CLOUD_PATH]: () => CLOUD_ANSWER })
-    const rm = manager()
-
-    expect(await rm.names(FOLDER, { ...NO_LIMIT, cloudId: CLOUD_ID })).toEqual({ cloudName: "fixtures-cloud" })
-    expect(urls(s)).toEqual([ENDPOINTS, `${BASE}${FOLDER_PATH}`, `${BASE}${CLOUD_PATH}`])
-  })
-
-  test("when nothing comes, nothing is named", async () => {
-    const s = fakeManager({ [FOLDER_PATH]: () => ({ status: 403 }), [CLOUD_PATH]: () => ({ status: 403 }) })
-    const rm = manager()
-
-    expect(await rm.names(FOLDER, { ...NO_LIMIT, cloudId: CLOUD_ID })).toEqual({})
-    expect(await rm.names(FOLDER, NO_LIMIT)).toEqual({})
-  })
-
-  test("the limit is one for all the requests: when it runs out, the names that came are given and the rest is not waited for", async () => {
+  test("a request cut by the signal of the caller is not kept: the next ask tries again, and takes the answer when it comes", async () => {
     jest.useFakeTimers()
-    // The folder answers at once; the cloud never does.
-    fakeManager({ [FOLDER_PATH]: () => FOLDER_ANSWER, [CLOUD_PATH]: () => new Promise<never>(() => {}) })
+    let attempt = 0
+    const s = fakeManager({ [FOLDER_PATH]: () => (++attempt === 1 ? new Promise<never>(() => {}) : FOLDER_ANSWER) })
     const rm = manager()
 
-    let named: unknown = "not yet"
-    rm.names(FOLDER, { ...ASK, timeoutMs: 5_000 }).then((value) => {
-      named = value
+    // A caller that limits several requests together gives them one signal, as the report of `/yc-debug` does.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5_000)
+    let answer: unknown = "not yet"
+    rm.folder(FOLDER, { ...ASK, signal: controller.signal }).then((value) => {
+      answer = value
     })
     await settle()
     await jest.advanceTimersByTime(4_999)
     await settle()
-    expect(named).toBe("not yet")
+    expect(answer).toBe("not yet")
 
     await jest.advanceTimersByTime(1)
     await settle()
-    expect(named).toEqual({ folderName: "fixtures-folder" })
-  })
+    clearTimeout(timer)
+    expect(answer).toBeUndefined()
 
-  test("a request cut by the limit is not kept: the next call asks for the resource again", async () => {
-    jest.useFakeTimers()
-    let attempt = 0
-    const s = fakeManager({
-      [FOLDER_PATH]: () => (++attempt === 1 ? new Promise<never>(() => {}) : FOLDER_ANSWER),
-    })
-    const rm = manager()
-
-    const first = rm.names(FOLDER, { ...ASK, timeoutMs: 5_000 })
-    await settle()
-    await jest.advanceTimersByTime(5_000)
-    await settle()
-    expect(await first).toEqual({})
-
-    expect(await rm.names(FOLDER, NO_LIMIT)).toEqual({ folderName: "fixtures-folder" })
-    expect(urls(s)).toEqual([ENDPOINTS, `${BASE}${FOLDER_PATH}`, `${BASE}${FOLDER_PATH}`, `${BASE}${CLOUD_PATH}`])
+    expect(await rm.folder(FOLDER, NO_LIMIT)).toEqual(FOLDER_INFO)
+    expect(urls(s)).toEqual([ENDPOINTS, `${BASE}${FOLDER_PATH}`, `${BASE}${FOLDER_PATH}`])
   })
 })

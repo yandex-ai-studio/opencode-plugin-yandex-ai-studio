@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -57,6 +57,15 @@ async function until(what: string, predicate: () => boolean): Promise<void> {
     await sleep(5)
   }
   throw new Error(`${what} did not happen`)
+}
+
+/**
+ * Lets the promises of work that answers at once settle, for a test that
+ * moves the clock itself: Bun fires timers synchronously, before pending
+ * microtasks run, so the answers of one step are read before the next one.
+ */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 200; i++) await Promise.resolve()
 }
 
 /** Answers like AI Studio: recorded responses, with per-test overrides by path. */
@@ -141,6 +150,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  // A test that moved the clock may have failed before putting the real time back.
+  jest.useRealTimers()
   for (const cleanup of cleanups) cleanup()
   await sleep(0)
   http.restore()
@@ -1399,6 +1410,45 @@ describe("the debug method", () => {
         `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
         `${CLOUD}/resource-manager/v1/clouds/${CLOUD_ID}`,
       ])
+    })
+
+    test("the report does not wait for the names longer than five seconds, all of their requests together", async () => {
+      cloudAnswers()
+      // The document answers at once, the folder three seconds later, and the cloud never.
+      overrides[`/resource-manager/v1/folders/${FOLDER}`] = () =>
+        new Promise<Reply>((resolve) => setTimeout(() => resolve({ body: cloudFixture("folder.json") }), 3_000))
+      overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => new Promise<never>(() => {})
+      const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState() })
+      await settle(context)
+      jest.useFakeTimers()
+      let report: DebugReport | undefined
+      debug(context).then((value) => {
+        report = value
+      })
+      await flush()
+      // Three seconds: the folder is named, and the cloud is asked for. Left to itself, that request may take five seconds more.
+      await jest.advanceTimersByTime(3_000)
+      await flush()
+      expect(cloudCalls().map((call) => call.url)).toEqual([
+        `${CLOUD}/endpoints`,
+        `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
+        `${CLOUD}/resource-manager/v1/clouds/${CLOUD_ID}`,
+      ])
+      await jest.advanceTimersByTime(1_999)
+      await flush()
+      expect(report).toBeUndefined()
+
+      // Five seconds after the window was opened: the report is given, with the name that came in time.
+      await jest.advanceTimersByTime(1)
+      await flush()
+      jest.useRealTimers()
+      expect(report?.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" } })
+      expect(context.contractViolations).toEqual([])
+
+      // The cloud that was not waited for is asked for again; it answers now.
+      overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ body: cloudFixture("cloud.json") })
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      expect(cloudCalls().filter((call) => call.url.includes("/clouds/"))).toHaveLength(2)
     })
 
     test("the option set to null switches the requests off", async () => {

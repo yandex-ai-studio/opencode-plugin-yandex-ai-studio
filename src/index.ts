@@ -16,7 +16,7 @@ import {
   type TokenState,
 } from "./token.js"
 import { loadOrCreateDpopKey, resolveOAuthEndpoints } from "./oauth.js"
-import { createResourceManager, type FolderNames } from "./resource-manager.js"
+import { createResourceManager } from "./resource-manager.js"
 import type { TokenSource, TokenSourceDetails } from "./token-source.js"
 import { createYandexCloud, DEFAULT_YANDEX_CLOUD_ENDPOINT } from "./yandex-cloud.js"
 import { createOAuthTokenSource, dpopKeyFile, type OAuthSaved, openInBrowser, unusableOAuthSource } from "./token-oauth.js"
@@ -366,13 +366,23 @@ export default Plugin.define({
      * plugin, and the window shows the ids as it does without them. An answer
      * that came is kept by Resource Manager, so only the first ask waits.
      */
-    const folderNames = async (): Promise<FolderNames> => {
+    const folderNames = async (): Promise<{ folderName?: string; cloudName?: string }> => {
       if (resourceManager === undefined || folderId === undefined) return {}
       const token = manager.peek()
       if (token === undefined) return {}
-      // The subscription the folder comes from names its cloud before Resource Manager does.
-      const cloudId = selectedSubscription?.cloud_id
-      return resourceManager.names(folderId, { token, timeoutMs: NAMES_TIMEOUT_MS, ...(cloudId !== undefined ? { cloudId } : {}) })
+      // One limit for all the requests of one opening: the window waits for them, and never longer than this.
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), NAMES_TIMEOUT_MS)
+      const ask = { token, signal: controller.signal }
+      try {
+        const folder = await resourceManager.folder(folderId, ask)
+        // The cloud is named by the answer about the folder, or by the subscription the folder comes from.
+        const cloudId = folder?.cloudId ?? selectedSubscription?.cloud_id
+        const cloud = cloudId === undefined ? undefined : await resourceManager.cloud(cloudId, ask)
+        return withoutEmpty({ folderName: folder?.name, cloudName: cloud?.name })
+      } finally {
+        clearTimeout(timer)
+      }
     }
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {

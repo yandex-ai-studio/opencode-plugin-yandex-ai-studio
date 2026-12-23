@@ -13,8 +13,9 @@
  *
  * An answer that does not come is not a failure of the plugin. The commonest
  * reason is that the account has no role on the folder or on its cloud, and
- * Resource Manager answers 403: nothing is kept then, the window shows the
- * ids as it did before, and the reason is in the log.
+ * Resource Manager answers 403: nothing is kept then, and the reason is in
+ * the log. How long a caller waits for the names is the caller's business:
+ * the options of a request take a signal that cuts it (`ServiceAskOptions`).
  */
 import type { RequestLog } from "./models.js"
 import type { ServiceAskOptions, YandexCloud } from "./yandex-cloud.js"
@@ -38,12 +39,6 @@ export interface CloudInfo {
   readonly name: string
 }
 
-/** The names of a folder and of its cloud, as far as they came; a name that did not come is absent. */
-export interface FolderNames {
-  readonly folderName?: string
-  readonly cloudName?: string
-}
-
 /**
  * The text of a field of an answer, or `undefined` when the field is missing
  * or empty. The REST API writes the names of its fields in camel case
@@ -59,12 +54,12 @@ function text(body: Record<string, unknown>, ...fields: string[]): string | unde
 }
 
 /**
- * The questions the plugin asks Resource Manager. Each resource is asked for
- * once: the answer is kept for the whole life of the plugin. An answer that
- * did not come is not kept, so that the next question asks again, in case the
- * reason is gone by then (a role was granted).
+ * The two questions the plugin asks Resource Manager. Each resource is asked
+ * for once: the answer is kept for the whole life of the plugin. An answer
+ * that did not come is not kept, so that the next question asks again, in
+ * case the reason is gone by then (a role was granted).
  */
-export function createResourceManager(cloud: YandexCloud, log?: RequestLog) {
+export function createResourceManager(yandexCloud: YandexCloud, log?: RequestLog) {
   const folders = new Map<string, Promise<FolderInfo | undefined>>()
   const clouds = new Map<string, Promise<CloudInfo | undefined>>()
 
@@ -81,7 +76,7 @@ export function createResourceManager(cloud: YandexCloud, log?: RequestLog) {
 
   /** Asks Resource Manager about a resource; the answer as an object, or `undefined` when nothing came. */
   async function answer(resource: "folder" | "cloud", id: string, opts: ServiceAskOptions): Promise<Record<string, unknown> | undefined> {
-    const body = await cloud.get(RESOURCE_MANAGER, `/resource-manager/v1/${resource}s/${encodeURIComponent(id)}`, opts)
+    const body = await yandexCloud.get(RESOURCE_MANAGER, `/resource-manager/v1/${resource}s/${encodeURIComponent(id)}`, opts)
     return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : undefined
   }
 
@@ -92,53 +87,28 @@ export function createResourceManager(cloud: YandexCloud, log?: RequestLog) {
   }
 
   /** The folder `id`: its name and the cloud it is in; `undefined` when nothing came. */
-  const described = {
-    async folder(id: string, opts: ServiceAskOptions): Promise<FolderInfo | undefined> {
-      return once(folders, id, async () => {
-        const body = await answer("folder", id, opts)
-        if (body === undefined) return undefined
-        const name = text(body, "name")
-        const cloudId = text(body, "cloudId", "cloud_id")
-        // An answer without them is not an answer about a folder.
-        if (name === undefined || cloudId === undefined) return notUnderstood("folder", id, body)
-        return { id, name, cloudId }
-      })
-    },
-    /** The cloud `id`: its name; `undefined` when nothing came. */
-    async cloud(id: string, opts: ServiceAskOptions): Promise<CloudInfo | undefined> {
-      return once(clouds, id, async () => {
-        const body = await answer("cloud", id, opts)
-        if (body === undefined) return undefined
-        const name = text(body, "name")
-        if (name === undefined) return notUnderstood("cloud", id, body)
-        return { id, name }
-      })
-    },
+  async function folder(id: string, opts: ServiceAskOptions): Promise<FolderInfo | undefined> {
+    return once(folders, id, async () => {
+      const body = await answer("folder", id, opts)
+      if (body === undefined) return undefined
+      const name = text(body, "name")
+      const cloudId = text(body, "cloudId", "cloud_id")
+      // An answer without them is not an answer about a folder.
+      if (name === undefined || cloudId === undefined) return notUnderstood("folder", id, body)
+      return { id, name, cloudId }
+    })
   }
 
-  return {
-    ...described,
-    /**
-     * Both names for the window of `/yc-debug`. The cloud is the one the
-     * answer about the folder names, or the one the caller knows when that
-     * answer did not come (the subscription the folder is taken from names
-     * it). Every request of this call shares one limit of `timeoutMs`: the
-     * window waits for the names, and never longer than that.
-     */
-    async names(id: string, opts: ServiceAskOptions & { cloudId?: string; timeoutMs: number }): Promise<FolderNames> {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), opts.timeoutMs)
-      const ask = { token: opts.token, signal: controller.signal }
-      try {
-        const folder = await described.folder(id, ask)
-        // The cloud is named by the answer about the folder, or by what the caller knows about the folder.
-        const cloudId = folder?.cloudId ?? opts.cloudId
-        const cloud = cloudId === undefined ? undefined : await described.cloud(cloudId, ask)
-        const names: Record<string, string | undefined> = { folderName: folder?.name, cloudName: cloud?.name }
-        return Object.fromEntries(Object.entries(names).filter(([, name]) => name !== undefined))
-      } finally {
-        clearTimeout(timer)
-      }
-    },
+  /** The cloud `id`: its name; `undefined` when nothing came. */
+  async function cloud(id: string, opts: ServiceAskOptions): Promise<CloudInfo | undefined> {
+    return once(clouds, id, async () => {
+      const body = await answer("cloud", id, opts)
+      if (body === undefined) return undefined
+      const name = text(body, "name")
+      if (name === undefined) return notUnderstood("cloud", id, body)
+      return { id, name }
+    })
   }
+
+  return { folder, cloud }
 }
