@@ -7,13 +7,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
+import { FAKE_BROWSER, FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
+import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 import { CAN_RUN, startTui, type Tui } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
 const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
 const DEBUG_DESCRIPTION = "Options, token, models and quota"
+const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
 
 describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   let studio: ReturnType<typeof startFakeStudio>
@@ -317,4 +319,102 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
       expect(tui.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
       expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
     }, 120_000)
+})
+
+/**
+ * The OAuth sign-in in the real interface. The sign-in server and the API of IAM
+ * are a fake on 127.0.0.1, and the browser is the stand-in started through `BROWSER`.
+ */
+describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
+  let studio: ReturnType<typeof startFakeStudio>
+  let oauth: ReturnType<typeof startFakeOAuth>
+  let box: ReturnType<typeof sandbox>
+  let tui: Tui | undefined
+
+  const TIMEOUT = 30_000
+
+  /** Starts the interface with the OAuth sign-in; `browser` says what the stand-in browser does. */
+  async function open(browser: Record<string, string> = {}, options: Record<string, unknown> = {}) {
+    box.setOptions({
+      baseURL: studio.baseURL,
+      folderId: FOLDER,
+      authMethod: "oauth",
+      oauthBaseURL: oauth.issuer,
+      iamBaseURL: oauth.iamBaseURL,
+      // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
+      oauthCallbackPort: 0,
+      ...options,
+    })
+    tui = startTui(box.env({ BROWSER: FAKE_BROWSER, ...browser }), box.dir)
+    await tui.waitFor("ctrl+p commands")
+    return tui
+  }
+
+  beforeEach(() => {
+    studio = startFakeStudio()
+    oauth = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    box = sandbox()
+  }, TIMEOUT)
+
+  afterEach(async () => {
+    await tui?.close()
+    tui = undefined
+    oauth.close()
+    studio.close()
+    box.cleanup()
+  }, TIMEOUT)
+
+  test("the sign-in through the browser ends by itself: the quota is in the status line, and /yc-debug names what is kept", async () => {
+    const screen = await open()
+    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const window = await screen.waitFor("Yandex AI Studio: debug")
+    expect(window.some((text) => /Refresh token\s+present/.test(text))).toBe(true)
+    expect(window.some((text) => /Last refresh\s+(just now|\d+ \S+ ago)/.test(text))).toBe(true)
+    expect(window.some((text) => /Sign-in key\s+present/.test(text))).toBe(true)
+    expect(window.some((text) => /State\s+valid/.test(text))).toBe(true)
+  }, 90_000)
+
+  test("the window of the sign-in speaks of the OAuth sign-in; Esc closes it and cancels the sign-in", async () => {
+    // The browser stays open and nobody signs in: without the cancel the plugin would wait a whole minute.
+    const screen = await open({ FAKE_BROWSER: "never" }, { interactiveTimeoutMs: 60_000 })
+    const window = await screen.waitFor("Yandex AI Studio: sign-in", 40_000)
+    expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
+
+    screen.write("\x1b")
+    await screen.waitFor("YC[SIGN IN]", 40_000)
+    // The window is gone, and the indicator is on the screen once.
+    expect(screen.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+    expect(screen.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
+  }, 120_000)
+
+  test("/yc-signout revokes the tokens: the indicator asks to sign in, the window of /yc-debug shows nothing kept, and no browser opens by itself", async () => {
+    // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
+    const screen = await open({}, { folderId: undefined })
+    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const signedIn = await screen.waitFor("Yandex AI Studio: debug")
+    expect(signedIn.some((text) => /Folder source\s+from the subscription/.test(text))).toBe(true)
+    screen.write("\x1b")
+    const closingBy = Date.now() + 20_000
+    while (screen.lines().some((text) => text.includes("Yandex AI Studio: debug")) && Date.now() < closingBy) await Bun.sleep(100)
+
+    await screen.runCommand("/yc-signout", SIGNOUT_DESCRIPTION)
+    await screen.waitFor("Signed out of Yandex AI Studio")
+    await screen.waitFor("YC[SIGN IN]", 40_000)
+    // The server was asked to revoke both tokens.
+    expect(oauth.requests.filter((request) => request.path === "/iam/v1/refreshTokens:revoke")).toHaveLength(1)
+    expect(oauth.requests.some((request) => request.path === "/iam/v1/tokens:revoke")).toBe(true)
+
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const window = await screen.waitFor("Yandex AI Studio: debug")
+    expect(window.some((text) => /Sign-in key\s+not created yet/.test(text))).toBe(true)
+    expect(window.some((text) => /Refresh token\s+none/.test(text))).toBe(true)
+    // What was found for the account went with it: no folder, and the subscription itself is not shown any more.
+    expect(window.some((text) => /Folder\s+not found/.test(text))).toBe(true)
+    expect(window.some((text) => /Subscription ID|Tariff ID|Subscription folder/.test(text))).toBe(false)
+    // The plugin opens no browser by itself; `/yc-auth` would.
+    await Bun.sleep(3_000)
+    expect(oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
+  }, 120_000)
 })

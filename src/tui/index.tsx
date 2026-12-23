@@ -120,6 +120,8 @@ export default Plugin.define({
       setNoSignIn(next)
       if (next === undefined) {
         told = undefined
+        // A report that changed nothing leaves no toast owed to a later state.
+        toldByEvents = 0
         return
       }
       if (toldByEvents > 0) {
@@ -225,6 +227,11 @@ export default Plugin.define({
         variant: data.variant,
         duration: 10_000,
       })
+      // The command may have changed the state of the sign-in (the sign-out,
+      // a `/yc-auth` that failed): the state is asked for again. Its toast is
+      // not needed then: the report has just said what happened.
+      toldByEvents++
+      void refreshStatus()
     })
 
     // The footer learns the usage from the event `usage.updated`, and an event

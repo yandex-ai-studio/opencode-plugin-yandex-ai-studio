@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
-import { MODES, type Mode, prepare } from "./demo.ts"
+import { DESKTOP_VARIABLES, MODES, type Mode, prepare } from "./demo.ts"
 import { REPO } from "../../test/integration/opencode-run/helpers.ts"
 import { type Tui, startTui } from "../../test/integration/tui/helpers.ts"
 
@@ -28,6 +28,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   for (const [mode, text, absent] of [
     ["failed", "YC[ERROR]", /YC\[SIGN IN\]|YC\[\d+%\/\d+%\]/],
     ["valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
+    ["oauth-valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
   ] as const) {
     test(`${mode}: ${text} in the status line`, async () => {
       demo = prepare(mode as Mode)
@@ -37,6 +38,17 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
       expect(tui.lines().some((line) => absent.test(line))).toBe(false)
     }, 60_000)
   }
+
+  test("oauth-signed-out: the window of the sign-in speaks of the OAuth sign-in; Esc cancels it and YC[SIGN IN] is in the status line", async () => {
+    demo = prepare("oauth-signed-out")
+    tui = startTui(demo.env, demo.project)
+    const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
+    expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
+    // Esc cancels the sign-in, as the window says.
+    tui.write("\x1b")
+    await tui.waitFor("YC[SIGN IN]", 40_000)
+    expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+  }, 90_000)
 
   test("signed-out: YC[SIGN IN] in the status line, and no longer YC[AUTH…]", async () => {
     demo = prepare("signed-out")
@@ -48,6 +60,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
 
 /** The modes that differ in what the window of `/yc-debug` shows, with a line each one must have. */
 const DEBUG_LINES: [Mode, RegExp][] = [
+  ["oauth-valid", /Refresh token\s+present/],
   ["subscriptions", /Folder source\s+from the subscription/],
   ["no-folder", /Folder\s+not found/],
   ["quota-limit", /Windows\s+5h 100% · 7d 92%/],
@@ -68,7 +81,7 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
   test("every mode after the three states of the sign-in has its line in the window of /yc-debug", () => {
     const checked = new Set(DEBUG_LINES.map(([mode]) => mode))
     for (const mode of Object.keys(MODES) as Mode[]) {
-      if (!["failed", "signed-out", "valid"].includes(mode)) expect(checked.has(mode)).toBe(true)
+      if (!["failed", "signed-out", "valid", "oauth-signed-out"].includes(mode)) expect(checked.has(mode)).toBe(true)
     }
   })
 
@@ -134,4 +147,33 @@ describe.skipIf(process.platform !== "linux")("the demonstration command", () =>
     const created = directories().filter((dir) => !before.has(dir))
     expect(created).toEqual([])
   }, 90_000)
+})
+
+describe("the browser of the desktop in the demonstration copy", () => {
+  test("with DEMO_BROWSER the variables of the graphical session reach the copy; without it they do not", async () => {
+    // The mode is read when demo.ts is loaded, so the variable is set for a process of its own.
+    // It starts no OpenCode and no browser: only the environment is looked at.
+    const probe = [
+      'const demo = await import("./demo.ts")',
+      'const prepared = demo.prepare("oauth-signed-out")',
+      "prepared.dispose()",
+      'process.stdout.write(JSON.stringify({ browser: prepared.env.BROWSER, hasDisplay: "DISPLAY" in prepared.env, hasDataHome: "XDG_DATA_HOME" in prepared.env }))',
+    ].join("\n")
+    const run = (extra: Record<string, string>) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => DESKTOP_VARIABLES.includes(name)))
+      const out = Bun.spawnSync(["sh", "-c", `exec "$1" -e "$2"`, "sh", join(REPO, "node_modules", ".bin", "bun"), probe], {
+        cwd: join(REPO, "scripts", "demo"),
+        env: { ...env, ...extra },
+      })
+      return JSON.parse(out.stdout.toString().trim())
+    }
+    // A display that is surely not on this machine: the copy must pass it through as it is.
+    const withDisplay = run({ DEMO_BROWSER: "/usr/bin/xdg-open", DISPLAY: ":4242" })
+    expect(withDisplay).toEqual({ browser: "/usr/bin/xdg-open", hasDisplay: true, hasDataHome: true })
+
+    // Without DEMO_BROWSER the browser is the stand-in and the display is not passed: the tests must not reach the desktop.
+    const without = run({ DISPLAY: ":4242" })
+    expect(without.browser.endsWith("fake-browser.mjs")).toBe(true)
+    expect(without.hasDisplay).toBe(false)
+  }, 30_000)
 })
