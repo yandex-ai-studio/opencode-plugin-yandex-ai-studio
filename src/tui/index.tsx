@@ -327,7 +327,9 @@ export default Plugin.define({
           palette: true,
           run() {
             context.ui.dialog.show(() => <DebugDialog context={context} load={() => auth.debug({}) as Promise<DebugReport>} />)
-            context.ui.dialog.set({ size: "xlarge" })
+            // The window is in the middle of the screen, and its body keeps to
+            // the screen at any size of the terminal (see `Window`).
+            context.ui.dialog.set({ size: "xlarge", centered: true })
           },
         },
         {
@@ -346,6 +348,9 @@ export default Plugin.define({
                 usageWindowOpen = false
               },
             )
+            // The small window stays where OpenCode puts its dialogs, a quarter
+            // down the screen: in the middle it would cover the prompt input and
+            // the status line of the home screen, which shows the same numbers.
             context.ui.dialog.set({ size: "large" })
           },
         },

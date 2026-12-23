@@ -236,6 +236,21 @@ export interface WindowLine {
 const heading = (text: string): WindowLine => ({ kind: "heading", label: "", text })
 const row = (label: string, text: string, feedback?: Feedback): WindowLine => ({ kind: "row", label, text, feedback })
 
+/**
+ * The hint in the footer of a window whose body scrolls: the rows of the body
+ * that are on view, and the keys that scroll it. Nothing when the whole body
+ * is on view: then there is nothing to scroll.
+ *
+ * `top` is the first row on view, counted from 0; `shown` is how many rows
+ * the body shows; `total` is how many rows the lines of the body take.
+ */
+export function scrollHint(top: number, shown: number, total: number): string {
+  if (shown >= total) return ""
+  // The first row on view is never before the start of the body, nor past its last screenful.
+  const first = Math.max(1, Math.min(top + 1, total - shown + 1))
+  return `rows ${first}–${first + shown - 1} of ${total} · scroll ↑/↓ · pgup/pgdn page · home/end`
+}
+
 const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
   valid: { text: "valid", feedback: "success" },
   refreshing: { text: "refreshing", feedback: "warning" },
