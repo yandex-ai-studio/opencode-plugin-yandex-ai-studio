@@ -273,6 +273,12 @@ export class TokenManager {
    */
   private replaced: string | undefined
   /**
+   * The token the requests keep while the attempt of a forced refresh goes
+   * on (see `held()`); set when that attempt begins, and read only while it
+   * goes on.
+   */
+  private standing: string | undefined
+  /**
    * True after a sign-out, in this window or in another one: the plugin asks
    * for no sign-in by itself until `/yc-auth`, a new start of OpenCode, or a
    * token that another instance of the plugin makes meanwhile.
@@ -364,6 +370,19 @@ export class TokenManager {
   /** Current token, without refreshing. Undefined when there is none. */
   peek(): string | undefined {
     return this.state?.token
+  }
+
+  /**
+   * The token for the requests of the plugin (the settings of the provider,
+   * the quota, the list of the models). The manager is the only memory of
+   * the token in the plugin: the storage is read at every attempt and at
+   * every `sync()`, so nothing has to be kept beside it. While a forced
+   * refresh (`force()`) goes on, the memory is empty on purpose, and the
+   * requests keep the token it replaces (`standing`): they went with it
+   * until then.
+   */
+  held(): string | undefined {
+    return this.state?.token ?? (this.inflight === undefined ? undefined : this.standing)
   }
 
   /**
@@ -687,6 +706,8 @@ export class TokenManager {
     // The token a forced refresh replaces is not taken from the storage during this attempt.
     const replaced = this.replaced
     this.replaced = undefined
+    // The requests keep that token while this attempt goes on, and no longer.
+    this.standing = skipStorage ? replaced : undefined
     if (this.state !== undefined) {
       if (this.isValid(this.state)) return this.state
     } else if (!skipStorage) {
