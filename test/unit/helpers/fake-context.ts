@@ -52,6 +52,13 @@ export interface FakeContext {
   readonly handlers: Record<string, (input: never) => Promise<unknown>>
   /** How many times the plugin asked for a provider reload. */
   reloads(): number
+  /** The types of the events of the bus of OpenCode the plugin subscribed to, in order. */
+  readonly subscriptions: readonly (readonly string[])[]
+  /**
+   * Sends an event of the bus of OpenCode to the plugin: what another copy
+   * of the plugin in another directory receives from the copy that sent it.
+   */
+  send(type: string, event?: unknown): void
   /** The object to pass to `plugin.setup()`. */
   ctx(): Plugin.Context
 }
@@ -69,6 +76,15 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
   let definition: Definition | undefined
   let reloads = 0
   const transforms: ((editor: ProviderEditorLike) => void)[] = []
+  const subscriptions: (readonly string[])[] = []
+  const subscribers: { types: readonly string[]; queue: unknown[]; wake: () => void; over: boolean }[] = []
+  const send = (type: string, event: unknown = { type }) => {
+    for (const subscriber of subscribers) {
+      if (subscriber.types.length > 0 && !subscriber.types.includes(type)) continue
+      subscriber.queue.push(event)
+      subscriber.wake()
+    }
+  }
 
   const providerEditor: ProviderEditorLike = {
     list: () => [],
@@ -117,6 +133,39 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
         }
       },
     },
+    event: {
+      // The subscription of the bus, as an async iterable: it ends when the signal is aborted.
+      subscribe: async (input: { types?: readonly string[]; signal?: AbortSignal } = {}) => {
+        const types = input.types ?? []
+        subscriptions.push(types)
+        const subscriber = { types, queue: [] as unknown[], wake: () => {}, over: false }
+        subscribers.push(subscriber)
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            subscriber.over = true
+            subscriber.wake()
+          },
+          { once: true },
+        )
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next: (): Promise<IteratorResult<unknown>> => {
+                if (subscriber.queue.length > 0) return Promise.resolve({ value: subscriber.queue.shift(), done: false })
+                if (subscriber.over) return Promise.resolve({ value: undefined, done: true })
+                return new Promise((resolve) => {
+                  subscriber.wake = () => {
+                    subscriber.wake = () => {}
+                    resolve(subscriber.queue.length > 0 ? { value: subscriber.queue.shift(), done: false } : { value: undefined, done: true })
+                  }
+                })
+              },
+            }
+          },
+        }
+      },
+    },
     provider: {
       transform: async (callback: (editor: ProviderEditorLike) => void) => {
         transforms.push(callback)
@@ -156,6 +205,8 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
     hooks,
     handlers,
     reloads: () => reloads,
+    subscriptions,
+    send,
     ctx: () => ctx as unknown as Plugin.Context,
   }
 }
