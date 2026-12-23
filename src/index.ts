@@ -445,12 +445,12 @@ export default Plugin.define({
       log.info("the saved token was made another way and is not taken", { saved: stored.method ?? "unknown", method: effectiveAuthMethod })
     }
     /**
-     * What the storage holds now, with the way of this plugin. It is read
-     * again at every change of the storage, and never kept from the start:
-     * after the sign-out there is no token to send requests with.
+     * The record of the token as the storage holds it now, with the way of
+     * this plugin. The plugin keeps no memory of it: the token in memory is
+     * the one of the manager (`held()`), which reads the storage at every
+     * attempt and at every `sync()`.
      */
-    let savedToken = ofThisWay(stored)
-    const readSaved = async () => (savedToken = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined))
+    const readStored = async () => ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)
     /**
      * Tells the other copies of the plugin that the shared sign-in changed;
      * each of them reads the storage by itself. The copies that did not get
@@ -470,15 +470,14 @@ export default Plugin.define({
         // The manager knows the saved token from the start, not from the first
         // refresh: that one waits for `yc` to tell the folder, and the state
         // of the token must be right meanwhile.
-        initial: savedToken,
+        initial: ofThisWay(stored),
         autologin: o.autologin,
       },
       {
-        load: readSaved,
+        load: readStored,
         save: async (state) => {
           const record: TokenState = { ...state, method: effectiveAuthMethod }
           await ctx.storage.set(STORAGE_KEY, record as unknown as Parameters<typeof ctx.storage.set>[1])
-          savedToken = record
           // A sign-in ends the sign-out, and the sign-ins that ended without
           // one before it are of no use to the other windows any more.
           await ctx.storage.remove(SIGN_OUT_KEY)
@@ -492,7 +491,6 @@ export default Plugin.define({
           // without the mark, in which it would ask for a sign-in.
           await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
-          savedToken = undefined
           void announceChanged()
         },
         marks: async () => {
@@ -563,7 +561,7 @@ export default Plugin.define({
       if (!force && Date.now() - usage.checkedAt < usageCacheMs) return Promise.resolve()
       if (usage.inflight !== undefined) return usage.inflight
       // Without a token there is nothing to ask with; the `refreshUsage` method names the reason.
-      const token = manager.peek() ?? savedToken?.token
+      const token = manager.held()
       if (!token) return Promise.resolve()
       // The request of this round. When the account changes meanwhile
       // (`followTheAccount`, `forgetAccount`), the round is left to itself and
@@ -573,7 +571,7 @@ export default Plugin.define({
       const run = (async () => {
         try {
           const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId, log })
-          if (token !== (manager.peek() ?? savedToken?.token)) return
+          if (token !== manager.held()) return
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
           log.debug("usage fetched", {
@@ -587,7 +585,7 @@ export default Plugin.define({
           await rpc.events.emit("usage.updated", withoutEmpty(snapshot) as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
-          if (token === (manager.peek() ?? savedToken?.token)) {
+          if (token === manager.held()) {
             log.warn("usage fetch failed", { error: (err as Error).message })
             usage.error = (err as Error).message
           }
@@ -748,7 +746,7 @@ export default Plugin.define({
       // with an error, so skip the round trip and wait for the folder.
       if (!folderId) return Promise.resolve()
       inventoryInflight ??= (async () => {
-        let token = manager.peek() ?? savedToken?.token
+        let token = manager.held()
         if (!token) return
         // The folder of this round: it goes to the requests and to the saved list.
         const folder = folderId
@@ -831,7 +829,7 @@ export default Plugin.define({
     /** The token the provider was given the last time; the request that fails went with it. */
     let providerToken: string | undefined
     await ctx.provider.transform((editor) => {
-      const token = manager.peek() ?? savedToken?.token ?? "PENDING-YC-LOGIN"
+      const token = manager.held() ?? "PENDING-YC-LOGIN"
       providerToken = token
       editor.add({
         info: {
@@ -1024,9 +1022,8 @@ export default Plugin.define({
         if (elsewhere === "adopted") return followTheAccount()
         if (elsewhere === "signed-out") {
           // Nothing of the account that signed out in the other window is shown any more, and the provider
-          // is given no token of it: what the storage holds is read anew before its settings are built.
+          // is given no token of it: `sync()` left the manager without one.
           forgetAccount()
-          await readSaved()
           await ctx.provider.reload()
           void report("Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth.", "info")
           return

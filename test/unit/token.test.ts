@@ -215,6 +215,25 @@ describe("TokenManager", () => {
     expect(store.get("iam-token")?.token).toBe(TOKEN)
   })
 
+  test("held(): the requests keep the token a forced refresh replaces while it goes on, and get the new one after it", async () => {
+    const { host, store } = fakeHost()
+    const OLD = "t0ken-old-0123456789"
+    store.set("iam-token", freshToken(OLD))
+    const { manager, yc } = managerWith(host)
+    expect((await manager.ensure()).token).toBe(OLD)
+    expect(manager.held()).toBe(OLD)
+
+    // The forced refresh goes on: the memory of the manager is empty on purpose.
+    const pending = manager.force()
+    await until(() => yc.calls.length === 1)
+    expect(manager.peek()).toBeUndefined()
+    expect(manager.held()).toBe(OLD)
+
+    yc.calls[0].child.succeed(TOKEN)
+    expect((await pending).token).toBe(TOKEN)
+    expect(manager.held()).toBe(TOKEN)
+  })
+
   test("isValid and isExpired follow the expiry time and the safety margin", () => {
     const { host } = fakeHost()
     const { manager } = managerWith(host)
