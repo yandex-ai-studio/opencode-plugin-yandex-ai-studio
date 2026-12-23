@@ -225,6 +225,30 @@ describe("the /yc-debug window", () => {
     expect(debugText(pending)).toContain("Folder: still being looked up")
   })
 
+  test("names the folder and its cloud right after the folder, when Resource Manager gave the names", () => {
+    const both = report({
+      subscription: { folder: { id: "b1gfixtures000000000", source: "subscriptions", name: "fixtures-folder" }, cloudName: "fixtures-cloud" },
+    })
+    const lines = debugLines(both, NOW)
+    const start = lines.findIndex((line) => line.kind === "heading" && line.text === "Subscription Info")
+    expect(lines.slice(start, start + 5).map((line) => (line.kind === "heading" ? line.text : `${line.label}: ${line.text}`))).toEqual([
+      "Subscription Info",
+      "Folder: b1gfixtures000000000",
+      "Folder source: from the subscription",
+      "Folder name: fixtures-folder",
+      "Cloud name: fixtures-cloud",
+    ])
+    expect(debugText(both, NOW)).toContain("Folder name: fixtures-folder")
+
+    // A name that did not come has no row: here the folder was named and its cloud was refused.
+    const folderOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc", name: "the folder" } } }))
+    expect(folderOnly["Folder name"]).toBe("the folder")
+    expect(folderOnly).not.toHaveProperty("Cloud name")
+    const cloudOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc" }, cloudName: "the cloud" } }))
+    expect(cloudOnly["Cloud name"]).toBe("the cloud")
+    expect(cloudOnly).not.toHaveProperty("Folder name")
+  })
+
   test("shows the chosen subscription with every field the API gave, after the folder", () => {
     const selected = {
       id: "assfixturesubscription",

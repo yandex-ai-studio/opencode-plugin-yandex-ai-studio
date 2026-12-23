@@ -16,7 +16,9 @@ import {
   type TokenState,
 } from "./token.js"
 import { loadOrCreateDpopKey, resolveOAuthEndpoints } from "./oauth.js"
+import { createResourceManager, type FolderNames } from "./resource-manager.js"
 import type { TokenSource, TokenSourceDetails } from "./token-source.js"
+import { createYandexCloud, DEFAULT_YANDEX_CLOUD_ENDPOINT } from "./yandex-cloud.js"
 import { createOAuthTokenSource, dpopKeyFile, type OAuthSaved, openInBrowser, unusableOAuthSource } from "./token-oauth.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS } from "./token-yc.js"
 
@@ -51,6 +53,13 @@ export interface Options {
    * `null` disables the discovery.
    */
   subscriptionsEndpoint?: string | null
+  /**
+   * Entry point of the API of Yandex Cloud (default `https://api.cloud.yandex.net`).
+   * The plugin reads `{endpoint}/endpoints` to find the address of a service
+   * (today: Resource Manager, for the names of the folder and of its cloud in
+   * the `/yc-debug` window). `null` switches these requests off.
+   */
+  yandexCloudEndpoint?: string | null
   /** Model ids exposed by the provider on top of the catalog. */
   models?: (string | { id: string; name?: string; context?: number })[]
   /** Refresh tick; the token is refreshed only when close to expiry. */
@@ -124,6 +133,7 @@ export const OPTION_NAMES = [
   "modelsCacheMs",
   "usageEndpoint",
   "subscriptionsEndpoint",
+  "yandexCloudEndpoint",
   "models",
   "refreshIntervalMs",
   "quietTimeoutMs",
@@ -325,6 +335,12 @@ export default Plugin.define({
       o.subscriptionsEndpoint === null
         ? undefined
         : o.subscriptionsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/subscriptions`
+    // Yandex Cloud is asked for the names of the folder and of its cloud; only the window of `/yc-debug` shows them.
+    const yandexCloud =
+      o.yandexCloudEndpoint === null
+        ? undefined
+        : createYandexCloud({ endpoint: o.yandexCloudEndpoint ?? DEFAULT_YANDEX_CLOUD_ENDPOINT, log })
+    const resourceManager = yandexCloud === undefined ? undefined : createResourceManager(yandexCloud, log)
 
     // ---- RPC contract: auth events for the TUI part ----
     /** True once the first round is over: the folder is looked for in the
@@ -337,6 +353,27 @@ export default Plugin.define({
      * part is answered with the state after the change another copy made.
      */
     let pendingCheck: Promise<void> | undefined
+    /**
+     * How long the window of `/yc-debug` waits for the names of the folder
+     * and of its cloud, all of their requests together.
+     */
+    const NAMES_TIMEOUT_MS = 5_000
+    /**
+     * The names of the folder and of its cloud, as Resource Manager of
+     * Yandex Cloud gives them (`src/resource-manager.ts`). Nothing when there
+     * is nothing to ask with: the lookups switched off, no folder, or no
+     * token. A name that did not come is absent: that is no failure of the
+     * plugin, and the window shows the ids as it does without them. An answer
+     * that came is kept by Resource Manager, so only the first ask waits.
+     */
+    const folderNames = async (): Promise<FolderNames> => {
+      if (resourceManager === undefined || folderId === undefined) return {}
+      const token = manager.peek()
+      if (token === undefined) return {}
+      // The subscription the folder comes from names its cloud before Resource Manager does.
+      const cloudId = selectedSubscription?.cloud_id
+      return resourceManager.names(folderId, { token, timeoutMs: NAMES_TIMEOUT_MS, ...(cloudId !== undefined ? { cloudId } : {}) })
+    }
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         await pendingCheck
@@ -369,6 +406,8 @@ export default Plugin.define({
       },
       debug: async () => {
         await pendingCheck
+        // The names may take a moment: everything else of the report is read after them, as it is then.
+        const names = await folderNames()
         const status = manager.status()
         const token = manager.peek()
         const failure = manager.failure()
@@ -380,7 +419,11 @@ export default Plugin.define({
           // The folder is the one thing here that is not an option: the plugin
           // finds it in the profile of `yc` or in the subscriptions.
           subscription: {
-            folder: folderId === undefined || folderSource === undefined ? null : { id: folderId, source: folderSource },
+            folder:
+              folderId === undefined || folderSource === undefined
+                ? null
+                : { id: folderId, source: folderSource, ...(names.folderName !== undefined ? { name: names.folderName } : {}) },
+            ...(names.cloudName !== undefined ? { cloudName: names.cloudName } : {}),
             ...(folderId === undefined && !firstRoundDone ? { folderPending: true } : {}),
             ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
           },

@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { FAKE_BROWSER, FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
+import { CLOUD, FAKE_BROWSER, FOLDER, sandbox, startFakeStudio, TOKEN, type ScriptedAnswer } from "../opencode-run/helpers.js"
 import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 import { CAN_RUN, startTui, type Size, type Tui } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
@@ -82,12 +82,19 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   const TIMEOUT = 30_000
 
   /** Starts the real interface, of the given size, with the plugin pointed at the fakes. */
-  async function openTui(usage?: Record<string, unknown>, pluginOptions: Record<string, unknown> = {}, size: Size = {}) {
-    if (usage !== undefined) {
+  async function openTui(
+    usage?: Record<string, unknown>,
+    pluginOptions: Record<string, unknown> = {},
+    size: Size = {},
+    /** The answers the fake Resource Manager gives before its fixtures (see `startFakeStudio`). */
+    script: Record<string, ScriptedAnswer[]> = {},
+  ) {
+    if (usage !== undefined || Object.keys(script).length > 0) {
       studio.close()
-      studio = startFakeStudio({}, { [USAGE]: () => Response.json(usage) })
+      studio = startFakeStudio(script, usage === undefined ? {} : { [USAGE]: () => Response.json(usage) })
     }
-    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, ...pluginOptions })
+    // Yandex Cloud is the fake server as well: an opening of `/yc-debug` asks it for the names of the folder and of its cloud.
+    box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...pluginOptions })
     tui = startTui(
       box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }),
       box.dir,
@@ -170,6 +177,56 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
       await Bun.sleep(100)
     }
     expect(screen.lines().some((line) => line.includes("Yandex AI Studio: debug"))).toBe(false)
+  }, TIMEOUT)
+
+  test("/yc-debug names the folder and its cloud: they are asked of Yandex Cloud with the token, and kept", async () => {
+    const screen = await openTui()
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+
+    await screen.waitFor("Folder name")
+    const window = screen.rows()
+    // The names come right after the folder and where it came from.
+    const folder = window.findIndex((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))
+    expect(folder).toBeGreaterThanOrEqual(0)
+    expect(window.slice(folder, folder + 4)).toEqual([
+      expect.stringMatching(/Folder\s+b1gfixtures000000000\s*$/),
+      expect.stringMatching(/Folder source\s+from the options/),
+      expect.stringMatching(/Folder name\s+fixtures-folder\s*$/),
+      expect.stringMatching(/Cloud name\s+fixtures-cloud\s*$/),
+    ])
+    // The names are in the copy as well.
+    screen.write("c")
+    await screen.waitFor("✓ copied")
+    expect(screen.copied().at(-1)).toContain("Folder name: fixtures-folder")
+    expect(screen.copied().at(-1)).toContain("Cloud name: fixtures-cloud")
+
+    // The plugin read the document of the endpoints (public: no token), then asked Resource Manager with the token of the account.
+    const asked = studio.requests.filter((request) => request.path === "/endpoints" || request.path.startsWith("/resource-manager/"))
+    expect(asked.map((request) => request.path)).toEqual(["/endpoints", `/resource-manager/v1/folders/${FOLDER}`, `/resource-manager/v1/clouds/${CLOUD}`])
+    expect(asked[0].headers.authorization).toBeUndefined()
+    expect(asked.slice(1).map((request) => request.headers.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`])
+
+    // Opened once more, the window comes from the answers that were kept: Yandex Cloud is not asked again.
+    screen.write("\x1b")
+    for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio: debug")); i++) await Bun.sleep(100)
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    await screen.waitFor("Folder name")
+    expect(screen.rows().some((line) => /Cloud name\s+fixtures-cloud/.test(line))).toBe(true)
+    expect(studio.requests.filter((request) => request.path.startsWith("/resource-manager/"))).toHaveLength(2)
+  }, TIMEOUT)
+
+  test("when Resource Manager refuses, the window opens all the same, with the ids and without the names", async () => {
+    // The account has no role on the folder: the real API answers 403.
+    const screen = await openTui(undefined, {}, {}, { [`/resource-manager/v1/folders/${FOLDER}`]: [{ status: 403 }] })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+
+    await screen.waitFor("Yandex AI Studio: debug")
+    await screen.waitFor("Folder source")
+    await Bun.sleep(300)
+    expect(screen.rows().some((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))).toBe(true)
+    expect(screen.rows().some((line) => /Folder name|Cloud name/.test(line))).toBe(false)
+    // The rest of the window is there.
+    expect(screen.rows().some((line) => /State\s+valid/.test(line))).toBe(true)
   }, TIMEOUT)
 
   test("/yc-debug is in the middle of the screen and whole on it, with a body as long as on a real setup", async () => {
@@ -505,6 +562,8 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
   async function open(browser: Record<string, string> = {}, options: Record<string, unknown> = {}) {
     box.setOptions({
       baseURL: studio.baseURL,
+      // The names of the folder and of its cloud are asked of the fake Yandex Cloud, with the token of this sign-in.
+      yandexCloudEndpoint: studio.cloudEndpoint,
       folderId: FOLDER,
       authMethod: "oauth",
       oauthBaseURL: oauth.issuer,

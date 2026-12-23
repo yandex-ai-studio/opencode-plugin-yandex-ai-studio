@@ -9,6 +9,10 @@
   ответов из `test/fixtures/aistudio/`. Сервер запоминает каждый запрос, тесты
   проверяют заголовки и тело. Ответ любого пути можно подменить: несколько раз
   подряд (`script`) или постоянно (`answers`).
+- **Yandex Cloud** — тот же сервер (`cloudEndpoint` у `startFakeStudio()`): документ
+  обнаружения `/endpoints` (записанный, с адресом Resource Manager, подменённым на сам
+  сервер) и ответы Resource Manager о папке и облаке из `test/fixtures/yandex-cloud/`.
+  Ответ любого из этих путей подменяется так же, как ответ AI Studio.
 - **`yc`** — `test/helpers/fake-yc.mjs`. Токен, задержку и режим входа через браузер
   задают переменные `FAKE_YC_*` (список в начале скрипта).
 - **Сервер входа и API IAM (OAuth)** — `test/helpers/fake-oauth.ts`; **браузер** — `test/helpers/fake-browser.mjs`,

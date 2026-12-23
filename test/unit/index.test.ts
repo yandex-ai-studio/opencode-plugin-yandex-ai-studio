@@ -16,7 +16,7 @@ import {
   type FakeSession,
   type RetryEvent,
 } from "./helpers/fake-context.js"
-import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
+import { CLOUD, CLOUD_ID, cloudFixture, ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
 import { startFakeOAuth } from "../helpers/fake-oauth.js"
 
 /** The fake `yc` is started as an executable, which needs a shebang. */
@@ -73,7 +73,9 @@ function aiStudio(overrides: Overrides) {
       })
       return { status: res.status, body: await res.text(), headers }
     }
-    const path = call.url.slice(ENDPOINT.length)
+    // Paths are relative to the endpoint: "/models-codex", "/api/codex/usage", ... ,
+    // and to the stand-in for the API of Yandex Cloud: "/endpoints".
+    const path = call.url.startsWith(CLOUD) ? call.url.slice(CLOUD.length) : call.url.slice(ENDPOINT.length)
     const override = overrides[path]
     if (override) return override(call)
     switch (path) {
@@ -158,7 +160,8 @@ afterAll(() => {
 
 async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}, sessions: readonly FakeSession[] = []): Promise<FakeContext> {
   // The fake `yc` unless a test asks for another one: the real `yc` must never run.
-  const context = fakeContext({ ycBin: FAKE_YC, ...options }, storage)
+  // Yandex Cloud is not asked unless a test names the stand-in for it: the real one must never be reached.
+  const context = fakeContext({ ycBin: FAKE_YC, yandexCloudEndpoint: null, ...options }, storage)
   context.sessions.push(...sessions)
   cleanups.push(await startPlugin(plugin, context))
   return context
@@ -1108,8 +1111,8 @@ describe("the debug method", () => {
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
 
-    // The options as they were passed, including the one added by the test, and nothing derived from them.
-    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC })
+    // The options as they were passed, including the two the harness adds (the fake `yc`, Yandex Cloud switched off), and nothing derived from them.
+    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, profile: "sandbox", ycBin: FAKE_YC, yandexCloudEndpoint: null })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
     expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage", "log"])
     // The log of the plugin: the file of the tests, and the default level.
@@ -1145,7 +1148,7 @@ describe("the debug method", () => {
     expect(context.contractViolations).toEqual([])
 
     // Only the options this version reads; the others are named apart, sorted.
-    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC })
+    expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, yandexCloudEndpoint: null })
     expect(report.unknownOptions).toEqual(["modelPrefixes", "modelsEndpoint"])
     // The log says it once, so that it is found without the window.
     const said = (await pluginLog()).warn.filter((line) => line.includes("does not read"))
@@ -1323,6 +1326,107 @@ describe("the debug method", () => {
       organization_id: "yc.organization-manager.fixtures",
       created_at: "2026-01-01T00:00:00.000000Z",
       tariff_id: "assfixturestariff0000",
+    })
+  })
+
+  describe("the names of the folder and of its cloud", () => {
+    /** Answers the stand-in for Yandex Cloud: its document lists Resource Manager there, and the folder and the cloud are the fixtures. */
+    function cloudAnswers() {
+      overrides["/endpoints"] = () => ({ body: { endpoints: [{ id: "iam", address: "iam.api.cloud.yandex.net:443" }, { id: "resource-manager", address: CLOUD }] } })
+      overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ body: cloudFixture("folder.json") })
+      overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ body: cloudFixture("cloud.json") })
+    }
+    /** The requests to the stand-in for Yandex Cloud, apart from those to AI Studio and to the fake sign-in server. */
+    const cloudCalls = () => http.calls.filter((call) => call.url.startsWith(CLOUD))
+    const debug = async (context: FakeContext) => (await context.handlers.debug(undefined as never)) as DebugReport
+
+    test("names the folder and its cloud, asked of Yandex Cloud once and with the token of the account", async () => {
+      cloudAnswers()
+      // The entry point with a slash at its end: the document is asked for without doubling it.
+      const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: `${CLOUD}/` }, { [STORAGE_KEY]: storedState() })
+
+      const first = await debug(context)
+      expect(context.contractViolations).toEqual([])
+      expect(first.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      // The next report comes from the answers that were kept: nothing is asked again.
+      expect((await debug(context)).subscription).toEqual(first.subscription)
+      expect(cloudCalls().map((call) => call.url)).toEqual([
+        `${CLOUD}/endpoints`,
+        `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
+        `${CLOUD}/resource-manager/v1/clouds/${CLOUD_ID}`,
+      ])
+      // The document is public; the two other requests carry the token of the account.
+      expect(cloudCalls()[0].headers.authorization).toBeUndefined()
+      expect(cloudCalls().slice(1).map((call) => call.headers.authorization)).toEqual([`Bearer ${STORED}`, `Bearer ${STORED}`])
+    })
+
+    test("when Resource Manager refuses the folder, the cloud is the one of the subscription, and it is named", async () => {
+      cloudAnswers()
+      overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ status: 403, body: "PERMISSION_DENIED" })
+      // No folderId: the folder is taken from the subscription, which names its cloud.
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState() })
+      await settle(context)
+
+      const report = await debug(context)
+      expect(context.contractViolations).toEqual([])
+      expect(report.subscription).toEqual({
+        folder: { id: FOLDER, source: "subscriptions" },
+        cloudName: "fixtures-cloud",
+        selected: expect.objectContaining({ cloud_id: CLOUD_ID }),
+      })
+    })
+
+    test("a refusal is no failure of the window: the names are absent, the reason is in the log, and the next ask tries again", async () => {
+      cloudAnswers()
+      overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ status: 403, body: "PERMISSION_DENIED" })
+      overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ status: 403, body: "PERMISSION_DENIED" })
+      const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState() })
+
+      // The report is whole: only the names are missing. The folder comes from an option, so
+      // there is no subscription to name its cloud by: the folder alone was asked.
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+      expect(context.contractViolations).toEqual([])
+      const refused = (await pluginLog()).warn.filter((line) => line.includes("resource manager request rejected"))
+      expect(refused).toEqual([expect.stringContaining(`/folders/${FOLDER}`)])
+
+      // The answers come now: the next ask takes them, and by the folder's answer the cloud.
+      overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ body: cloudFixture("folder.json") })
+      overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ body: cloudFixture("cloud.json") })
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      expect(cloudCalls().map((call) => call.url)).toEqual([
+        `${CLOUD}/endpoints`,
+        `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
+        `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
+        `${CLOUD}/resource-manager/v1/clouds/${CLOUD_ID}`,
+      ])
+    })
+
+    test("the option set to null switches the requests off", async () => {
+      cloudAnswers()
+      const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: null }, { [STORAGE_KEY]: storedState() })
+
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+      expect(cloudCalls()).toEqual([])
+    })
+
+    test("without a token there is nothing to ask with", async () => {
+      cloudAnswers()
+      const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: CLOUD, ycBin: join(temp, "no-yc-here") })
+      await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
+
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
+      expect(cloudCalls()).toEqual([])
+    })
+
+    test("without a folder there is nothing to name", async () => {
+      cloudAnswers()
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState() })
+      await settle(context)
+
+      const report = await debug(context)
+      expect(report.subscription.folder).toBeNull()
+      expect(report.subscription).not.toHaveProperty("cloudName")
+      expect(cloudCalls()).toEqual([])
     })
   })
 
@@ -1732,7 +1836,7 @@ describe("the log of the plugin in work", () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     const debug = (await pluginLog()).debug.join("\n")
-    expect(debug).toContain(`message="options set" options="[\\"baseURL\\",\\"folderId\\",\\"ycBin\\"]"`)
+    expect(debug).toContain(`message="options set" options="[\\"baseURL\\",\\"folderId\\",\\"yandexCloudEndpoint\\",\\"ycBin\\"]"`)
     expect(debug).toMatch(/message="api request answered" endpoint=\S+\/models-codex status=200/)
     expect(debug).toMatch(/message="api request answered" endpoint=\S+\/api\/codex\/usage status=200/)
     expect(debug).toContain('message="model listing fetched"')

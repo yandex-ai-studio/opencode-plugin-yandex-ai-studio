@@ -343,7 +343,13 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     heading("Subscription Info"),
     // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
     ...(folder !== null
-      ? [row("Folder", folder.id), row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source")]
+      ? [
+          row("Folder", folder.id),
+          row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source"),
+          // The names come from Resource Manager of Yandex Cloud; a name that did not come has no row.
+          ...(folder.name !== undefined ? [row("Folder name", folder.name)] : []),
+          ...(report.subscription.cloudName !== undefined ? [row("Cloud name", report.subscription.cloudName)] : []),
+        ]
       : report.subscription.folderPending === true
         ? [row("Folder", "still being looked up")]
         : [row("Folder", "not found", "warning")]),
