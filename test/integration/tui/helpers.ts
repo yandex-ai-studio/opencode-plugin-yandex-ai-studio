@@ -17,11 +17,21 @@ export const ROWS = 40
 export const CAN_RUN: boolean =
   process.platform === "linux" && spawnSync("opencode", ["--version"], { stdio: "ignore" }).error === undefined
 
+/** The size of the terminal of a test; the defaults are `COLS` and `ROWS`. */
+export interface Size {
+  cols?: number
+  rows?: number
+}
+
 export interface Tui {
   /** Sends keystrokes to the interface. */
   write(data: string): void
   /** The non-empty lines of the screen, top to bottom, without trailing spaces. */
   lines(): string[]
+  /** Every row of the screen, top to bottom, the empty ones too, without trailing spaces. */
+  rows(): string[]
+  /** Changes the size of the terminal, as resizing the window of the terminal does. */
+  resize(size: Size): void
   /** The texts the interface has put into the clipboard, in order. */
   copied(): string[]
   /** Resolves with the lines of the screen once one of them contains `text`. */
@@ -44,17 +54,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  */
 const DISPLAY_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY"]
 
-export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
+export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): Tui {
+  const cols = size.cols ?? COLS
+  const rows = size.rows ?? ROWS
   const term = spawn("opencode", ["--standalone"], {
     name: "xterm-256color",
-    cols: COLS,
-    rows: ROWS,
+    cols,
+    rows,
     cwd,
     env: Object.fromEntries(
       Object.entries(env).filter(([key, value]) => value !== undefined && !DISPLAY_VARIABLES.includes(key)),
     ) as Record<string, string>,
   })
-  const screen = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true })
+  const screen = new Terminal({ cols, rows, allowProposedApi: true })
   // The interface copies to the clipboard of the system through the terminal (OSC 52).
   const clipboard: string[] = []
   screen.parser.registerOscHandler(52, (data) => {
@@ -65,15 +77,20 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string): Tui {
   const exited = new Promise<void>((resolve) => term.onExit(() => resolve()))
   term.onData((data) => screen.write(data))
 
-  const lines = () =>
-    Array.from({ length: ROWS }, (_, y) => screen.buffer.active.getLine(y)!.translateToString().trimEnd()).filter(
-      (line) => line.trim() !== "",
-    )
+  const everyRow = () =>
+    Array.from({ length: screen.rows }, (_, y) => screen.buffer.active.getLine(y)!.translateToString().trimEnd())
+  const lines = () => everyRow().filter((line) => line.trim() !== "")
 
   return {
     write: (data) => term.write(data),
-    copied: () => clipboard,
     lines,
+    rows: everyRow,
+    copied: () => clipboard,
+    resize: (to) => {
+      const next = { cols: to.cols ?? screen.cols, rows: to.rows ?? screen.rows }
+      term.resize(next.cols, next.rows)
+      screen.resize(next.cols, next.rows)
+    },
     async waitFor(text, timeoutMs = 20_000) {
       const limit = Date.now() + timeoutMs
       while (Date.now() < limit) {

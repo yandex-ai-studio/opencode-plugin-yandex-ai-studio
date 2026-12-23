@@ -9,13 +9,69 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { FAKE_BROWSER, FOLDER, sandbox, startFakeStudio, TOKEN } from "../opencode-run/helpers.js"
 import { startFakeOAuth } from "../../helpers/fake-oauth.js"
-import { CAN_RUN, startTui, type Tui } from "./helpers.js"
+import { CAN_RUN, startTui, type Size, type Tui } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
 const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
 const DEBUG_DESCRIPTION = "Options, token, models and quota"
 const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
+const DEBUG_TITLE = "Yandex AI Studio: debug"
+/**
+ * Options that make the window of `/yc-debug` as long as on a real setup: with
+ * the lines of the fixtures its body is twenty-eight rows or more (the path of
+ * the fake `yc` wraps on some of them). Every value is the default of the
+ * plugin, so nothing but the length of the window changes.
+ */
+const MANY_OPTIONS = {
+  providerID: "yandex-ai-studio",
+  providerName: "Yandex AI Studio",
+  modelsCacheMs: 10 * 60 * 1000,
+  refreshIntervalMs: 30 * 60 * 1000,
+  quietTimeoutMs: 10_000,
+  tokenTtlMs: 12 * 60 * 60 * 1000,
+  safetyMs: 60 * 60 * 1000,
+  autologin: true,
+}
+
+/** What the footer says while the body of the window scrolls: the rows on view, and how many the body has. */
+interface OnView {
+  first: number
+  last: number
+  total: number
+}
+
+/**
+ * Where the window of `/yc-debug` is on the screen: the rows of its title and
+ * of its footer, the rows of its body, and the free rows of the screen above
+ * it and below it. The dialog of OpenCode has a padded row of its own above
+ * the title, and the window one under the footer: they are not free rows.
+ */
+function frame(screen: Tui) {
+  const rows = screen.rows()
+  const title = rows.findIndex((row) => row.includes(DEBUG_TITLE))
+  const footer = rows.findIndex((row) => /copy\s+c$/.test(row))
+  if (title < 0 || footer < 0) throw new Error(`the window is not on the screen:\n${rows.join("\n")}`)
+  // The title, a gap, the body, a gap, the footer.
+  return { title, footer, rows, body: rows.slice(title + 2, footer - 1), above: title - 1, below: rows.length - footer - 2 }
+}
+
+/** Reads from the footer which rows of the body are on view; throws when the footer says nothing of the kind. */
+function onView(screen: Tui): OnView | undefined {
+  const match = /rows (\d+)–(\d+) of (\d+)/.exec(screen.rows().find((row) => row.includes("scroll ↑/↓")) ?? "")
+  return match === null ? undefined : { first: Number(match[1]), last: Number(match[2]), total: Number(match[3]) }
+}
+
+/** Waits until the footer names these rows of the body as on view, then tells how many rows the body has. */
+async function showsRows(screen: Tui, first: number, last: number): Promise<number> {
+  const limit = Date.now() + 5_000
+  while (Date.now() < limit) {
+    const view = onView(screen)
+    if (view?.first === first && view.last === last) return view.total
+    await Bun.sleep(100)
+  }
+  throw new Error(`the footer does not say that rows ${first}–${last} are on view:\n${screen.rows().join("\n")}`)
+}
 
 describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   let studio: ReturnType<typeof startFakeStudio>
@@ -25,8 +81,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   // Starting the real interface takes a few seconds.
   const TIMEOUT = 30_000
 
-  /** Starts the real interface with the plugin pointed at the fakes. */
-  async function openTui(usage?: Record<string, unknown>, pluginOptions: Record<string, unknown> = {}) {
+  /** Starts the real interface, of the given size, with the plugin pointed at the fakes. */
+  async function openTui(usage?: Record<string, unknown>, pluginOptions: Record<string, unknown> = {}, size: Size = {}) {
     if (usage !== undefined) {
       studio.close()
       studio = startFakeStudio({}, { [USAGE]: () => Response.json(usage) })
@@ -35,6 +91,7 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     tui = startTui(
       box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }),
       box.dir,
+      size,
     )
     // The home screen with its status line means the interface is up.
     await tui.waitFor("ctrl+p commands")
@@ -113,6 +170,117 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
       await Bun.sleep(100)
     }
     expect(screen.lines().some((line) => line.includes("Yandex AI Studio: debug"))).toBe(false)
+  }, TIMEOUT)
+
+  test("/yc-debug is in the middle of the screen and whole on it, with a body as long as on a real setup", async () => {
+    // A terminal forty-three rows high: with a body of this length the window
+    // used to run down to the last row of the screen, with the footer on it.
+    const screen = await openTui(undefined, MANY_OPTIONS, { rows: 43, cols: 184 })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    // The last line of the window is on view: the whole body is.
+    await screen.waitFor("Level")
+    await Bun.sleep(500)
+
+    const place = frame(screen)
+    // The window does not touch the edges of the screen, the footer with its keys included, ...
+    expect(place.above).toBeGreaterThanOrEqual(1)
+    expect(place.below).toBeGreaterThanOrEqual(1)
+    // ... and is in the middle of it: as much room above as below, give or take a row.
+    expect(Math.abs(place.above - place.below)).toBeLessThanOrEqual(1)
+    expect(place.body[0]).toMatch(/Options/)
+    expect(place.body.at(-1)).toMatch(/Level\s+INFO/)
+    // The whole body is on view, so there is nothing to scroll.
+    expect(place.rows[place.footer]).not.toContain("scroll")
+  }, TIMEOUT)
+
+  test("a body longer than the window scrolls, and the footer says which rows are on view", async () => {
+    const screen = await openTui(undefined, MANY_OPTIONS, { rows: 24 })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    await screen.waitFor("scroll ↑/↓")
+
+    // The window is whole on the small screen, with the first rows of the body on view.
+    const place = frame(screen)
+    expect(place.above).toBeGreaterThanOrEqual(1)
+    expect(place.below).toBeGreaterThanOrEqual(1)
+    expect(place.body[0]).toMatch(/Options/)
+    expect(screen.lines().some((line) => /Level\s+INFO/.test(line))).toBe(false)
+    const total = await showsRows(screen, 1, 16)
+    expect(total).toBeGreaterThan(16)
+    // The footer with its keys is on view, to the right of the hint.
+    expect(place.rows[place.footer]).toMatch(/home\/end\s+copy\s+c$/)
+
+    // The keys scroll the body inside the window: the title and the footer stay where they are.
+    screen.write("\x1b[B")
+    await showsRows(screen, 2, 17)
+    screen.write("\x1b[H")
+    await showsRows(screen, 1, 16)
+    // At the start the body does not scroll any further up.
+    screen.write("\x1b[A")
+    await Bun.sleep(300)
+    expect(onView(screen)).toEqual({ first: 1, last: 16, total })
+    // At the end the last row of the body is the last one on view.
+    screen.write("\x1b[F")
+    await showsRows(screen, total - 15, total)
+    expect(screen.lines().some((line) => /Level\s+INFO/.test(line))).toBe(true)
+    expect(screen.lines().some((line) => /Options/.test(line))).toBe(false)
+    screen.write("\x1b[A")
+    await showsRows(screen, total - 16, total - 1)
+    // A page down from the start reaches the end of the body: a page is longer
+    // than what is left of it.
+    screen.write("\x1b[H")
+    await showsRows(screen, 1, 16)
+    screen.write("\x1b[6~")
+    await showsRows(screen, total - 15, total)
+
+    expect(frame(screen).title).toBe(place.title)
+    expect(frame(screen).footer).toBe(place.footer)
+  }, TIMEOUT)
+
+  test("PgUp and PgDn turn the pages of the body, one row of each page shared with the next one", async () => {
+    // Twenty rows: the body shows twelve of them, so a page is eleven rows.
+    const screen = await openTui(undefined, MANY_OPTIONS, { rows: 20 })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const total = await showsRows(screen, 1, 12)
+    expect(total).toBeGreaterThan(23)
+
+    // The last row of a page is the first row of the next one: nothing is skipped.
+    screen.write("\x1b[6~")
+    await showsRows(screen, 12, 23)
+    // The last page ends with the last row of the body.
+    screen.write("\x1b[6~")
+    await showsRows(screen, total - 11, total)
+    // A page back from the end is a whole page above it.
+    screen.write("\x1b[5~")
+    await showsRows(screen, total - 22, total - 11)
+    screen.write("\x1b[5~")
+    await showsRows(screen, 1, 12)
+  }, TIMEOUT)
+
+  test("the window follows the terminal when its size changes", async () => {
+    const screen = await openTui(undefined, MANY_OPTIONS, { rows: 43, cols: 184 })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    await screen.waitFor("Level")
+    await Bun.sleep(500)
+    expect(onView(screen)).toBeUndefined()
+
+    // The terminal becomes small: the body keeps to the screen, and scrolls now.
+    screen.resize({ rows: 24 })
+    await screen.waitFor("scroll ↑/↓")
+    await Bun.sleep(500)
+    const small = frame(screen)
+    expect(small.above).toBeGreaterThanOrEqual(1)
+    expect(small.below).toBeGreaterThanOrEqual(1)
+    await showsRows(screen, 1, 16)
+    expect(screen.lines().some((line) => /Level\s+INFO/.test(line))).toBe(false)
+
+    // And large again: the whole body is on view once more.
+    screen.resize({ rows: 43 })
+    await screen.waitFor("Level")
+    await Bun.sleep(500)
+    expect(onView(screen)).toBeUndefined()
+    const large = frame(screen)
+    expect(large.body.at(-1)).toMatch(/Level\s+INFO/)
+    expect(Math.abs(large.above - large.below)).toBeLessThanOrEqual(1)
   }, TIMEOUT)
 
   test("a key of the config that is not an option of this version is named as ignored, not listed as an option", async () => {
