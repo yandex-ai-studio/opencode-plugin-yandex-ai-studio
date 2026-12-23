@@ -33,6 +33,8 @@ scripts/demo/demo.sh old-config  # в конфиге есть ключи, кот
 - `oauth-valid` — вход через OAuth: `YC[29%/35%]`; в `/yc-debug` строки `Refresh token present`, `Last refresh just now`, `Sign-in key present`. Команда `/yc-signout` отзывает токены: индикатор становится `YC[SIGN IN]`, в `/yc-debug` — `Refresh token none` и `Sign-in key not created yet`. Команды `/yc-signout` нет в режимах с `yc`.
 - `oauth-signed-out` — окно входа с текстом про Yandex AI Studio (`YC[AUTH…]` под строкой ввода); Esc отменяет вход, иначе через 30 секунд — `YC[SIGN IN]`. Поддельный сервер входа показывает страницу выбора аккаунта: в ней два аккаунта, один с refresh token, другой без.
 
+С `DEMO_BROWSER` копия передаёт OpenCode переменные графической сессии (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP` и остальные из `DESKTOP_VARIABLES` в `demo.ts`): без них `xdg-open` не находит ни дисплея, ни браузера и заканчивается с кодом 3. В остальных режимах их нет, как и в тестах: копия не должна дотягиваться до рабочего стола. Раз переменные переданы, копия с `DEMO_BROWSER` может пользоваться буфером обмена рабочего стола.
+
 ## Другие виды окна `/yc-debug`
 
 Откройте `/yc-debug` и сравните с обычным видом (`valid`):
