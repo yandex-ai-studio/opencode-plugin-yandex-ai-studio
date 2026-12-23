@@ -35,11 +35,24 @@ interface Definition {
   readonly events: Record<string, { schema: Schema }>
 }
 
+/** A session of this server of OpenCode as the plugin sees it in the list. */
+export interface FakeSession {
+  id: string
+  /** The model the session runs with; a session without one runs as the default one. */
+  model?: { providerID: string; id: string; variant?: string }
+}
+
 export interface FakeContext {
   /** The plugin options for the next `setup()`. */
   options: Record<string, unknown>
   /** The plugin-scoped storage. */
   readonly storage: Map<string, unknown>
+  /** The sessions of this server of OpenCode as the plugin lists them; a test fills them in before the plugin moves them. */
+  readonly sessions: FakeSession[]
+  /** How many sessions one page of the list holds, as the host lists them (`size`); all of them at once unless a test sets it. */
+  readonly pages: { size: number }
+  /** Every model the plugin chose for a session, in order. */
+  readonly modelSwitches: { sessionID: string; model: { providerID: string; id: string; variant?: string } }[]
   /** Everything the plugin emitted over RPC, in order. */
   readonly emitted: Emitted[]
   /** Contract violations of the emitted events (empty when everything conforms). */
@@ -75,6 +88,9 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
   const handlers: Record<string, (input: never) => Promise<unknown>> = {}
   let definition: Definition | undefined
   let reloads = 0
+  const sessions: FakeSession[] = []
+  const modelSwitches: { sessionID: string; model: { providerID: string; id: string; variant?: string } }[] = []
+  const pages = { size: Number.MAX_SAFE_INTEGER }
   const transforms: ((editor: ProviderEditorLike) => void)[] = []
   const subscriptions: (readonly string[])[] = []
   const subscribers: { types: readonly string[]; queue: unknown[]; wake: () => void; over: boolean }[] = []
@@ -192,12 +208,28 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
         hooks.set(name, callback)
         return registration
       },
+      // The sessions are listed by pages, as the host does: the cursor is the place in the list.
+      list: async (input: { cursor?: string } = {}) => {
+        const from = input.cursor === undefined ? 0 : Number(input.cursor)
+        const data = sessions.slice(from, from + pages.size).map((session) => ({ ...session }))
+        const next = from + pages.size
+        return { data, cursor: { previous: null, ...(next < sessions.length ? { next: String(next) } : {}) } }
+      },
+      switchModel: async (input: { sessionID: string; model: { providerID: string; id: string; variant?: string } }) => {
+        const session = sessions.find((candidate) => candidate.id === input.sessionID)
+        if (session === undefined) throw new Error("SessionNotFoundError")
+        modelSwitches.push(input)
+        session.model = input.model
+      },
     },
   }
 
   return {
     options,
     storage,
+    sessions,
+    pages,
+    modelSwitches,
     emitted,
     contractViolations,
     providerAdds,
