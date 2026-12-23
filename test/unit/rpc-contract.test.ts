@@ -37,7 +37,7 @@ describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
     expect(METHODS).toEqual(["status", "cancel", "usage", "refreshUsage", "debug"])
-    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed"])
+    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
   test("every event and method takes no unexpected fields", () => {

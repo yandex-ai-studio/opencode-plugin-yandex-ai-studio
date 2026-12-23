@@ -331,9 +331,15 @@ export default Plugin.define({
      * profile of `yc` and then in the subscriptions, so before that "no
      * folder" does not mean "not found". */
     let firstRoundDone = false
+    /**
+     * The check of the shared sign-in that runs now, up to the state of the
+     * token. The methods `status` and `debug` wait for it, so the interface
+     * part is answered with the state after the change another copy made.
+     */
+    let pendingCheck: Promise<void> | undefined
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
-
+        await pendingCheck
         const s = manager.status()
         const out: { state: SignInState; method: "yc" | "oauth"; profile?: string; expiresAt?: number; timeoutMs?: number } = {
           state: manager.phase(),
@@ -362,6 +368,7 @@ export default Plugin.define({
         return { usage: null, error: `Could not get the usage data: ${reason}` }
       },
       debug: async () => {
+        await pendingCheck
         const status = manager.status()
         const token = manager.peek()
         const failure = manager.failure()
@@ -443,6 +450,15 @@ export default Plugin.define({
      */
     let savedToken = ofThisWay(stored)
     const readSaved = async () => (savedToken = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined))
+    /**
+     * Tells the other copies of the plugin that the shared sign-in changed;
+     * each of them reads the storage by itself. The copies that did not get
+     * the event learn of the change from the timer.
+     */
+    const announceChanged = () =>
+      rpc.events
+        .emit("yandex-auth.changed", {} as never)
+        .catch((err: Error) => void log.debug("the other copies of the plugin were not told of the changed sign-in", { error: err.message }))
     const manager = new TokenManager(
       {
         // With the OAuth sign-in the source is given and `yc` is not used.
@@ -466,6 +482,7 @@ export default Plugin.define({
           // one before it are of no use to the other windows any more.
           await ctx.storage.remove(SIGN_OUT_KEY)
           await ctx.storage.remove(FAILED_SIGN_IN_KEY)
+          void announceChanged()
         },
         remove: async () => {
           // The sign-out holds in every window of OpenCode. The mark is left
@@ -475,6 +492,7 @@ export default Plugin.define({
           await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
           savedToken = undefined
+          void announceChanged()
         },
         marks: async () => {
           const [signedOut, failed] = await Promise.all([
@@ -488,6 +506,7 @@ export default Plugin.define({
         },
         attemptFailed: async (browser) => {
           await ctx.storage.set(FAILED_SIGN_IN_KEY, { at: Date.now(), browser, method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
+          void announceChanged()
         },
         emit: async (event) => {
           try {
@@ -914,20 +933,33 @@ export default Plugin.define({
       }
     }
 
-    // Every two minutes:
-    // - Folder discovery depends on the flaky `/subscriptions` endpoint
-    //   (intermittent 500s). Retry faster than the 30-minute inventory tick
-    //   while the folder is still unknown — otherwise one unlucky startup
-    //   leaves the provider without models for half an hour — and when the
-    //   token is another one than at the last answer: its account may have
-    //   another folder, or the request for it may have failed.
-    // - The token is shared with the other windows of OpenCode through the
-    //   storage: they may have signed in (with another account, perhaps) or
-    //   signed out meanwhile.
-    // - A window without a sign-in takes the token that another window makes.
-    const windowTimer = setInterval(() => {
-      void (async () => {
-        const elsewhere = await manager.sync()
+    // ---- the sign-in shared with the copies of the plugin in the other directories ----
+    // The server of OpenCode keeps one copy of the plugin for every directory
+    // it works with, and the copies share nothing but the storage. A copy that
+    // changes the shared sign-in sends the event of the contract; every copy
+    // of the same server receives it with its own subscription and reads the
+    // storage right away. The timer stays for the copies that missed the event
+    // (a copy that was not ready yet, or another server of OpenCode).
+    /** The check that runs now, with everything it asks for afterwards; a change that comes meanwhile brings one more check. */
+    let running: Promise<void> | undefined
+    let queued = false
+    const checkOtherWindows = (cause: "event" | "timer"): Promise<void> => {
+      if (running) {
+        queued = true
+        return running
+      }
+      let tokenTaken: () => void = () => {}
+      pendingCheck = new Promise<void>((resolve) => {
+        tokenTaken = resolve
+      })
+      const check = (async () => {
+        let elsewhere: Awaited<ReturnType<typeof manager.sync>>
+        try {
+          elsewhere = await manager.sync()
+        } finally {
+          // The state of the token is that of the storage now; what follows is asked for in the background.
+          tokenTaken()
+        }
         // The token is another one: everything of its account is asked for anew.
         if (elsewhere === "adopted") return followTheAccount()
         if (elsewhere === "signed-out") {
@@ -939,9 +971,40 @@ export default Plugin.define({
           void report("Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth.", "info")
           return
         }
+        // - Folder discovery depends on the flaky `/subscriptions` endpoint
+        //   (intermittent 500s): it is asked again while the folder is still
+        //   unknown, and when the token is another one than at the last answer.
+        // - A copy without a sign-in takes the token that another copy made.
         if (subscriptionsEndpoint !== undefined && !o.folderId && (!folderId || folderToken !== manager.peek())) void kickRefresh()
-      })().catch((err: Error) => void log.error("the check of the token shared with other windows failed", { error: err.message }))
-    }, 2 * 60_000)
+      })()
+      running = check
+        .catch((err: Error) => void log.error("the check of the token shared with other windows failed", { error: err.message }))
+        .then(() => {
+          running = undefined
+          if (!queued) return
+          queued = false
+          void checkOtherWindows(cause)
+        })
+      return running
+    }
+
+    // The subscription is the fast way. The name of the event is the one the
+    // bus of OpenCode gives it: `rpc.<id of the contract>.<name>`.
+    const subscription = new AbortController()
+    void (async () => {
+      try {
+        for await (const _event of await ctx.event.subscribe({ types: [`rpc.${YandexAuth.id}.yandex-auth.changed`], signal: subscription.signal })) {
+          log.debug("the shared sign-in changed in another copy of the plugin: the storage is read anew")
+          void checkOtherWindows("event")
+        }
+      } catch (err) {
+        // After the unload the subscription is ended by the plugin itself.
+        if (!subscription.signal.aborted) log.warn("the plugin does not learn at once of the sign-in changes in other directories", { error: (err as Error).message })
+      }
+    })()
+
+    // The timer is the way that always works, every two minutes:
+    const windowTimer = setInterval(() => void checkOtherWindows("timer"), 2 * 60_000)
 
     // ---- periodic check: refresh ahead of expiry, and stale model inventory ----
     const timer = setInterval(
@@ -1078,6 +1141,7 @@ export default Plugin.define({
       clearInterval(timer)
       if (usageTimer !== undefined) clearInterval(usageTimer)
       clearInterval(windowTimer)
+      subscription.abort()
       void retryHook.dispose()
       log.info("plugin unloaded")
       // The lines that wait are written before the log is closed.
