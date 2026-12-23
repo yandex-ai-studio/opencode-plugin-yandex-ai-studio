@@ -638,12 +638,23 @@ export default Plugin.define({
       inventory.folder = undefined
     }
     /**
+     * The sessions of the provider still name the models of the folder that
+     * was before: set when the folder changes from one known folder to
+     * another, until the sessions are moved (`moveSessions`).
+     */
+    let sessionsFollow = false
+    /**
      * The one place where the folder becomes known or changes. A list built
      * for another folder has ids of that folder and is dropped, unless it is
      * kept for a while (`listKept`).
      */
     const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc", keepList = false) => {
       if (folderId === next) return
+      // The sessions go after the folder when the models were of another
+      // folder: the working one, or the one of the saved list (a copy that
+      // starts after another account signed in).
+      const before = folderId ?? inventory.folder
+      if (before !== undefined && next !== undefined && before !== next) sessionsFollow = true
       folderId = next
       folderSource = next === undefined ? undefined : source
       folderWarningShown = false
@@ -839,6 +850,53 @@ export default Plugin.define({
       })
     })
 
+    /**
+     * Moves the sessions of the provider to the models of the current folder.
+     * The ids of the models carry the folder (`gpt://<folder>/<model>`), so
+     * after another account signed in the sessions name models that are not
+     * offered any more. A session goes to the model with the same name on the
+     * new folder, or, when the new folder has no such model, to the first
+     * model the provider offers. The sessions wait for the models of the new
+     * folder: the round that found the folder lists them first.
+     */
+    const moveSessions = async () => {
+      if (!sessionsFollow) return
+      const offered = [...configured, ...inventory.models]
+      // The models of the new folder are not known yet (the listing failed):
+      // the next round lists them again.
+      if (offered.length === 0) return
+      sessionsFollow = false
+      const ids = new Set(offered.map((m) => String(m.id)))
+      const first = String(offered[0].id)
+      let moved = 0
+      // Every session of this server of OpenCode, whatever directory it is
+      // in: the folder changed for all of them. Each copy of the plugin moves
+      // them; a session that another copy moved already is left alone.
+      let cursor: string | undefined
+      do {
+        const page = await ctx.session.list(cursor === undefined ? {} : ({ cursor } as never))
+        for (const session of page.data) {
+          const model = session.model
+          if (model === undefined || model.providerID !== providerID || ids.has(model.id)) continue
+          // `gpt://<folder>/<model>`: the model of the new folder with the same name.
+          const at = model.id.startsWith("gpt://") ? model.id.indexOf("/", "gpt://".length) : -1
+          const same = at === -1 ? undefined : `gpt://${folderId}/${model.id.slice(at + 1)}`
+          const target = same !== undefined && ids.has(same) ? same : first
+          try {
+            await ctx.session.switchModel({
+              sessionID: session.id,
+              model: { providerID, id: target, ...(target === same && model.variant !== undefined ? { variant: model.variant } : {}) },
+            })
+            moved++
+          } catch (err) {
+            log.warn("the session was not moved to the models of the new folder", { error: (err as Error).message })
+          }
+        }
+        cursor = page.cursor.next ?? undefined
+      } while (cursor !== undefined)
+      log.info("the sessions were moved to the models of the new folder", { moved, folder: folderId })
+    }
+
     // ---- start refresh flow in the background; never block setup() ----
     if (codexModelsEndpoint === undefined && configured.length === 0) {
       log.warn("the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models")
@@ -874,6 +932,7 @@ export default Plugin.define({
             await refreshModels()
           }
           await ctx.provider.reload()
+          await moveSessions()
         })
         .catch((err: Error) => {
           // With `autologin` off the plugin makes no attempt by itself
