@@ -411,7 +411,25 @@ export default Plugin.define({
     // The transform is replayed synchronously on every reload(); it must read
     // the *current* token from the manager, so after a successful refresh we
     // call ctx.provider.reload() to re-register with the fresh apiKey.
+    /**
+     * The token of the storage, when it was made the way this plugin signs
+     * in. A token of `yc` is not a token of the OAuth sign-in, whatever
+     * account made it: the account of the token decides the folder, the
+     * models and the quota, and they must not be mixed. A record without the
+     * way is one of an older version of the plugin, and is not taken either.
+     */
+    const ofThisWay = (state: TokenState | undefined): TokenState | undefined =>
+      state !== undefined && state.method === effectiveAuthMethod ? state : undefined
     const stored = (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined
+    if (stored !== undefined && ofThisWay(stored) === undefined) {
+      log.info("the saved token was made another way and is not taken", { saved: stored.method ?? "unknown", method: effectiveAuthMethod })
+    }
+    /**
+     * What the storage holds now, with the way of this plugin. It is read
+     * again at every change of the storage, and never kept from the start:
+     * after the sign-out there is no token to send requests with.
+     */
+    let savedToken = ofThisWay(stored)
     const manager = new TokenManager(
       {
         // With the OAuth sign-in the source is given and `yc` is not used.
@@ -422,16 +440,19 @@ export default Plugin.define({
         // The manager knows the saved token from the start, not from the first
         // refresh: that one waits for `yc` to tell the folder, and the state
         // of the token must be right meanwhile.
-        initial: stored,
+        initial: savedToken,
         autologin: o.autologin,
       },
       {
-        load: async () => (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined,
+        load: async () => (savedToken = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)),
         save: async (state) => {
-          await ctx.storage.set(STORAGE_KEY, state as unknown as Parameters<typeof ctx.storage.set>[1])
+          const record: TokenState = { ...state, method: effectiveAuthMethod }
+          await ctx.storage.set(STORAGE_KEY, record as unknown as Parameters<typeof ctx.storage.set>[1])
+          savedToken = record
         },
         remove: async () => {
           await ctx.storage.remove(STORAGE_KEY)
+          savedToken = undefined
         },
         emit: async (event) => {
           try {
@@ -477,17 +498,27 @@ export default Plugin.define({
       snapshot: undefined as CodexUsage | undefined,
       checkedAt: 0,
       inflight: undefined as Promise<void> | undefined,
+      /** How many rounds were started; a round that is not the current one leaves the place to another. */
+      round: 0,
       /** Why the last fetch failed, when it did; for the window of `/yc-usage`. */
       error: undefined as string | undefined,
     }
     const refreshUsage = (force = false) => {
       if (usageEndpoint === undefined) return Promise.resolve()
       if (!force && Date.now() - usage.checkedAt < usageCacheMs) return Promise.resolve()
-      usage.inflight ??= (async () => {
+      if (usage.inflight !== undefined) return usage.inflight
+      // Without a token there is nothing to ask with; the `refreshUsage` method names the reason.
+      const token = manager.peek() ?? savedToken?.token
+      if (!token) return Promise.resolve()
+      // The request of this round. When the account changes meanwhile
+      // (`followTheAccount`, `forgetAccount`), the round is left to itself and
+      // its answer is not kept: it is the quota of another account.
+      // The number of the round: only the one that is still current clears the way for the next.
+      const round = ++usage.round
+      const run = (async () => {
         try {
-          const token = manager.peek() ?? stored?.token
-          if (!token) return
           const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId, log })
+          if (token !== (manager.peek() ?? savedToken?.token)) return
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
           log.debug("usage fetched", {
@@ -501,13 +532,16 @@ export default Plugin.define({
           await rpc.events.emit("usage.updated", withoutEmpty(snapshot) as never).catch(() => {})
         } catch (err) {
           // Usage is advisory only; never surface it as an error.
-          log.warn("usage fetch failed", { error: (err as Error).message })
-          usage.error = (err as Error).message
+          if (token === (manager.peek() ?? savedToken?.token)) {
+            log.warn("usage fetch failed", { error: (err as Error).message })
+            usage.error = (err as Error).message
+          }
         } finally {
-          usage.inflight = undefined
+          if (usage.round === round) usage.inflight = undefined
         }
       })()
-      return usage.inflight
+      usage.inflight = run
+      return run
     }
 
     /** Configured specs take precedence over remotely discovered ids. */
@@ -551,13 +585,91 @@ export default Plugin.define({
       folderWarningShown = false
       if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
+    /**
+     * The token the subscriptions were asked with. The folder they name
+     * belongs to the account of that token, and the next token may be another
+     * account: a browser sign-in (`/yc-auth` or the sign-in by itself) lets
+     * the person choose the account, and another instance of the plugin (another
+     * window of OpenCode) may have signed in with another one. While the token
+     * is the same the subscriptions are not asked again.
+     */
+    let folderToken: string | undefined
+    /**
+     * The user signed out: what was found for the account of the token is
+     * forgotten — the folder of the subscriptions, the list of the models of
+     * that folder and the quota. The folder of an option or of the profile of
+     * `yc` stays: that is the choice of the user, not of the account.
+     */
+    const forgetAccount = () => {
+      selectedSubscription = undefined
+      folderToken = undefined
+      if (folderSource === "subscriptions") adoptFolder(undefined, "subscriptions")
+      forgetUsage()
+    }
+    /** The quota of the account is not shown any more; the next round asks for the one of the token there is then. */
+    const forgetUsage = () => {
+      usage.snapshot = undefined
+      usage.checkedAt = 0
+      usage.inflight = undefined
+    }
+    /** The request to the subscriptions that is running: kicks that overlap share it. */
+    let folderInflight: Promise<void> | undefined
+    /**
+     * Asks the subscriptions for the folder of the account of the current
+     * token, and makes it the folder. Until the request succeeds, the folder
+     * of the previous token stays in use: the timer of the folder asks again.
+     */
+    const followTheFolder = (endpoint: string): Promise<void> =>
+      (folderInflight ??= (async () => {
+        const token = manager.peek()
+        if (!token) return
+        try {
+          const subs = await fetchSubscriptions(endpoint, token, { log })
+          folderToken = token
+          log.debug("subscriptions fetched", { subscriptions: subs.length })
+          const first = subs.find((s) => s.folderId)
+          selectedSubscription = first?.raw
+          if (subs.length > 1) {
+            log.warn("the user has several active subscriptions; the first one is taken, set folderId if another one is needed", {
+              subscriptions: subs.length,
+            })
+          }
+          if (first && folderId !== first.folderId) {
+            log.info("folder-id from the subscription", { folder: first.folderId, tariff: first.tariffId ?? "?" })
+            adoptFolder(first.folderId, "subscriptions")
+          } else if (!first && folderSource === "subscriptions") {
+            // The account of this token has no subscription with a folder.
+            log.info("the folder of the subscription is forgotten: the account of this token has no subscription with a folder")
+            adoptFolder(undefined, "subscriptions")
+          }
+        } catch (err) {
+          log.warn("subscriptions fetch failed", { error: (err as Error).message })
+          // `fetchSubscriptions` already retried 5xx internally, so this
+          // toast means every attempt failed. Without a folder the provider
+          // stays modelless, while the footer keeps working — a silent
+          // failure looks like a broken plugin, hence the explicit report.
+          // One toast per outage: the 2-minute folder timer keeps retrying.
+          // With the folder of the previous token still in use nothing is
+          // reported: the models keep loading, and the log line above says it.
+          if (!folderId && !folderWarningShown) {
+            folderWarningShown = true
+            void report(
+              `Could not find the folder: /subscriptions did not answer after the retries (${(err as Error).message}). ` +
+                "The models will not load; trying again every 2 min, or set folderId in the plugin options.",
+              "error",
+            )
+          }
+        }
+      })().finally(() => {
+        folderInflight = undefined
+      }))
     const refreshModels = () => {
       if (codexModelsEndpoint === undefined) return Promise.resolve()
       // The listing needs the folder (its header): without it the API answers
       // with an error, so skip the round trip and wait for the folder.
       if (!folderId) return Promise.resolve()
       inventoryInflight ??= (async () => {
-        let token = manager.peek() ?? stored?.token
+        let token = manager.peek() ?? savedToken?.token
         if (!token) return
         // The folder of this round: it goes to the requests and to the saved list.
         const folder = folderId
@@ -636,7 +748,7 @@ export default Plugin.define({
     }
 
     await ctx.provider.transform((editor) => {
-      const token = manager.peek() ?? stored?.token ?? "PENDING-YC-LOGIN"
+      const token = manager.peek() ?? savedToken?.token ?? "PENDING-YC-LOGIN"
       editor.add({
         info: {
           ...Provider.Info.empty(providerID),
@@ -665,41 +777,11 @@ export default Plugin.define({
         .then(async () => {
           // Folder auto-discovery via the subscriptions API (the way the
           // Codex client picks its folder): explicit option always wins,
-          // otherwise the first active subscription's folder does.
-          if (subscriptionsEndpoint !== undefined && !o.folderId && !folderId) {
-            try {
-              const token = manager.peek()
-              if (token) {
-                const subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log })
-                log.debug("subscriptions fetched", { subscriptions: subs.length })
-                const first = subs.find((s) => s.folderId)
-                selectedSubscription = first?.raw
-                if (subs.length > 1) {
-                  log.warn("the user has several active subscriptions; the first one is taken, set folderId if another one is needed", {
-                    subscriptions: subs.length,
-                  })
-                }
-                if (first && folderId !== first.folderId) {
-                  log.info("folder-id from the subscription", { folder: first.folderId, tariff: first.tariffId ?? "?" })
-                  adoptFolder(first.folderId, "subscriptions")
-                }
-              }
-            } catch (err) {
-              log.warn("subscriptions fetch failed", { error: (err as Error).message })
-              // `fetchSubscriptions` already retried 5xx internally, so this
-              // toast means every attempt failed. Without a folder the provider
-              // stays modelless, while the footer keeps working — a silent
-              // failure looks like a broken plugin, hence the explicit report.
-              // One toast per outage: the 2-minute folder timer keeps retrying.
-              if (!folderWarningShown) {
-                folderWarningShown = true
-                void report(
-                  `Could not find the folder: /subscriptions did not answer after the retries (${(err as Error).message}). ` +
-                    "The models will not load; trying again every 2 min, or set folderId in the plugin options.",
-                  "error",
-                )
-              }
-            }
+          // otherwise the first active subscription's folder does. The answer
+          // belongs to the account of the token it was asked with, so another
+          // token is asked too (see `folderToken`).
+          if (subscriptionsEndpoint !== undefined && !o.folderId && (!folderId || folderToken !== manager.peek())) {
+            await followTheFolder(subscriptionsEndpoint)
           }
           // Without the folder nothing can be fetched (the listing needs it),
           // and the warning below says so: the saved list is not offered either.
@@ -727,6 +809,21 @@ export default Plugin.define({
           if (err instanceof SignInStoppedError) return
           log.error("token refresh failed", { error: err.message })
         })
+    /**
+     * `/yc-auth` brought a token that may belong to another account: the quota
+     * of the previous one is not shown any more, and everything else follows
+     * in the round that starts now (`kickRefresh` asks the subscriptions for
+     * the folder while the token is not the one of their last answer). A
+     * token that arrives in a round (`ensure()`) needs no call from here:
+     * the round itself goes on with it. Nothing starts from the event
+     * `auth.succeeded`: it is sent while the attempt still holds its lock, and
+     * a round started then asks for a new token too early (see `force()` of
+     * the manager).
+     */
+    const followTheAccount = () => {
+      forgetUsage()
+      void kickRefresh()
+    }
     // `yc` gives the folder in the background: the provider is already
     // registered, and a reload adds the folder to its settings as soon as it is
     // known. The first round starts after that: the listing needs the folder.
@@ -766,11 +863,13 @@ export default Plugin.define({
     // Folder discovery depends on the flaky `/subscriptions` endpoint
     // (intermittent 500s). Retry faster than the 30-minute inventory tick while
     // the folder is still unknown — otherwise one unlucky startup leaves the
-    // provider without models for half an hour.
+    // provider without models for half an hour — and when the token is another
+    // one than at the last answer: its account may have another folder, or the
+    // request for it may have failed.
     const folderTimer =
       subscriptionsEndpoint !== undefined && !o.folderId
         ? setInterval(() => {
-            if (!folderId) void kickRefresh()
+            if (!folderId || folderToken !== manager.peek()) void kickRefresh()
           }, 2 * 60_000)
         : undefined
 
@@ -848,6 +947,7 @@ export default Plugin.define({
           log.info("the /yc-auth command asked for a new token")
           try {
             const state = await manager.force()
+            followTheAccount()
             await ctx.provider.reload()
             await report(
               `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`,
@@ -863,11 +963,12 @@ export default Plugin.define({
       if (oauth !== undefined) {
         editor.add({
           name: "yc-signout",
-          description: "Sign out of Yandex AI Studio: its tokens are revoked and forgotten",
+          description: "Sign out of Yandex AI Studio: revoke its tokens",
           execute: async () => {
             log.info("the /yc-signout command asked to sign out")
             try {
               const result = await manager.signOut()
+              forgetAccount()
               await ctx.provider.reload()
               const again = "To sign in again run /yc-auth."
               if (result.problems.length === 0) {

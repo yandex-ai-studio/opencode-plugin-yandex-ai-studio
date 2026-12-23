@@ -11,6 +11,7 @@ import {
   TokenManager,
   type TokenManagerHost,
   type TokenManagerOptions,
+  type TokenState,
 } from "../../src/token.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS, YcCancelledError, YcExitError, YcTimeoutError } from "../../src/token-yc.js"
 import { fakeYc, tempDir } from "./helpers/fake-yc.js"
@@ -545,6 +546,33 @@ describe("TokenManager", () => {
     await until(() => manager.phase() === "interactive")
     await until(() => manager.phase() !== "interactive")
     expect(at["auth.failed"]).toBe(manager.phase())
+  })
+
+  test("force() asked while the finished attempt still holds its lock waits for it and starts a new one", async () => {
+    // The event of a successful attempt is sent before its lock is released. A
+    // forced refresh asked at that moment (the API has just rejected the new
+    // token) must not join the finished attempt: it would bring the same token back.
+    const { host } = fakeHost()
+    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 1_000 })
+    const FIRST = "t0ken-first-0123456789-abcdef"
+    const SECOND = "t0ken-second-0123456789-abcdef"
+    let asked: Promise<TokenState> | undefined
+    const emit = host.emit
+    host.emit = async (event) => {
+      if (event.type === "auth.succeeded" && asked === undefined) asked = manager.force()
+      await emit(event)
+    }
+
+    const first = manager.ensure()
+    await until(() => yc.calls.length === 1)
+    yc.calls[0].child.succeed(FIRST)
+    expect((await first).token).toBe(FIRST)
+
+    // The forced refresh is its own attempt, with its own token.
+    await until(() => yc.calls.length === 2)
+    yc.calls[1].child.succeed(SECOND)
+    expect((await asked!).token).toBe(SECOND)
+    expect(manager.peek()).toBe(SECOND)
   })
 
   test("a failure after the browser was opened is a signed-out state, whatever the exit code says", async () => {

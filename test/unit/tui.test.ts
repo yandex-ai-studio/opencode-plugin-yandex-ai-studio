@@ -418,6 +418,20 @@ describe("the interface part of the plugin", () => {
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
       await footerBecomes("YC[29%/35%]")
     })
+
+    test("the report of a command is followed by a fresh state: after the sign-out the quota gives way to the indicator, without a second toast", async () => {
+      const { answers, change } = withStatus("valid")
+      await restart({ ...answers, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
+      await footerBecomes("YC[29%/35%]")
+
+      change("signed-out")
+      fake.emit("usage.report", { text: "Signed out of Yandex AI Studio: its tokens are revoked.", variant: "success" })
+      expect(await indicatorShown()).toBe("YC[SIGN IN]")
+      // The report is the only message: the state has no toast of its own behind it.
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: "Signed out of Yandex AI Studio: its tokens are revoked.", variant: "success", duration: 10_000 },
+      ])
+    })
   })
 
   test("the result of /yc-auth is shown as a message that stays for ten seconds", () => {
