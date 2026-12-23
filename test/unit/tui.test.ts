@@ -95,6 +95,34 @@ describe("the interface part of the plugin", () => {
       expect(fake.dialogOpen()).toBe(true)
     })
 
+    test("a change of the shared sign-in in another copy of the plugin asks the state and the quota anew, without a toast", async () => {
+      let state = "valid"
+      let quota: unknown = { planType: "pro", primaryPercent: 40, secondaryPercent: 10 }
+      const asked = { status: 0, usage: 0 }
+            await restart({
+        status: () => {
+          asked.status++
+          return { state }
+        },
+        usage: () => {
+          asked.usage++
+          return quota
+        },
+      })
+      await footerBecomes("YC[40%/10%]")
+      const before = { ...asked }
+
+      // Another copy of the plugin signed out: the token is gone, and so is the quota.
+      state = "signed-out"
+      quota = null
+      fake.emit("yandex-auth.changed", {})
+      await footerBecomes("YC[SIGN IN]")
+      expect(asked.status).toBeGreaterThan(before.status)
+      expect(asked.usage).toBeGreaterThan(before.usage)
+      // The copy that changed the sign-in reports to its own window: no toast here.
+      expect(fake.toasts).toEqual([])
+    })
+
     test("the sign-in succeeded: a success message for three seconds, and the indicator is gone", async () => {
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })

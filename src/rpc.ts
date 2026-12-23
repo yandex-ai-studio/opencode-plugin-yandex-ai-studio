@@ -382,5 +382,15 @@ export const YandexAuth = Rpc.define({
         additionalProperties: false,
       },
     },
+    /**
+     * The sign-in shared by the copies of the plugin changed: a copy saved
+     * another token, or forgot the token (the sign-out), or its attempt ended
+     * without one. Every copy of the plugin in the same server of OpenCode
+     * receives the event and reads the storage anew; the interface parts ask
+     * for the state anew.
+     */
+    "yandex-auth.changed": {
+      schema: { type: "object", properties: {}, additionalProperties: false },
+    },
   },
 })

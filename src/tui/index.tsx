@@ -47,15 +47,18 @@ export default Plugin.define({
     /** The state without a sign-in, when there is none; the server part says which. */
     const [noSignIn, setNoSignIn] = createSignal<NoSignIn | undefined>()
 
-    /** The state of the sign-in as the server part reports it now. Asked at the
+    /**
+     * Asks the state of the sign-in as the server part reports it now. Asked at the
      * start (the events may have been sent before this part was running) and
-     * after every event of the sign-in. */
+     * after every event of the sign-in. With `quiet` the state learned brings
+     * no toast: the copy of the plugin that answers reports what happened.
+     */
     let alive = true
-    const refreshStatus = () =>
+    const refreshStatus = (quiet = false) =>
       askUntil(() => auth.status({}) as Promise<{ state: string; method?: "yc" | "oauth"; profile?: string; timeoutMs?: number }>, {
         alive: () => alive,
       }).then((status) => {
-        if (status && alive) applyState(status.state, status)
+        if (status && alive) applyState(status.state, status, quiet)
       })
 
     // ---- the window of attention ----
@@ -111,7 +114,7 @@ export default Plugin.define({
     let told: NoSignIn | undefined
     /** How many toasts of the event `auth.failed` have not been matched to a state report yet. */
     let toldByEvents = 0
-    const applyState = (state: string, status: { method?: "yc" | "oauth"; profile?: string; timeoutMs?: number } = {}) => {
+    const applyState = (state: string, status: { method?: "yc" | "oauth"; profile?: string; timeoutMs?: number } = {}, quiet = false) => {
       // A browser that was opened before this part was running is known by the state alone.
       if (state === "interactive") beginWaiting(status.profile, status.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS, status.method ?? "yc")
       // The browser is no longer open, if it was: the attempt has ended.
@@ -131,6 +134,9 @@ export default Plugin.define({
       }
       if (told === next) return
       told = next
+      // The state learned after the event of a change in another copy brings
+      // no toast: the copy that answers reports what happened there.
+      if (quiet) return
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: NO_SIGN_IN[next].toast,
@@ -243,10 +249,23 @@ export default Plugin.define({
     // (a new window, a reload of the plugin), the indicator would stay empty
     // until the next fetch. So the current snapshot is asked for as well, calmly.
     // The state of the sign-in is asked for the same way.
-    void refreshStatus()
-    void askUntil(() => auth.usage({}) as Promise<UsagePercentages | null>, { alive: () => alive }).then((snapshot) => {
-      if (snapshot) setUsage({ primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent })
+    /** The quota as the server part knows it now; without a snapshot (there is no sign-in) the indicator shows none. */
+    const refreshUsage = () =>
+      askUntil(() => auth.usage({}) as Promise<UsagePercentages | null>, { alive: () => alive }).then((snapshot) => {
+        if (alive) setUsage(snapshot ? { primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent } : undefined)
+      })
+
+    // A copy of the plugin in another directory changed the shared sign-in:
+    // another account signed in, or the sign-out. The state and the quota are
+    // asked for anew, without a toast: the copy that changed the sign-in
+    // reports to the window it was asked from.
+    const stopChanged = auth.events.on("yandex-auth.changed", () => {
+      void refreshStatus(true)
+      void refreshUsage()
     })
+
+    void refreshStatus()
+    void refreshUsage()
 
     // Persistent status under the prompt input: waiting for the browser
     // login, the indicator when there is no sign-in, or the usage snapshot
@@ -365,6 +384,7 @@ export default Plugin.define({
       stop()
       stopSucceeded()
       stopFailed()
+      stopChanged()
       stopUsage()
       stopReport()
       // The part is gone: the window must not stay without the code that closes it.

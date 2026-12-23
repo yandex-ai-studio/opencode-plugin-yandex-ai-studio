@@ -806,6 +806,83 @@ describe("the account of the token", () => {
     await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
   })
 
+  /** The event of the contract as another copy of the plugin sends it: the bus of OpenCode gives it its full name. */
+  const changedElsewhere = (context: FakeContext) =>
+    context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
+
+  test("the event of the contract makes this copy read the shared sign-in at once: the token and the folder of another account", async () => {
+    subscriptionsOfTheAccount()
+    // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    // The plugin subscribes to its own event under the name the bus of OpenCode gives it.
+    expect(context.subscriptions).toContainEqual(["rpc.yandex-ai-studio.yandex-auth.changed"])
+
+    // Another copy of the plugin saved the token of the second account and sent the event.
+    context.storage.set(STORAGE_KEY, storedState(TWO))
+    changedElsewhere(context)
+    await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+    expect(settings(context).apiKey).toBe(TWO)
+    // Nothing was announced: the window could work before and goes on working.
+    expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+  })
+
+  test("the event of the contract makes this copy take a sign-out of another copy at once: the token is forgotten, and the user is told once", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(settings(context).apiKey).toBe(STORED)
+
+    // Another copy of the plugin signed out: its mark is in the storage, the token is gone, and the event was sent.
+    context.storage.delete(STORAGE_KEY)
+    context.storage.set("signed-out", { at: Date.now(), method: "yc" })
+    const askedBefore = http.calls.length
+    changedElsewhere(context)
+    await until("the sign-out taken into account", () => settings(context).apiKey === "PENDING-YC-LOGIN")
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out" })
+    expect(reports(context, "info")).toEqual(["Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth."])
+    // Nothing was asked with the token that is revoked.
+    expect(http.calls.slice(askedBefore).filter((call) => call.headers.authorization?.includes(STORED))).toEqual([])
+
+    // The same event again has nothing new to tell.
+    changedElsewhere(context)
+    await sleep(50)
+    expect(reports(context, "info")).toHaveLength(1)
+  })
+
+  test("a copy that changes the shared sign-in tells the others once per change, and a change that comes during a check brings one more", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const apiKey = () => settings(context).apiKey
+
+    // The copy learns of a change while its check still asks for the folder: the second change is not lost.
+    context.storage.set(STORAGE_KEY, storedState(TWO))
+    changedElsewhere(context)
+    context.storage.set(STORAGE_KEY, storedState(ONE))
+    changedElsewhere(context)
+    await until("the token of the last change", () => apiKey() === ONE)
+  })
+
+  test.skipIf(!POSIX)("a copy that saves the token, or forgets it, sends the event of the contract: it carries nothing", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, ...oauthOptions(fake) })
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+    const told = () => context.emitted.filter((e) => e.name === "yandex-auth.changed")
+    // The sign-in saved its token.
+    expect(told().length).toBeGreaterThan(0)
+    // The event carries nothing: every copy reads the storage by itself.
+    expect(told().every((e) => e.payload !== null && typeof e.payload === "object" && Object.keys(e.payload).length === 0)).toBe(true)
+
+    await context.commands.get("yc-signout")!()
+    await settle(context)
+    expect(told().length).toBeGreaterThan(1)
+    expect(context.contractViolations).toEqual([])
+  })
+
   test("the two-minute check takes the token another window made, and the folder follows it", async () => {
     subscriptionsOfTheAccount()
     // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
