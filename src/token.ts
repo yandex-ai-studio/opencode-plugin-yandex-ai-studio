@@ -553,8 +553,8 @@ export class TokenManager {
   }
 
   /** What the source knows about its way of signing in; nothing to show for `yc`. */
-  details(): TokenSourceDetails {
-    return this.source.details?.() ?? {}
+  async details(): Promise<TokenSourceDetails> {
+    return (await this.source.details?.()) ?? {}
   }
 
   /** What made the plugin stop asking for a sign-in by itself; undefined while it goes on trying. */

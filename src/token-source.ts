@@ -26,7 +26,7 @@ export interface TokenSource {
    * `/yc-debug`: of the OAuth sign-in, the refresh token, when it was last
    * used, and its key. Nothing to show for `yc`.
    */
-  details?(): TokenSourceDetails
+  details?(): Promise<TokenSourceDetails>
   /**
    * The user signs out. The manager has forgotten the token it knew and
    * passes it; the source revokes what the server would keep without it and

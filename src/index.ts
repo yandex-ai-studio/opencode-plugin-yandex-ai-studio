@@ -393,7 +393,8 @@ export default Plugin.define({
             ...(failure !== undefined ? { error: failure.reason } : {}),
             method: effectiveAuthMethod,
             // What the OAuth sign-in keeps; `yc` has nothing of the kind.
-            ...(oauth === undefined ? {} : withoutEmpty(manager.details())),
+            // What the OAuth sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
+            ...(oauth === undefined ? {} : withoutEmpty(await manager.details())),
           },
           models: {
             total: configured.length + inventory.models.length,

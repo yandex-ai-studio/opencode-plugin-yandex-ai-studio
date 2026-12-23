@@ -949,6 +949,26 @@ describe("the account of the token", () => {
     expect(context.modelSwitches).toEqual(movedToTheSecondFolder)
   })
 
+  test.skipIf(!POSIX)("the window of /yc-debug shows the refresh token as the storage holds it now, whatever copy of the plugin saved it", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, ...oauthOptions(fake) })
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+    const shown = async () => (await context.handlers.debug(undefined as never) as DebugReport).token.refresh
+    // The sign-in of this copy saved a refresh token.
+    expect(await shown()).toBe("present")
+
+    // Another copy signed in to a federation that gives no refresh token: its record of the storage says so.
+    context.storage.set("oauth-sign-in", {})
+    expect(await shown()).toBe("none")
+    // Another copy saved a refresh token again.
+    context.storage.set("oauth-sign-in", { refreshToken: "t0ken-refresh-0123456789", refreshedAt: Date.now() })
+    expect(await shown()).toBe("present")
+  })
+
   test("the two-minute check takes the token another window made, and the folder follows it", async () => {
     subscriptionsOfTheAccount()
     // This window has the token of the first account and no `yc` of its own: nothing can be asked here.

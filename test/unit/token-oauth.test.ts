@@ -105,7 +105,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
     const h = await harness()
     try {
       expect(h.source.event).toEqual({ method: "oauth" })
-      expect(h.source.details!()).toEqual({ refresh: "none", key: "present" })
+      expect(await h.source.details!()).toEqual({ refresh: "none", key: "present" })
       const { promise, opened } = attempt(h.source)
       const token = await promise
       expect(h.fake.accepts(token)).toBe(true)
@@ -117,7 +117,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
       expect(h.fake.requests[0].query.redirect_uri).toMatch(/^http:\/\/localhost:\d+\/auth\/callback$/)
       // The refresh token is kept for the next attempt, and the window of `/yc-debug` says so.
       expect(h.saved.at(-1)).toMatchObject({ refreshToken: expect.any(String), refreshedAt: expect.any(Number) })
-      const details = h.source.details!()
+      const details = await h.source.details!()
       expect(details.refresh).toBe("present")
       expect(details.refreshedAt).toBe(h.saved.at(-1)!.refreshedAt)
     } finally {
@@ -133,11 +133,29 @@ describe("the source of tokens of the OAuth sign-in", () => {
       const next = await harness({ shared: first })
       // What is saved is read when the source is made.
       await Bun.sleep(20)
-      expect(next.source.details!()).toMatchObject({ refresh: "present" })
-      expect(typeof next.source.details!().refreshedAt).toBe("number")
+      expect(await next.source.details!()).toMatchObject({ refresh: "present" })
+      expect(typeof (await next.source.details!()).refreshedAt).toBe("number")
       const token = await attempt(next.source).promise
       expect(next.browser.opens).toEqual([])
       expect(first.fake.accepts(token)).toBe(true)
+    } finally {
+      first.fake.close()
+    }
+  })
+
+  test("what the source tells about the refresh token is what the storage holds, whoever saved it: the source keeps no memory of it", async () => {
+    const first = await harness()
+    try {
+      await attempt(first.source).promise
+      // Another copy of the plugin, the same storage: it sees the refresh token at once, without an attempt of its own.
+      const next = await harness({ shared: first })
+      expect(await next.source.details!()).toMatchObject({ refresh: "present" })
+
+      // The other copy signs out, then signs in again.
+      await first.source.signOut!(undefined)
+      expect(await next.source.details!()).toMatchObject({ refresh: "none" })
+      await attempt(first.source).promise
+      expect(await next.source.details!()).toMatchObject({ refresh: "present" })
     } finally {
       first.fake.close()
     }
@@ -154,7 +172,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
       expect(h.fake.requests.at(-1)!.body).toMatchObject({ grant_type: "refresh_token", refresh_token: h.saved[0].refreshToken })
       // Seen live: a working refresh gives the same refresh token back.
       expect(h.saved.at(-1)!.refreshToken).toBe(h.saved[0].refreshToken)
-      expect(h.source.details!()).toMatchObject({ refresh: "present" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "present" })
     } finally {
       h.fake.close()
     }
@@ -177,7 +195,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
       expect(err.message).toMatch(/tries again later/)
       expect(h.browser.opens).toEqual([])
       expect(h.saved.at(-1)!.refreshToken).toBe(refreshToken)
-      expect(h.source.details!()).toMatchObject({ refresh: "present" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "present" })
       expect(h.logs.filter((line) => line.message === "oauth refresh rejected").map((line) => line.fields)).toEqual([
         { final: false, error: expect.stringContaining("503") },
       ])
@@ -211,7 +229,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
       expect(h.fake.accepts(token)).toBe(true)
       expect(h.saved.at(-1)!.refreshToken).not.toBe(old)
       expect(h.logs.find((line) => line.message === "oauth refresh rejected")?.fields).toEqual({ final: true, status: 400, code: "invalid_token" })
-      expect(h.source.details!()).toMatchObject({ refresh: "present" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "present" })
     } finally {
       h.fake.close()
     }
@@ -270,7 +288,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
       h.browser.set(personOf(h.fake, "without-refresh@example.com"))
       const first = await attempt(h.source).promise
       expect(h.saved.at(-1)).toEqual({})
-      expect(h.source.details!()).toEqual({ refresh: "none", key: "present" })
+      expect(await h.source.details!()).toEqual({ refresh: "none", key: "present" })
       expect(h.logs.some((line) => line.message === "oauth server gives no refresh token")).toBe(true)
       h.browser.opens.length = 0
       const second = await attempt(h.source).promise
@@ -375,7 +393,7 @@ describe("the source in the hands of the manager of the token", () => {
       await Bun.sleep(30)
       expect(manager.phase()).toBe("interactive")
       expect(host.events).toEqual([{ type: "auth.waiting", method: "oauth", timeoutMs: 300_000 }])
-      expect(manager.details()).toEqual({ refresh: "none", key: "present" })
+      expect(await manager.details()).toEqual({ refresh: "none", key: "present" })
       // The user cancels: the state becomes signed-out.
       expect(manager.cancel()).toBe(true)
       expect(((await pending.catch((err: unknown) => err)) as Error).message).toMatch(/sign-in was cancelled/)
@@ -401,7 +419,7 @@ describe("the source in the hands of the manager of the token", () => {
         { type: "auth.succeeded", method: "oauth", expiresAt: state.expiresAt },
       ])
       expect(host.logs.find((line) => line.message === "token refreshed")!.data).toMatchObject({ method: "oauth", interactive: true })
-      expect(manager.details()).toMatchObject({ refresh: "present" })
+      expect(await manager.details()).toMatchObject({ refresh: "present" })
     } finally {
       h.fake.close()
     }
@@ -451,7 +469,7 @@ describe("the sign-out of the OAuth sign-in", () => {
       const refused = await client.refresh(refreshToken).catch((err: unknown) => err)
       expect(isFinalRefusal(refused)).toBe(true)
       // Nothing is kept, and the window of `/yc-debug` says so.
-      expect(h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
       expect(existsSync(h.keyFile)).toBe(false)
       expect(h.logs.filter((line) => line.level !== "debug").map((line) => [line.level, line.message])).toEqual([
         ["info", "oauth token revoked"],
@@ -492,7 +510,7 @@ describe("the sign-out of the OAuth sign-in", () => {
         expect(JSON.stringify(result).includes(secret)).toBe(false)
         expect(JSON.stringify(h.logs).includes(secret)).toBe(false)
       }
-      expect(h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "none", key: "not created yet" })
       expect(existsSync(h.keyFile)).toBe(false)
     } finally {
       h.fake.close()
@@ -508,7 +526,7 @@ describe("the sign-out of the OAuth sign-in", () => {
       const next = await attempt(h.source).promise
 
       expect(h.fake.accepts(next)).toBe(true)
-      expect(h.source.details!()).toMatchObject({ refresh: "present", key: "present" })
+      expect(await h.source.details!()).toMatchObject({ refresh: "present", key: "present" })
       expect(existsSync(h.keyFile)).toBe(true)
       expect(readFileSync(h.keyFile, "utf8")).not.toBe(before)
     } finally {
