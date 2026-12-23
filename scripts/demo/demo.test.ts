@@ -61,6 +61,8 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
 /** The modes that differ in what the window of `/yc-debug` shows, with a line each one must have. */
 const DEBUG_LINES: [Mode, RegExp][] = [
   ["oauth-valid", /Refresh token\s+present/],
+  // The names of the folder and of its cloud come from the fake Yandex Cloud.
+  ["valid", /Folder name\s+fixtures-folder/],
   ["subscriptions", /Folder source\s+from the subscription/],
   ["no-folder", /Folder\s+not found/],
   ["quota-limit", /Windows\s+5h 100% · 7d 92%/],

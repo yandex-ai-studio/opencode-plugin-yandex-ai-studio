@@ -154,6 +154,8 @@ export function prepare(mode: Mode) {
   const box = sandbox()
   box.setOptions({
     baseURL: studio.baseURL,
+    // Yandex Cloud is asked for the names of the folder and of its cloud: the fake one, as everything else here.
+    yandexCloudEndpoint: studio.cloudEndpoint,
     ...options,
     ...(oauth === undefined ? {} : { authMethod: "oauth", oauthBaseURL: signIn!.issuer, iamBaseURL: signIn!.iamBaseURL, oauthCallbackPort: 0 }),
   })

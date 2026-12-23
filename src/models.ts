@@ -59,26 +59,31 @@ export interface CodexUsage {
  * schedule a smart retry after a 429.
  */
 
-/** What the requests to AI Studio report to the log. */
-type RequestLog = Pick<Logger, "debug" | "warn">
+/** What the requests to AI Studio and to Resource Manager report to the log. */
+export type RequestLog = Pick<Logger, "debug" | "warn">
 
 /** The options every request to AI Studio takes. */
 type FetchOptions = { timeoutMs?: number; signal?: AbortSignal; log?: RequestLog }
+
+/**
+ * The servers the requests go to, as the log names them. `api` is AI Studio
+ * (the default), `oauth` the servers of the OAuth sign-in (`src/oauth.ts`), the
+ * rest are the services of Yandex Cloud (`src/yandex-cloud.ts`). Any other
+ * name is accepted: a new server needs no change here.
+ */
+export type RequestKind = "api" | "oauth" | (string & Record<never, never>)
 
 /**
  * One request, for the log: the address (it holds no secret), the status and
  * the time it took. An answer that is not a success is a warning, so that it
  * is found without the DEBUG level. The headers and the body are never
  * written: the headers carry the token.
- *
- * `kind` names the server in the messages: `api` for AI Studio (the default)
- * and `oauth` for the servers of the OAuth sign-in (`src/oauth.ts`).
  */
 export async function request(
   log: RequestLog | undefined,
   endpoint: string,
   init: RequestInit,
-  kind: "api" | "oauth" = "api",
+  kind: RequestKind = "api",
 ): Promise<Response> {
   const started = Date.now()
   try {

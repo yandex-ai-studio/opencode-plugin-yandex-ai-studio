@@ -70,3 +70,12 @@ export function fixture(name: string): object {
 export const ENDPOINT = "https://aistudio.invalid/v1"
 export const TOKEN = "t0ken-0123456789-abcdefghijklmnop"
 export const FOLDER = "b1gfixtures000000000"
+/** Where the API of Yandex Cloud is in unit tests: the option `yandexCloudEndpoint` of the plugin; answered by the same fake `fetch`. */
+export const CLOUD = "https://cloud.invalid"
+/** The cloud of the folder of the fixtures, as in `subscriptions.json` and in the fixtures of Yandex Cloud. */
+export const CLOUD_ID = "yc.fixtures.cloud"
+
+/** A fixture of the API of Yandex Cloud (see test/fixtures/yandex-cloud/README.md). */
+export function cloudFixture(name: string): object {
+  return JSON.parse(readFileSync(`${import.meta.dir}/../../fixtures/yandex-cloud/${name}`, "utf8")) as object
+}

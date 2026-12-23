@@ -38,9 +38,18 @@ export interface DebugReport {
     readonly folder: {
       readonly id: string
       readonly source: "option" | "yc" | "subscriptions"
+      /**
+       * The name of the folder, as Resource Manager of Yandex Cloud gives it.
+       * Absent when the lookups are switched off, when there is no token to
+       * ask with, or when Resource Manager gave none (the account has no role
+       * on the folder).
+       */
+      readonly name?: string
     } | null
     /** True while the plugin is still looking for the folder (`folder` is `null` then). */
     readonly folderPending?: boolean
+    /** The name of the cloud the folder is in, from Resource Manager; absent like the name of the folder. */
+    readonly cloudName?: string
     /** The subscription the folder is taken from, with every field the API gave; absent otherwise. */
     readonly selected?: Readonly<Record<string, string>>
   }
@@ -220,12 +229,16 @@ export const YandexAuth = Rpc.define({
                 properties: {
                   id: { type: "string" },
                   source: { type: "string", enum: ["option", "yc", "subscriptions"] },
+                  /** The name of the folder from Resource Manager; absent when there is none. */
+                  name: { type: "string" },
                 },
                 required: ["id", "source"],
                 additionalProperties: false,
               },
               /** True while the plugin is still looking for the folder (`folder` is `null` then). */
               folderPending: { type: "boolean" },
+              /** The name of the cloud the folder is in, from Resource Manager; absent when there is none. */
+              cloudName: { type: "string" },
               /** The subscription the folder is taken from, with every field the API gave. */
               selected: { type: "object", additionalProperties: { type: "string" } },
             },
