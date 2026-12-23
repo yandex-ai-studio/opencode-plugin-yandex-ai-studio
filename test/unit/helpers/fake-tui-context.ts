@@ -52,6 +52,8 @@ export interface FakeTuiContext {
   dialogOpen(): boolean
   /** The size asked for the open window. */
   dialogSize(): DialogOptions["size"] | undefined
+  /** Whether the open window asked to be in the middle of the screen. */
+  dialogCentered(): boolean | undefined
   /**
    * The text of the open window, one line per row without the empty margins;
    * empty when no window is open or the windows are not drawn.
@@ -188,6 +190,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
     },
     dialogOpen: () => dialog !== undefined,
     dialogSize: () => dialogOptions?.size,
+    dialogCentered: () => dialogOptions?.centered,
     async dialogText() {
       const renderer = await dialog?.drawn
       if (renderer === undefined) return []

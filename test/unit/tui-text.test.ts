@@ -14,6 +14,7 @@ import {
   footerText,
   limitReachedMessage,
   resetText,
+  scrollHint,
   usageLines,
   usageText,
   askUntil,
@@ -400,6 +401,26 @@ describe("agoText", () => {
     [2 * DAY, "2 d ago"],
   ])("%i ms ago → %s", (age, expected) => {
     expect(agoText(Date.now() - age, Date.now())).toBe(expected)
+  })
+})
+
+describe("scrollHint: the footer of a window whose body scrolls", () => {
+  const keys = " · scroll ↑/↓ · pgup/pgdn page · home/end"
+
+  test("says which rows of the body are on view, and the keys that scroll it", () => {
+    expect(scrollHint(0, 16, 28)).toBe(`rows 1–16 of 28${keys}`)
+    expect(scrollHint(5, 16, 28)).toBe(`rows 6–21 of 28${keys}`)
+    // At the end the last row of the body is the last one on view.
+    expect(scrollHint(12, 16, 28)).toBe(`rows 13–28 of 28${keys}`)
+  })
+
+  test("the rows on view stay inside the body", () => {
+    expect(scrollHint(20, 16, 28)).toBe(`rows 13–28 of 28${keys}`)
+  })
+
+  test("says nothing when the whole body is on view", () => {
+    expect(scrollHint(0, 16, 16)).toBe("")
+    expect(scrollHint(0, 16, 10)).toBe("")
   })
 })
 
