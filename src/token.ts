@@ -16,6 +16,14 @@ export { redact } from "./token-source.js"
 export interface TokenState {
   readonly token: string
   readonly expiresAt: number
+  /**
+   * The way the token was made, saved with it in the storage of the plugin:
+   * `yc` or the OAuth sign-in. The plugin that signs in another way does not
+   * take such a record: the account of the token decides the folder, the
+   * models and the quota, and a token of one way must not work with what was
+   * found for the other.
+   */
+  readonly method?: "yc" | "oauth"
 }
 
 /**
@@ -282,6 +290,11 @@ export class TokenManager {
    * sign-ins that ended without one starts again.
    */
   async force(): Promise<TokenState> {
+    // An attempt whose outcome is already known may still be releasing its
+    // lock. It is waited for before anything is forgotten: `ensure()` would
+    // join it otherwise and bring back the very token that is being replaced,
+    // and the attempt answers with the state it has at its end.
+    if (this.inflight !== undefined && this.attemptOver) await this.inflight.catch(() => {})
     this.stopped = undefined
     this.signedOut = false
     this.browserFailures = 0

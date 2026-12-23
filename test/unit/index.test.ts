@@ -28,7 +28,12 @@ const STORAGE_KEY = "iam-token"
 const BASE = `${ENDPOINT}/`
 const STORED = "t0ken-stored-0123456789-abcdef"
 
-const storedState = (token = STORED) => ({ token, expiresAt: Date.now() + 11 * 3_600_000 })
+/** The record of a saved token as the plugin writes it: the way it was made is part of it (`yc` unless a test names another; `null`: a record of an older version, without the way). */
+const storedState = (token = STORED, method: "yc" | "oauth" | null = "yc") => ({
+  token,
+  expiresAt: Date.now() + 11 * 3_600_000,
+  ...(method === null ? {} : { method }),
+})
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -556,6 +561,189 @@ describe("/yc-auth", () => {
   })
 })
 
+/**
+ * The account of the token decides what the plugin works with: the folder of
+ * the subscriptions, the models of that folder and the quota. So a token
+ * made another way is not taken, and a token that may belong to another
+ * account makes the plugin ask again.
+ */
+describe("the account of the token", () => {
+  /** Two accounts: AI Studio answers with the folder of the account of the token that asks. */
+  const ONE = "t0ken-account-one-0123456789"
+  const TWO = "t0ken-account-two-0123456789"
+  const accountOf = (call: HttpCall) => (call.headers.authorization?.includes("account-two") ? "two" : "one")
+  const subscriptionsOfTheAccount = () => {
+    overrides["/subscriptions"] = (call) => ({
+      body: { subscriptions: [{ id: `sub-${accountOf(call)}`, folder_id: `folder-${accountOf(call)}` }] },
+    })
+  }
+  const oauthOptions = (fake: ReturnType<typeof startFakeOAuth>) => ({
+    authMethod: "oauth",
+    oauthBaseURL: fake.issuer,
+    iamBaseURL: fake.iamBaseURL,
+    // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
+    oauthCallbackPort: 0,
+  })
+  /** Whether the storage holds the token of the OAuth sign-in already. */
+  const signedInByOAuth = (context: FakeContext) => (context.storage.get(STORAGE_KEY) as { method?: string } | undefined)?.method === "oauth"
+
+  test.skipIf(!POSIX)("a token made by yc is not taken by the plugin that signs in with OAuth: it starts without one and signs in through the browser", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ...oauthOptions(fake) }, { [STORAGE_KEY]: storedState() })
+    // The record of yc is still in the storage, and the provider is registered without a token.
+    expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+
+    // Nothing was asked with the token of yc, and the log says why it was not taken.
+    expect(http.calls.some((call) => call.headers.authorization?.includes(STORED))).toBe(false)
+    const log = await pluginLog()
+    expect(log.info.filter((line) => line.includes("made another way"))).toEqual([
+      'message="the saved token was made another way and is not taken" saved=yc method=oauth',
+    ])
+    // What the plugin saved is marked with its own way.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ method: "oauth" })
+    expect(context.contractViolations).toEqual([])
+  })
+
+  /** A plugin that signs in with `yc` and has no `yc`: a saved token of another way must leave it without a token. */
+  const notTaken = (saved: "oauth" | null) => async () => {
+    // One instance per test: two in one process share the file of the refresh lock.
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here"), usageEndpoint: null },
+      { [STORAGE_KEY]: storedState(STORED, saved) },
+    )
+    await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
+    // No token: the provider has none, and nothing was sent with the saved one.
+    expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "failed", method: "yc" })
+    expect(http.calls).toHaveLength(0)
+    // The log says once why the saved token was not taken.
+    expect((await pluginLog()).info.filter((line) => line.includes("made another way"))).toEqual([
+      `message="the saved token was made another way and is not taken" saved=${saved ?? "unknown"} method=yc`,
+    ])
+  }
+
+  test("a token made by the OAuth sign-in is not taken by the plugin that signs in with yc", notTaken("oauth"))
+
+  test("a record without the way, as an older version of the plugin saved it, is taken by nobody", notTaken(null))
+
+  test.skipIf(!POSIX)("another token may be another account: the folder is asked for again, and the models, the header and the quota follow", async () => {
+    subscriptionsOfTheAccount()
+    process.env.FAKE_YC_TOKEN = ONE
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC })
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+
+    // `/yc-auth` with another account: `yc` gives the token of that account.
+    process.env.FAKE_YC_TOKEN = TWO
+    await context.commands.get("yc-auth")!()
+    await settle(context)
+
+    // The subscriptions were asked with each token once, and everything of the folder follows.
+    const askedWith = (path: string) => http.calls.filter((call) => call.url.endsWith(path)).map((call) => call.headers.authorization)
+    expect(askedWith("/subscriptions")).toEqual([`Bearer ${ONE}`, `Bearer ${TWO}`])
+    expect(askedWith("/api/codex/usage")).toEqual([`Bearer ${ONE}`, `Bearer ${TWO}`])
+    // The listing takes the folder in `x-folder-id` (see `fetchCodexModels`).
+    expect(http.calls.filter((call) => call.url.endsWith("/models-codex")).map((call) => call.headers["x-folder-id"])).toEqual([
+      "folder-one",
+      "folder-two",
+    ])
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-two" })
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.subscription.folder).toEqual({ id: "folder-two", source: "subscriptions" })
+    expect(report.subscription.selected).toMatchObject({ id: "sub-two", folder_id: "folder-two" })
+  })
+
+  test.skipIf(!POSIX)("the folder of the previous account stays in use while the subscriptions do not answer for the new token, and nothing is reported", async () => {
+    let answering = true
+    overrides["/subscriptions"] = (call) =>
+      accountOf(call) === "two" && !answering
+        ? { status: 500 }
+        : { body: { subscriptions: [{ id: "sub", folder_id: `folder-${accountOf(call)}` }] } }
+    process.env.FAKE_YC_TOKEN = ONE
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC })
+    await settle(context)
+
+    answering = false
+    process.env.FAKE_YC_TOKEN = TWO
+    await context.commands.get("yc-auth")!()
+    // Two retries follow each attempt, half a second and a second later.
+    await until("the retries for the new token", () => http.calls.filter((c) => c.url.endsWith("/subscriptions")).length >= 4)
+    // The folder of the previous account is still in use: the models keep loading, and nothing is reported about it.
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    expect(reports(context, "error")).toEqual([])
+    expect((await pluginLog()).warn.filter((line) => line.includes("subscriptions fetch failed"))).toHaveLength(1)
+
+    // The timer of the folder would ask again in two minutes; the next token asks at once.
+    answering = true
+    await context.commands.get("yc-auth")!()
+    await until("the folder of the new account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+  })
+
+  test.skipIf(!POSIX)("the account of the new token has no subscription with a folder: the folder of the previous one is forgotten, with its models", async () => {
+    overrides["/subscriptions"] = (call) => ({
+      body: { subscriptions: accountOf(call) === "two" ? [] : [{ id: "sub", folder_id: "folder-one" }] },
+    })
+    process.env.FAKE_YC_TOKEN = ONE
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC })
+    await settle(context)
+    expect(lastProvider(context).models.length).toBeGreaterThan(0)
+
+    process.env.FAKE_YC_TOKEN = TWO
+    await context.commands.get("yc-auth")!()
+    await settle(context)
+
+    expect(settings(context).headers).toBeUndefined()
+    expect(lastProvider(context).models).toEqual([])
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.subscription).toEqual({ folder: null })
+    expect((await pluginLog()).info.filter((line) => line.includes("the folder of the subscription is forgotten"))).toHaveLength(1)
+    expect(reports(context, "warning").filter((text) => text.startsWith("folderId is not found"))).toHaveLength(1)
+  })
+
+  test("a token that another instance of the plugin made is followed as well: the folder is asked for again with it", async () => {
+    subscriptionsOfTheAccount()
+    // The token of this instance is about to end (`safetyMs: 0`): the periodic
+    // check then takes the token that is in the storage, as another window made it.
+    const context = await start(
+      { baseURL: BASE, ycBin: join(temp, "no-yc-here"), safetyMs: 0, refreshIntervalMs: 100 },
+      { [STORAGE_KEY]: { ...storedState(ONE), expiresAt: Date.now() + 2_500 } },
+    )
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+
+    context.storage.set(STORAGE_KEY, storedState(TWO))
+    await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+  })
+
+  test.skipIf(!POSIX)("/yc-signout forgets the folder of the subscriptions, the models of that folder and the quota; the token that was revoked is not used any more", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, ...oauthOptions(fake) })
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+    // The folder came from the subscription of the account, and its quota is known.
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    expect(await context.handlers.usage(undefined as never)).toMatchObject({ planType: "enterprise" })
+
+    await context.commands.get("yc-signout")!()
+    await settle(context)
+
+    expect(settings(context).headers).toBeUndefined()
+    expect(lastProvider(context).models).toEqual([])
+    expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
+    expect(await context.handlers.usage(undefined as never)).toBeNull()
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.subscription).toEqual({ folder: null })
+  })
+})
+
 describe("the refreshUsage method", () => {
   /** Asks for the usage right now over the given answer of the API. */
   async function refreshed(answer: Reply): Promise<UsageRefresh> {
@@ -763,6 +951,9 @@ describe("the debug method", () => {
     expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
     expect(context.storage.get("oauth-sign-in")).toEqual({})
     expect(reports(context, "success")[0]).toContain("Signed out of Yandex AI Studio")
+    // The token that was revoked is not sent any more, and the quota of the account is not shown.
+    expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
+    expect(await context.handlers.usage(undefined as never)).toBeNull()
     // The state is `signed-out` and the window of `/yc-debug` shows nothing kept.
     expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out", method: "oauth" })
     const report = (await context.handlers.debug(undefined as never)) as DebugReport

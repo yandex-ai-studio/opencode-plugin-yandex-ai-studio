@@ -389,8 +389,16 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
   }, 120_000)
 
   test("/yc-signout revokes the tokens: the indicator asks to sign in, the window of /yc-debug shows nothing kept, and no browser opens by itself", async () => {
-    const screen = await open()
+    // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
+    const screen = await open({}, { folderId: undefined })
     await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const signedIn = await screen.waitFor("Yandex AI Studio: debug")
+    expect(signedIn.some((text) => /Folder source\s+from the subscription/.test(text))).toBe(true)
+    screen.write("\x1b")
+    const closingBy = Date.now() + 20_000
+    while (screen.lines().some((text) => text.includes("Yandex AI Studio: debug")) && Date.now() < closingBy) await Bun.sleep(100)
+
     await screen.runCommand("/yc-signout", SIGNOUT_DESCRIPTION)
     await screen.waitFor("Signed out of Yandex AI Studio")
     await screen.waitFor("YC[SIGN IN]", 40_000)
@@ -402,6 +410,9 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
     const window = await screen.waitFor("Yandex AI Studio: debug")
     expect(window.some((text) => /Sign-in key\s+not created yet/.test(text))).toBe(true)
     expect(window.some((text) => /Refresh token\s+none/.test(text))).toBe(true)
+    // What was found for the account went with it: no folder, and the subscription itself is not shown any more.
+    expect(window.some((text) => /Folder\s+not found/.test(text))).toBe(true)
+    expect(window.some((text) => /Subscription ID|Tariff ID|Subscription folder/.test(text))).toBe(false)
     // The plugin opens no browser by itself; `/yc-auth` would.
     await Bun.sleep(3_000)
     expect(oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
