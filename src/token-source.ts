@@ -26,15 +26,7 @@ export interface TokenSource {
    * `/yc-debug`: of the OAuth sign-in, the refresh token, when it was last
    * used, and its key. Nothing to show for `yc`.
    */
-  details?(): TokenSourceDetails
-  /**
-   * Reads what the source keeps anew: the storage is one for every copy of
-   * the plugin in a server of OpenCode, and each copy remembers its own last
-   * sight of it. Called before `details()` is shown, so that the window of
-   * `/yc-debug` speaks of the sign-in as it is now, not as this copy last
-   * saw it. A source that keeps nothing has no such method.
-   */
-  sync?(): Promise<void>
+  details?(): Promise<TokenSourceDetails>
   /**
    * The user signs out. The manager has forgotten the token it knew and
    * passes it; the source revokes what the server would keep without it and

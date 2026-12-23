@@ -369,10 +369,6 @@ export default Plugin.define({
       },
       debug: async () => {
         await pendingCheck
-        // What the OAuth sign-in keeps is one for every copy of the plugin,
-        // and each copy remembers its own last sight of it: the storage is
-        // read anew, so the window speaks of the sign-in as it is now.
-        await oauth?.sync?.()
         const status = manager.status()
         const token = manager.peek()
         const failure = manager.failure()
@@ -397,7 +393,8 @@ export default Plugin.define({
             ...(failure !== undefined ? { error: failure.reason } : {}),
             method: effectiveAuthMethod,
             // What the OAuth sign-in keeps; `yc` has nothing of the kind.
-            ...(oauth === undefined ? {} : withoutEmpty(manager.details())),
+            // What the OAuth sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
+            ...(oauth === undefined ? {} : withoutEmpty(await manager.details())),
           },
           models: {
             total: configured.length + inventory.models.length,
