@@ -1248,7 +1248,8 @@ describe("retry hook", () => {
     expect(await fire(error429)).toEqual({ retry: true, delay: 15 * 60_000 })
   })
 
-  test("a 401 replaces the token the API refused and repeats the request right away; nothing is wrong with the sign-in itself", async () => {
+  // The tests that replace the token run the fake `yc`, which works on POSIX systems only.
+  test.skipIf(!POSIX)("a 401 replaces the token the API refused and repeats the request right away; nothing is wrong with the sign-in itself", async () => {
     const fresh = "t0ken-replaced-0123456789"
     process.env.FAKE_YC_TOKEN = fresh
     const ycLog = join(temp, "yc-renewed.log")
@@ -1280,7 +1281,7 @@ describe("retry hook", () => {
     expect(context.emitted.filter((e) => e.name === "auth.failed")).toEqual([])
   })
 
-  test("a 401 after a failed attempt, with `autologin` off, starts nothing: the request is not repeated", async () => {
+  test.skipIf(!POSIX)("a 401 after a failed attempt, with `autologin` off, starts nothing: the request is not repeated", async () => {
     process.env.FAKE_YC_TOKEN = ""
     const ycLog = join(temp, "yc-autologin-off.log")
     process.env.FAKE_YC_LOG = ycLog
@@ -1301,12 +1302,16 @@ describe("retry hook", () => {
   })
 
   test("other errors and other providers are left to OpenCode", async () => {
-    process.env.FAKE_YC_TOKEN = "t0ken-replaced-0123456789"
     const { fire } = await withHook({})
     expect(await fire({ status: 500, message: "server error" })).toEqual({ retry: false })
     expect(await fire(error401, 1, "other-provider")).toEqual({ retry: false })
-    // An error that speaks of 401 by its message alone is treated as the answer 401.
+  })
+
+  test.skipIf(!POSIX)("an error that speaks of 401 by its message alone is treated as the answer 401", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-replaced-0123456789"
+    const { context, fire } = await withHook({})
     expect(await fire({ message: "Unauthorized" })).toEqual({ retry: true, delay: 500 })
+    expect(settings(context).apiKey).toBe("t0ken-replaced-0123456789")
   })
 })
 
