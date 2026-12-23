@@ -124,8 +124,17 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     }
     return client
   }
-  /** What is saved, as this source last saw it; read at every attempt, so that the instances of the plugin agree. */
+  /**
+   * What is saved, as this source last saw it. The storage is one for every
+   * copy of the plugin and each copy keeps its own memory of it, so the
+   * memory is read anew at every attempt and whenever the plugin asks
+   * (`sync`).
+   */
   let saved: OAuthSaved | undefined
+  /** Grows with every write of this copy: a read that began before the write leaves the newer state alone. */
+  let writes = 0
+  /** The write of the storage that goes on, if there is one: a read of the storage waits for it. */
+  let saving: Promise<void> = Promise.resolve()
   /** Ends the sign-in whose browser is open, while there is one. */
   let stopOpen: (() => void) | undefined
   // What is saved is read at once too: the window of `/yc-debug` must know
@@ -138,9 +147,25 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
     .catch(() => {})
 
   /** Saves what the source keeps, here and in the storage of the plugin. */
-  const keep = async (next: OAuthSaved): Promise<void> => {
+  const keep = (next: OAuthSaved): Promise<void> => {
     saved = next
-    await store.save(next)
+    writes++
+    saving = store.save(next)
+    return saving
+  }
+
+  /**
+   * Reads what the source keeps from the storage: another copy of the plugin
+   * may have signed in or signed out since this copy saw the storage last,
+   * and `details()` speaks of the memory.
+   */
+  const sync = async (): Promise<void> => {
+    // The write of this copy, if one goes on, lands first.
+    await saving.catch(() => {})
+    const before = writes
+    const stored = await store.load().catch(() => undefined)
+    // A write of this copy began meanwhile: what it keeps is newer than what was read.
+    if (writes === before) saved = stored
   }
 
   /** The token from the refresh token, when there is one that works. */
@@ -316,6 +341,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
 
   return {
     event: { method: "oauth" },
+    sync,
     details: (): TokenSourceDetails => ({
       refresh: saved?.refreshToken !== undefined ? "present" : saved?.refreshRejected === true ? "rejected" : "none",
       ...(saved?.refreshedAt === undefined ? {} : { refreshedAt: saved.refreshedAt }),
@@ -393,7 +419,9 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       // What the source kept goes whatever the server answered: a token the
       // server did not revoke ends by itself.
       saved = {}
-      await store.save({}).catch((err: Error) => void out.problems.push(`the saved sign-in could not be cleared (${err.message})`))
+      writes++
+      saving = store.save({}).catch((err: Error) => void out.problems.push(`the saved sign-in could not be cleared (${err.message})`))
+      await saving
       client = undefined
       keyState = "not created yet"
       await unlink(keyFile).then(

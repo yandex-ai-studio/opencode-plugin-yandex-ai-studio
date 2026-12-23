@@ -28,6 +28,14 @@ export interface TokenSource {
    */
   details?(): TokenSourceDetails
   /**
+   * Reads what the source keeps anew: the storage is one for every copy of
+   * the plugin in a server of OpenCode, and each copy remembers its own last
+   * sight of it. Called before `details()` is shown, so that the window of
+   * `/yc-debug` speaks of the sign-in as it is now, not as this copy last
+   * saw it. A source that keeps nothing has no such method.
+   */
+  sync?(): Promise<void>
+  /**
    * The user signs out. The manager has forgotten the token it knew and
    * passes it; the source revokes what the server would keep without it and
    * forgets what it kept itself. A source that keeps nothing (`yc`: its

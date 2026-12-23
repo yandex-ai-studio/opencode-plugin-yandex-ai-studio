@@ -143,6 +143,31 @@ describe("the source of tokens of the OAuth sign-in", () => {
     }
   })
 
+  test("the source reads what another copy of the plugin saved before it tells about the refresh token", async () => {
+    const first = await harness()
+    try {
+      await attempt(first.source).promise
+      // Another copy of the plugin: the same storage, its own memory of what is saved.
+      const next = await harness({ shared: first })
+      await Bun.sleep(20)
+      expect(next.source.details!()).toMatchObject({ refresh: "present" })
+
+      // The other copy signs out: nothing is kept any more. This copy made no attempt since, so its memory is what it saw last.
+      await first.source.signOut!(undefined)
+      expect(next.source.details!()).toMatchObject({ refresh: "present" })
+      await next.source.sync!()
+      expect(next.source.details!()).toMatchObject({ refresh: "none" })
+
+      // The other copy signs in again and keeps a refresh token.
+      await attempt(first.source).promise
+      expect(next.source.details!()).toMatchObject({ refresh: "none" })
+      await next.source.sync!()
+      expect(next.source.details!()).toMatchObject({ refresh: "present" })
+    } finally {
+      first.fake.close()
+    }
+  })
+
   test("with a saved refresh token the next token comes silently: no browser", async () => {
     const h = await harness()
     try {

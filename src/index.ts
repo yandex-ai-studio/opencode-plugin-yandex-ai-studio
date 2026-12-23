@@ -369,6 +369,10 @@ export default Plugin.define({
       },
       debug: async () => {
         await pendingCheck
+        // What the OAuth sign-in keeps is one for every copy of the plugin,
+        // and each copy remembers its own last sight of it: the storage is
+        // read anew, so the window speaks of the sign-in as it is now.
+        await oauth?.sync?.()
         const status = manager.status()
         const token = manager.peek()
         const failure = manager.failure()
