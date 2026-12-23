@@ -22,6 +22,16 @@ export function fixtureText(name: string): string {
   return readFileSync(join(FIXTURES, name), "utf8")
 }
 
+const CLOUD_FIXTURES = join(REPO, "test", "fixtures", "yandex-cloud")
+/** A recorded or hand-written answer of the API of Yandex Cloud (see the README next to the files). */
+function cloudFixtureText(name: string): string {
+  return readFileSync(join(CLOUD_FIXTURES, name), "utf8")
+}
+/** The id of the service of Resource Manager in the document of the endpoints. */
+const RESOURCE_MANAGER = "resource-manager"
+/** The cloud of the fixtures of Yandex Cloud: the same id as in `subscriptions.json` of AI Studio. */
+export const CLOUD = "yc.fixtures.cloud"
+
 // ---- fake AI Studio ----
 
 export interface RecordedRequest {
@@ -41,7 +51,8 @@ export interface ScriptedAnswer {
 }
 
 /**
- * Answers with the recorded AI Studio responses.
+ * Answers with the recorded AI Studio responses and, on the same port, with
+ * the fixtures of the API of Yandex Cloud (`cloudEndpoint`).
  *
  * - `script`: answers for the first requests to a path (for example one 429).
  * - `answers`: a permanent replacement of the answer of a path.
@@ -55,6 +66,8 @@ export function startFakeStudio(
   for (const [path, answers] of Object.entries(script)) left[path] = answers.length
   const sse = fixtureText("chat.txt")
   const started = performance.now()
+  /** Where Resource Manager is for the plugin: this server; known once the server listens. */
+  let cloudEndpoint = ""
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -87,6 +100,28 @@ export function startFakeStudio(
           usage: { prompt_tokens: 18, total_tokens: 21, completion_tokens: 3 },
         })
       }
+      // The API of Yandex Cloud: the document of the endpoints, and Resource
+      // Manager, which the plugin asks for the names of the folder and of its
+      // cloud. A test scripts or replaces an answer by the same path.
+      if (request.method === "GET" && path === "/endpoints") {
+        // The real document names a service by `host:port`; here Resource Manager is this server.
+        const { endpoints } = JSON.parse(cloudFixtureText("endpoints.json")) as { endpoints: { id: string; address: string }[] }
+        return Response.json({
+          endpoints: endpoints.map((entry) => (entry.id === RESOURCE_MANAGER ? { ...entry, address: cloudEndpoint } : entry)),
+        })
+      }
+      const resource = /^\/resource-manager\/v1\/(folders|clouds)\/([^/]+)$/.exec(path)
+      if (resource !== null && request.method === "GET") {
+        // Like the real API: without the IAM token there is no answer (seen live: 401 with this body).
+        if (!/^Bearer \S+$/.test(headers.authorization ?? "")) {
+          return Response.json({ code: 16, message: "Authorization header is missing" }, { status: 401 })
+        }
+        const [, kind, id] = resource
+        // The fixtures describe one folder and one cloud (`not seen live`: what the real API answers to another id).
+        const known = kind === "folders" ? FOLDER : CLOUD
+        if (id !== known) return new Response("not found", { status: 404 })
+        return new Response(cloudFixtureText(kind === "folders" ? "folder.json" : "cloud.json"), { headers: { "content-type": "application/json" } })
+      }
       const files: Record<string, string> = {
         "/v1/subscriptions": "subscriptions.json",
         "/v1/models-codex": "models-codex.json",
@@ -99,8 +134,11 @@ export function startFakeStudio(
       return new Response(`unexpected ${request.method} ${path}`, { status: 404 })
     },
   })
+  // The API of Yandex Cloud is this server too: the plugin is given it by the option `yandexCloudEndpoint`.
+  cloudEndpoint = `http://127.0.0.1:${server.port}`
   return {
     baseURL: `http://127.0.0.1:${server.port}/v1`,
+    cloudEndpoint,
     requests,
     close: () => server.stop(true),
   }
