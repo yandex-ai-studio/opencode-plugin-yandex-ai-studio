@@ -93,6 +93,18 @@ const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
 const FIRST_LISTING_WAIT_MS = 5_000
 
 const STORAGE_KEY = "iam-token"
+/**
+ * The marks that the windows of OpenCode leave each other, in ms and with
+ * the way of signing in they were made in. A window takes a mark into
+ * account only when it was running at the time: one that started later (a
+ * new start of OpenCode) signs in by itself again.
+ */
+const SIGN_OUT_KEY = "signed-out"
+const FAILED_SIGN_IN_KEY = "failed-sign-in"
+type Mark = { at: number; method: "yc" | "oauth" }
+type FailedSignInMark = Mark & { browser: boolean }
+/** Reads a mark of the storage; one made in another way of signing in is not this plugin's business. */
+const ownMark = <T extends Mark>(mark: T | undefined, method: "yc" | "oauth"): T | undefined => (mark?.method === method ? mark : undefined)
 
 /**
  * The name of every option the plugin reads. The window of `/yc-debug` uses
@@ -430,6 +442,7 @@ export default Plugin.define({
      * after the sign-out there is no token to send requests with.
      */
     let savedToken = ofThisWay(stored)
+    const readSaved = async () => (savedToken = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined))
     const manager = new TokenManager(
       {
         // With the OAuth sign-in the source is given and `yc` is not used.
@@ -444,15 +457,37 @@ export default Plugin.define({
         autologin: o.autologin,
       },
       {
-        load: async () => (savedToken = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)),
+        load: readSaved,
         save: async (state) => {
           const record: TokenState = { ...state, method: effectiveAuthMethod }
           await ctx.storage.set(STORAGE_KEY, record as unknown as Parameters<typeof ctx.storage.set>[1])
           savedToken = record
+          // A sign-in ends the sign-out, and the sign-ins that ended without
+          // one before it are of no use to the other windows any more.
+          await ctx.storage.remove(SIGN_OUT_KEY)
+          await ctx.storage.remove(FAILED_SIGN_IN_KEY)
         },
         remove: async () => {
+          // The sign-out holds in every window of OpenCode. The mark is left
+          // before the token is forgotten: a window that reads the storage in
+          // between sees the mark, and never a storage without a token and
+          // without the mark, in which it would ask for a sign-in.
+          await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
           savedToken = undefined
+        },
+        marks: async () => {
+          const [signedOut, failed] = await Promise.all([
+            ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
+            ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
+          ])
+          return {
+            ...(ownMark(signedOut, effectiveAuthMethod) !== undefined ? { signedOutAt: signedOut!.at } : {}),
+            ...(ownMark(failed, effectiveAuthMethod) !== undefined ? { failedAttempt: { at: failed!.at, browser: failed!.browser === true } } : {}),
+          }
+        },
+        attemptFailed: async (browser) => {
+          await ctx.storage.set(FAILED_SIGN_IN_KEY, { at: Date.now(), browser, method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
         },
         emit: async (event) => {
           try {
@@ -571,19 +606,30 @@ export default Plugin.define({
     const allCodex = (pages: readonly CodexCatalogModel[]) => pages.filter((m) => m.visible && m.supportedInApi)
     let inventoryInflight: Promise<void> | undefined
     let folderWarningShown = false
+    /**
+     * The list of the models is kept although the folder is forgotten: it
+     * happens at the sign-out. OpenCode accepts no command in a session whose
+     * model is not offered any more, not even `/yc-auth`, so the list stays
+     * until the next sign-in names its folder.
+     */
+    let listKept = false
     const dropInventory = () => {
       inventory.models = []
       inventory.checkedAt = 0
       inventory.folder = undefined
     }
-    /** The one place where the folder becomes known or changes. A list built
-     * for another folder has ids of that folder and is dropped. */
-    const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc") => {
+    /**
+     * The one place where the folder becomes known or changes. A list built
+     * for another folder has ids of that folder and is dropped, unless it is
+     * kept for a while (`listKept`).
+     */
+    const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc", keepList = false) => {
       if (folderId === next) return
       folderId = next
       folderSource = next === undefined ? undefined : source
       folderWarningShown = false
-      if (inventory.folder !== undefined && inventory.folder !== next) dropInventory()
+      listKept = keepList && next === undefined
+      if (!listKept && inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
     /**
      * The token the subscriptions were asked with. The folder they name
@@ -596,14 +642,16 @@ export default Plugin.define({
     let folderToken: string | undefined
     /**
      * The user signed out: what was found for the account of the token is
-     * forgotten — the folder of the subscriptions, the list of the models of
-     * that folder and the quota. The folder of an option or of the profile of
-     * `yc` stays: that is the choice of the user, not of the account.
+     * forgotten — the folder of the subscriptions and the quota. The list of
+     * the models of that folder stays offered until the next sign-in (see
+     * `listKept`): without a token it cannot be used. The folder of an
+     * option or of the profile of `yc` stays: that is the choice of the
+     * user, not of the account.
      */
     const forgetAccount = () => {
       selectedSubscription = undefined
       folderToken = undefined
-      if (folderSource === "subscriptions") adoptFolder(undefined, "subscriptions")
+      if (folderSource === "subscriptions") adoptFolder(undefined, "subscriptions", true)
       forgetUsage()
     }
     /** The quota of the account is not shown any more; the next round asks for the one of the token there is then. */
@@ -679,8 +727,9 @@ export default Plugin.define({
         try {
           // 401/403 from YC usually means the cached IAM token is stale even
           // if our TTL math still considers it valid (restored from storage
-          // after the real token already expired). Self-heal: force a fresh
-          // `yc iam create-token` and retry the listing once.
+          // after the real token already expired, or revoked by a sign-out
+          // in another window of OpenCode). Self-heal: replace the token and
+          // retry the listing once.
           const fetchCatalog = async () =>
             allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder, log }))
           let curated: readonly CodexCatalogModel[]
@@ -688,9 +737,10 @@ export default Plugin.define({
             curated = await fetchCatalog()
           } catch (err) {
             if (!(err instanceof ApiHttpError) || (err.status !== 401 && err.status !== 403)) throw err
-            log.debug("the listing was rejected; asking for a new token and repeating", { status: err.status })
-            // A new token only while the plugin may still ask for a sign-in by itself.
-            token = (await manager.renew()).token
+            log.debug("the listing was rejected; asking for another token and repeating", { status: err.status })
+            // The token the listing went with is replaced: by the one of the storage (another window signed in
+            // meanwhile), or by a new attempt — only while the plugin may still ask for a sign-in by itself.
+            token = (await manager.renew(currentToken)).token
             currentToken = token
             curated = await fetchCatalog()
           }
@@ -747,8 +797,11 @@ export default Plugin.define({
       return inventoryInflight
     }
 
+    /** The token the provider was given the last time; the request that fails went with it. */
+    let providerToken: string | undefined
     await ctx.provider.transform((editor) => {
       const token = manager.peek() ?? savedToken?.token ?? "PENDING-YC-LOGIN"
+      providerToken = token
       editor.add({
         info: {
           ...Provider.Info.empty(providerID),
@@ -784,8 +837,9 @@ export default Plugin.define({
             await followTheFolder(subscriptionsEndpoint)
           }
           // Without the folder nothing can be fetched (the listing needs it),
-          // and the warning below says so: the saved list is not offered either.
-          if (!folderId && inventory.folder !== undefined) dropInventory()
+          // and the warning below says so: the saved list is not offered
+          // either, except the list kept after the sign-out (see `listKept`).
+          if (!folderId && inventory.folder !== undefined && !listKept) dropInventory()
           if (!folderId && !folderWarningShown) {
             folderWarningShown = true
             log.warn("folder is not found: not in the options, not in the subscriptions, not in the yc profile; the models will not load")
@@ -860,18 +914,34 @@ export default Plugin.define({
       }
     }
 
-    // Folder discovery depends on the flaky `/subscriptions` endpoint
-    // (intermittent 500s). Retry faster than the 30-minute inventory tick while
-    // the folder is still unknown — otherwise one unlucky startup leaves the
-    // provider without models for half an hour — and when the token is another
-    // one than at the last answer: its account may have another folder, or the
-    // request for it may have failed.
-    const folderTimer =
-      subscriptionsEndpoint !== undefined && !o.folderId
-        ? setInterval(() => {
-            if (!folderId || folderToken !== manager.peek()) void kickRefresh()
-          }, 2 * 60_000)
-        : undefined
+    // Every two minutes:
+    // - Folder discovery depends on the flaky `/subscriptions` endpoint
+    //   (intermittent 500s). Retry faster than the 30-minute inventory tick
+    //   while the folder is still unknown — otherwise one unlucky startup
+    //   leaves the provider without models for half an hour — and when the
+    //   token is another one than at the last answer: its account may have
+    //   another folder, or the request for it may have failed.
+    // - The token is shared with the other windows of OpenCode through the
+    //   storage: they may have signed in (with another account, perhaps) or
+    //   signed out meanwhile.
+    // - A window without a sign-in takes the token that another window makes.
+    const windowTimer = setInterval(() => {
+      void (async () => {
+        const elsewhere = await manager.sync()
+        // The token is another one: everything of its account is asked for anew.
+        if (elsewhere === "adopted") return followTheAccount()
+        if (elsewhere === "signed-out") {
+          // Nothing of the account that signed out in the other window is shown any more, and the provider
+          // is given no token of it: what the storage holds is read anew before its settings are built.
+          forgetAccount()
+          await readSaved()
+          await ctx.provider.reload()
+          void report("Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth.", "info")
+          return
+        }
+        if (subscriptionsEndpoint !== undefined && !o.folderId && (!folderId || folderToken !== manager.peek())) void kickRefresh()
+      })().catch((err: Error) => void log.error("the check of the token shared with other windows failed", { error: err.message }))
+    }, 2 * 60_000)
 
     // ---- periodic check: refresh ahead of expiry, and stale model inventory ----
     const timer = setInterval(
@@ -916,19 +986,17 @@ export default Plugin.define({
         event.decision = { retry: false }
         return
       }
-      const s = manager.status()
-      if (!s.refreshing && manager.isValid()) {
-        // Token already fresh again (a previous retry beat us to it).
-        log.debug("retry: the token is fresh again")
-        event.decision = { retry: true, delay: 500 }
-        return
-      }
       try {
-        // Joins the in-flight refresh (may be the 5-minute interactive flow).
+        // The request went with the token the provider was given, and the API
+        // refused it: for the server it is revoked or past its time (another
+        // window of OpenCode may have signed out or in meanwhile). The token
+        // is replaced: by the one of the storage when another window made
+        // one, otherwise by a new attempt, which joins the one that runs (it
+        // may be the 5-minute sign-in).
         // With `autologin` off the plugin starts no new attempt without a
         // sign-in: the request is not retried, and the status line keeps the
         // advice to run `/yc-auth`.
-        await manager.ensure()
+        await manager.renew(providerToken ?? "")
         await ctx.provider.reload()
         log.debug("retry: the token is renewed, the request is repeated", { attempt: event.attempt })
         event.decision = { retry: true, delay: 500 }
@@ -945,16 +1013,37 @@ export default Plugin.define({
         description: oauth === undefined ? "Refresh the Yandex Cloud IAM token (yc iam create-token)" : "Sign in to Yandex AI Studio again (the browser)",
         execute: async () => {
           log.info("the /yc-auth command asked for a new token")
+          const forced = manager.force()
+          // The sign-in may be waited for in another window of OpenCode: the
+          // lock of the refresh is held there, and this command waits for the
+          // end of that sign-in. It is said at once: otherwise the command
+          // looks like one that does nothing.
+          await Promise.race([forced.catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 500))])
+          if (manager.isWaitingForAnother()) {
+            void report(
+              "Yandex AI Studio: another window of OpenCode is signing in. Finish the sign-in in the browser, if it is open there.",
+              "info",
+            )
+          }
           try {
-            const state = await manager.force()
+            const state = await forced
             followTheAccount()
             await ctx.provider.reload()
             await report(
-              `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`,
+              oauth === undefined
+                ? `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`
+                : `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
               "success",
             )
           } catch (err) {
-            await report(`Could not refresh the IAM token: ${(err as Error).message}`, "error")
+            // A reason of the OAuth sign-in starts with the name of the service, and the sentence names it already.
+            const reason = (err as Error).message.replace(/^Yandex AI Studio: /, "")
+            await report(
+              oauth === undefined
+                ? `Could not refresh the IAM token: ${(err as Error).message}`
+                : `Could not sign in to Yandex AI Studio: ${reason}`,
+              "error",
+            )
           }
         },
       })
@@ -988,7 +1077,7 @@ export default Plugin.define({
     return () => {
       clearInterval(timer)
       if (usageTimer !== undefined) clearInterval(usageTimer)
-      if (folderTimer !== undefined) clearInterval(folderTimer)
+      clearInterval(windowTimer)
       void retryHook.dispose()
       log.info("plugin unloaded")
       // The lines that wait are written before the log is closed.

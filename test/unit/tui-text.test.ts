@@ -42,9 +42,11 @@ describe("auth toasts", () => {
   })
 
   test("success shows the time of day the token is valid until", () => {
-    expect(authSucceededMessage(0, "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
+    expect(authSucceededMessage(0, "yc", "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
     expect(authSucceededMessage(expiresAt)).toBe(`IAM token refreshed (valid until ${new Date(expiresAt).toLocaleTimeString()})`)
+    // The OAuth sign-in is no token of the CLI: the message speaks of the sign-in.
+    expect(authSucceededMessage(0, "oauth", "12:34:56")).toBe("Signed in to Yandex AI Studio (the token is valid until 12:34:56)")
   })
 })
 

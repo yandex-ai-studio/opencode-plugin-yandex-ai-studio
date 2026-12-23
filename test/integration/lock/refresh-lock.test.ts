@@ -140,17 +140,22 @@ describe("refresh lock", () => {
     expect((await pending).token).toBe("t0ken-after-a-vanished-lock")
   })
 
-  test("waiting for a lock gives up after the timeout", async () => {
+  test("waiting for a lock gives up after the time limit of the sign-in: the window is signed out and asks for no sign-in by itself", async () => {
     // The lock belongs to a live process (this one) that never finishes.
     writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
-    // The wait lasts `interactiveTimeoutMs + 30 s`: a negative timeout keeps the test short.
-    const only = instance(new Map(), { interactiveTimeoutMs: -29_500 })
+    // The wait lasts the time limit of the sign-in and a tenth of it more.
+    const only = instance(new Map(), { interactiveTimeoutMs: 1_000 })
     const err = (await only.manager.ensure().catch((e: unknown) => e)) as Error
     // Not a failure of yc: nobody was started, and the time of waiting is over.
     expect(err.name).toBe("TokenSourceError")
-    expect(err.message).toContain("already being refreshed in another instance")
+    expect(err.message).toContain("the sign-in was not completed in another window of OpenCode")
     expect(only.manager.status().refreshing).toBe(false)
     expect(existsSync(lock)).toBe(true)
+    // Nobody was asked for a sign-in in this window: it is signed out, and
+    // the asking stays with the window that holds the lock.
+    expect(only.manager.phase()).toBe("signed-out")
+    expect(only.manager.asksByItself()).toBe(false)
+    expect(only.manager.isWaitingForAnother()).toBe(false)
   })
 
   test("a finished refresh leaves a lock that now belongs to someone else alone", async () => {
