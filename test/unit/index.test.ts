@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
@@ -162,6 +162,33 @@ async function start(options: Record<string, unknown>, storage: Record<string, u
   return context
 }
 
+/**
+ * Starts the plugin and gives the tick of its two-minute timer: what it does
+ * for the other windows of OpenCode, which share the token through the storage.
+ */
+async function startedWithWindowTick(options: Record<string, unknown>, storage: Record<string, unknown> = {}) {
+  const ticks: (() => void)[] = []
+  const real = globalThis.setInterval
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    if (ms === 2 * 60_000) ticks.push(fn)
+    return real(fn, ms)
+  }) as typeof globalThis.setInterval
+  try {
+    return { context: await start(options, storage), tick: () => ticks[0]!() }
+  } finally {
+    globalThis.setInterval = real
+  }
+}
+
+const oauthOptions = (fake: ReturnType<typeof startFakeOAuth>) => ({
+  authMethod: "oauth",
+  oauthBaseURL: fake.issuer,
+  iamBaseURL: fake.iamBaseURL,
+  // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
+  oauthCallbackPort: 0,
+})
+/** Whether the storage holds the token of the OAuth sign-in already. */
+const signedInByOAuth = (context: FakeContext) => (context.storage.get(STORAGE_KEY) as { method?: string } | undefined)?.method === "oauth"
 const lastProvider = (context: FakeContext) => context.providerAdds.at(-1)!
 const settings = (context: FakeContext) => context.providerAdds.at(-1)!.info.settings!
 const reports = (context: FakeContext, variant?: string) =>
@@ -559,6 +586,74 @@ describe("/yc-auth", () => {
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED })
     expect(context.emitted.filter((e) => e.name === "auth.failed")).toHaveLength(1)
   })
+
+  test.skipIf(!POSIX)("in a window that waits for the sign-in of another window, the command says so at once, and signs in when that window is done", async () => {
+    const fresh = "t0ken-after-the-wait-0123456789"
+    process.env.FAKE_YC_TOKEN = fresh
+    // The lock of the refresh lives in the temp directory of the process: here it is the one of the test.
+    const previous = process.env.TMPDIR
+    process.env.TMPDIR = temp
+    const lock = join(temp, `opencode-yandex-ai-studio-${process.getuid!()}.refresh.lock`)
+    try {
+      const context = await start(
+        { baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, usageEndpoint: null, interactiveTimeoutMs: 2_000 },
+        { [STORAGE_KEY]: storedState() },
+      )
+      await settle(context)
+      // Another window of OpenCode holds the lock of the refresh with its
+      // sign-in; this process stands for it.
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+      const command = context.commands.get("yc-auth")!()
+      await until("the report of the waiting", () => reports(context, "info").length === 1)
+      expect(reports(context, "info")).toEqual([
+        "Yandex AI Studio: another window of OpenCode is signing in. Finish the sign-in in the browser, if it is open there.",
+      ])
+      // That window is done and the lock is free: this one signs in and says so.
+      rmSync(lock)
+      await command
+      expect(settings(context).apiKey).toBe(fresh)
+      expect(reports(context, "success")).toHaveLength(1)
+      expect(context.contractViolations).toEqual([])
+    } finally {
+      process.env.TMPDIR = previous
+      rmSync(lock, { force: true })
+    }
+  })
+
+  test.skipIf(!POSIX)("with the OAuth sign-in the report of the command speaks of the sign-in, not of the IAM token", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ...oauthOptions(fake) })
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+
+    await context.commands.get("yc-auth")!()
+    expect(reports(context, "success").at(-1)).toMatch(/^Signed in to Yandex AI Studio: the token is valid until /)
+  })
+
+  test.skipIf(!POSIX)("with the OAuth sign-in the report of a failed command speaks of the sign-in too", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    // The browser cannot be opened, so the sign-in ends with a timeout.
+    process.env.FAKE_BROWSER = "never"
+    const context = await start({
+      baseURL: BASE,
+      folderId: FOLDER,
+      ...oauthOptions(fake),
+      interactiveTimeoutMs: 200,
+      autologin: false,
+    })
+    await until("the failed attempt", () => context.emitted.some((event) => event.name === "auth.failed"))
+
+    await context.commands.get("yc-auth")!()
+    const failed = reports(context, "error").filter((text) => text.startsWith("Could not sign in to Yandex AI Studio: "))
+    expect(failed).toHaveLength(1)
+    expect(reports(context, "success")).toEqual([])
+  })
 })
 
 /**
@@ -577,15 +672,6 @@ describe("the account of the token", () => {
       body: { subscriptions: [{ id: `sub-${accountOf(call)}`, folder_id: `folder-${accountOf(call)}` }] },
     })
   }
-  const oauthOptions = (fake: ReturnType<typeof startFakeOAuth>) => ({
-    authMethod: "oauth",
-    oauthBaseURL: fake.issuer,
-    iamBaseURL: fake.iamBaseURL,
-    // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
-    oauthCallbackPort: 0,
-  })
-  /** Whether the storage holds the token of the OAuth sign-in already. */
-  const signedInByOAuth = (context: FakeContext) => (context.storage.get(STORAGE_KEY) as { method?: string } | undefined)?.method === "oauth"
 
   test.skipIf(!POSIX)("a token made by yc is not taken by the plugin that signs in with OAuth: it starts without one and signs in through the browser", async () => {
     const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
@@ -720,7 +806,45 @@ describe("the account of the token", () => {
     await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
   })
 
-  test.skipIf(!POSIX)("/yc-signout forgets the folder of the subscriptions, the models of that folder and the quota; the token that was revoked is not used any more", async () => {
+  test("the two-minute check takes the token another window made, and the folder follows it", async () => {
+    subscriptionsOfTheAccount()
+    // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
+    const { context, tick } = await startedWithWindowTick({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+
+    // Another window signed in with the second account meanwhile.
+    context.storage.set(STORAGE_KEY, storedState(TWO))
+    tick()
+    await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+    expect(settings(context).apiKey).toBe(TWO)
+    // Nothing was announced: the window could work before and goes on working.
+    expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+  })
+
+  test("the two-minute check learns of a sign-out in another window: the token is forgotten, and the user is told once", async () => {
+    const { context, tick } = await startedWithWindowTick({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    expect(settings(context).apiKey).toBe(STORED)
+
+    // Another window signed out: its mark is in the storage, and the token is gone.
+    context.storage.delete(STORAGE_KEY)
+    context.storage.set("signed-out", { at: Date.now(), method: "yc" })
+    const askedBefore = http.calls.length
+    tick()
+    await until("the sign-out taken into account", () => settings(context).apiKey === "PENDING-YC-LOGIN")
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out" })
+    expect(reports(context, "info")).toEqual(["Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth."])
+    // Nothing was asked with the token that is revoked.
+    expect(http.calls.slice(askedBefore).filter((call) => call.headers.authorization?.includes(STORED))).toEqual([])
+
+    // The next check has nothing new to tell.
+    tick()
+    await sleep(50)
+    expect(reports(context, "info")).toHaveLength(1)
+  })
+
+  test.skipIf(!POSIX)("/yc-signout forgets the folder of the subscriptions and the quota; the models of that folder stay offered; the revoked token is not used any more", async () => {
     const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
     cleanups.push(() => fake.close())
     passthrough = fake.issuer
@@ -731,16 +855,24 @@ describe("the account of the token", () => {
     // The folder came from the subscription of the account, and its quota is known.
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
     expect(await context.handlers.usage(undefined as never)).toMatchObject({ planType: "enterprise" })
+    const modelsBefore = lastProvider(context).models.map((m) => String(m.id))
 
     await context.commands.get("yc-signout")!()
     await settle(context)
 
     expect(settings(context).headers).toBeUndefined()
-    expect(lastProvider(context).models).toEqual([])
     expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
     expect(await context.handlers.usage(undefined as never)).toBeNull()
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(report.subscription).toEqual({ folder: null })
+    // The models of the folder stay offered: without the model of the session
+    // OpenCode accepts no command in it, not even `/yc-auth`.
+    expect(lastProvider(context).models.map((m) => String(m.id))).toEqual(modelsBefore)
+
+    // The next sign-in brings the folder back, with the same models.
+    await context.commands.get("yc-auth")!()
+    await until("the folder again", () => settings(context).headers?.["OpenAI-Project"] === FOLDER)
+    expect(lastProvider(context).models.map((m) => String(m.id))).toEqual(modelsBefore)
   })
 })
 
@@ -1116,11 +1248,51 @@ describe("retry hook", () => {
     expect(await fire(error429)).toEqual({ retry: true, delay: 15 * 60_000 })
   })
 
-  test("a 401 retries right away when the token is valid", async () => {
+  test("a 401 replaces the token the API refused and repeats the request right away; nothing is wrong with the sign-in itself", async () => {
+    const fresh = "t0ken-replaced-0123456789"
+    process.env.FAKE_YC_TOKEN = fresh
+    const ycLog = join(temp, "yc-renewed.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
     const { context, fire } = await withHook({})
     expect(await fire(error401)).toEqual({ retry: true, delay: 500 })
-    // Nothing went wrong with the login itself: no `yc` call and no failure event.
-    expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+    expect(settings(context).apiKey).toBe(fresh)
+    // The request never goes again with the token the API already refused: each such retry gets another one.
+    expect(await fire(error401, 2)).toEqual({ retry: true, delay: 500 })
+    expect(calls()).toBe(2)
+    expect(context.emitted.filter((e) => e.name === "auth.failed")).toEqual([])
+  })
+
+  test("a 401 in a window that still has a token another window replaced takes the token of the storage: yc is not run", async () => {
+    // The window kept the token of an account that signed out in another window, and that token is revoked.
+    // Another window signed in since: its token is in the storage.
+    process.env.FAKE_YC_TOKEN = ""
+    const ycLog = join(temp, "yc-not-run.log")
+    process.env.FAKE_YC_LOG = ycLog
+    // The file appears with the first call of `yc`: without it there was none.
+    const calls = () => (existsSync(ycLog) ? (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length : 0)
+    const { context, fire } = await withHook({})
+    const ELSEWHERE = "t0ken-another-window-0123456789"
+    context.storage.set(STORAGE_KEY, storedState(ELSEWHERE))
+    expect(await fire(error401)).toEqual({ retry: true, delay: 500 })
+    expect(settings(context).apiKey).toBe(ELSEWHERE)
+    expect(calls()).toBe(0)
+    expect(context.emitted.filter((e) => e.name === "auth.failed")).toEqual([])
+  })
+
+  test("a 401 after a failed attempt, with `autologin` off, starts nothing: the request is not repeated", async () => {
+    process.env.FAKE_YC_TOKEN = ""
+    const ycLog = join(temp, "yc-autologin-off.log")
+    process.env.FAKE_YC_LOG = ycLog
+    const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
+    const { context, fire } = await withHook({ autologin: false })
+    // The API refuses the stored token: another one is asked for once, and `yc` has none.
+    expect(await fire(error401)).toEqual({ retry: false })
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "failed" })
+    expect(calls()).toBe(1)
+    // From here the plugin makes no attempt of its own: the status line keeps the advice to run `/yc-auth`.
+    expect(await fire(error401)).toEqual({ retry: false })
+    expect(calls()).toBe(1)
   })
 
   test("a 401 gives up after three attempts", async () => {
@@ -1129,9 +1301,11 @@ describe("retry hook", () => {
   })
 
   test("other errors and other providers are left to OpenCode", async () => {
+    process.env.FAKE_YC_TOKEN = "t0ken-replaced-0123456789"
     const { fire } = await withHook({})
     expect(await fire({ status: 500, message: "server error" })).toEqual({ retry: false })
     expect(await fire(error401, 1, "other-provider")).toEqual({ retry: false })
+    // An error that speaks of 401 by its message alone is treated as the answer 401.
     expect(await fire({ message: "Unauthorized" })).toEqual({ retry: true, delay: 500 })
   })
 })

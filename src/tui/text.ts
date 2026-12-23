@@ -28,9 +28,18 @@ export function authWaitingMessage(profile: string | undefined, timeoutMs: numbe
   return `Sign in to Yandex Cloud (${whom}): a browser is open for you to log in. Waiting up to ${minutes} min.`
 }
 
-/** The token was refreshed; valid until the given time of day. */
-export function authSucceededMessage(expiresAt: number, timeOfDay = new Date(expiresAt).toLocaleTimeString()): string {
-  return `IAM token refreshed (valid until ${timeOfDay})`
+/**
+ * The sign-in succeeded; valid until the given time of day. The OAuth
+ * sign-in is a sign-in to Yandex AI Studio, not a token of the CLI of Yandex Cloud.
+ */
+export function authSucceededMessage(
+  expiresAt: number,
+  method: "yc" | "oauth" = "yc",
+  timeOfDay = new Date(expiresAt).toLocaleTimeString(),
+): string {
+  return method === "oauth"
+    ? `Signed in to Yandex AI Studio (the token is valid until ${timeOfDay})`
+    : `IAM token refreshed (valid until ${timeOfDay})`
 }
 
 export function limitReachedMessage(usage: UsagePercentages): string {

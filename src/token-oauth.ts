@@ -163,7 +163,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       }
       log.warn("oauth refresh rejected", { final: false, error: (err as Error).message })
       throw new TokenSourceError(
-        "Yandex AI Studio: the IAM token could not be refreshed with the refresh token. " +
+        "Yandex AI Studio: could not sign in again with the saved refresh token. " +
           "The plugin tries again later; the /yc-auth command asks now.",
         false,
         `The refresh token was not accepted: ${(err as Error).message}`,

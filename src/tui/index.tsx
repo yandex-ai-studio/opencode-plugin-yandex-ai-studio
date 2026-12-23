@@ -158,11 +158,11 @@ export default Plugin.define({
     })
 
     const stopSucceeded = auth.events.on("auth.succeeded", (event) => {
-      const data = event.data as { expiresAt: number }
+      const data = event.data as { expiresAt: number; method?: "yc" | "oauth" }
       endWaiting()
       context.ui.toast.show({
         title: "Yandex AI Studio",
-        message: authSucceededMessage(data.expiresAt),
+        message: authSucceededMessage(data.expiresAt, data.method ?? "yc"),
         variant: "success",
         duration: 3000,
       })
@@ -170,7 +170,7 @@ export default Plugin.define({
     })
 
     const stopFailed = auth.events.on("auth.failed", (event) => {
-      const data = event.data as { reason: string; timedOut: boolean }
+      const data = event.data as { reason: string; timedOut: boolean; method?: "yc" | "oauth" }
       endWaiting()
       context.ui.toast.show({
         title: "Yandex AI Studio",
@@ -178,7 +178,11 @@ export default Plugin.define({
         variant: "error",
       })
       if (data.timedOut) {
-        notify("Could not refresh the YC token", "The browser sign-in was not completed in time")
+        // The OAuth sign-in is no token of the CLI: the title speaks of the sign-in.
+        notify(
+          data.method === "oauth" ? "Could not sign in to Yandex AI Studio" : "Could not refresh the YC token",
+          "The browser sign-in was not completed in time",
+        )
       }
       toldByEvents++
       void refreshStatus()
