@@ -96,6 +96,8 @@ const cancelled = (): TokenSourceError =>
     "Yandex AI Studio: the sign-in was cancelled. To sign in run the /yc-auth command, or start opencode again.",
     true,
     "The sign-in was cancelled",
+    false,
+    true,
   )
 
 /**

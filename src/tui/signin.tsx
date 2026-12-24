@@ -1,34 +1,35 @@
 import { TextAttributes } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
-import { Show } from "solid-js"
-import { SIGN_IN_WINDOW } from "./text.js"
+import { For } from "solid-js"
+import type { Accessor } from "solid-js"
+import type { SignInStage } from "../rpc.js"
+import { signInWindowLines, SIGN_IN_WINDOW } from "./text.js"
 import { INSET } from "./window.js"
 
 /**
- * The window of attention: a browser is open for the sign-in (`yc` opened it,
- * or it is the OAuth sign-in) and the plugin waits for it.
- * It says what is waited for and how to cancel it. The texts are in
- * `text.ts`, so they can be checked without the TUI runtime; this only draws.
+ * The window of the sign-in. It follows the stage of the sign-in, which the
+ * server part keeps in the storage of the plugin (`src/signin-stage.ts`), so
+ * it shows the same thing in every window of OpenCode: a browser is open and
+ * waits for the sign-in; or the attempt failed, and the window stays with
+ * the reason until the user closes it. What is shown is decided by the
+ * stage alone (`signInWindowLines` in `text.ts`, so it can be checked
+ * without the TUI runtime); this only draws, and draws again when the stage
+ * changes.
  *
  * The window has no key of its own: `esc` in the header is the way to close
- * it, as in the other windows, and the text says that closing cancels the
- * sign-in. The window is closed by the caller when the attempt ends; closing
- * it in any other way (Esc, Ctrl+C, another window taking its place) means
- * the user cancels the sign-in, and that is told by the callback the caller
- * gave to `dialog.show`. There is no `enter` on purpose: closing the window
- * cancels the sign-in, and `enter` is pressed too easily by habit to do that.
+ * it, as in the other windows. Closing it is the user's doing in every case
+ * (Esc, Ctrl+C, another window taking its place) and means the same thing:
+ * the window is to close in every window of OpenCode, and a sign-in that
+ * was waited for is cancelled. That is told by the callback the caller gave
+ * to `dialog.show`; the window itself is closed here when the stage becomes
+ * `closed`. There is no `enter` on purpose: closing the window cancels the
+ * sign-in, and `enter` is pressed too easily by habit to do that.
  */
-export function SignInWindow(props: {
-  context: Plugin.Context
-  /** How the plugin signs in; `yc` when the server part did not say. */
-  method?: "yc" | "oauth"
-  /** The `yc` profile that is signing in; undefined without the option `profile`. */
-  profile?: string
-  /** How long the browser sign-in may take. */
-  timeoutMs: number
-}) {
+export function SignInWindow(props: { context: Plugin.Context; stage: Accessor<SignInStage | undefined> }) {
   // The theme is read on every render, so the colours follow the current one.
   const theme = () => props.context.theme
+  const colour = (tone: "base" | "muted" | "error") =>
+    tone === "base" ? theme().text.base : tone === "error" ? theme().text.feedback.error.base : theme().text.muted
   return (
     <box paddingLeft={INSET} paddingRight={INSET} paddingBottom={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={2}>
@@ -39,11 +40,7 @@ export function SignInWindow(props: {
           esc
         </text>
       </box>
-      <text fg={theme().text.base}>{props.method === "oauth" ? SIGN_IN_WINDOW.leadOauth : SIGN_IN_WINDOW.lead}</text>
-      <text fg={theme().text.muted}>{SIGN_IN_WINDOW.waiting(props.timeoutMs)}</text>
-      <Show when={props.profile !== undefined}>
-        <text fg={theme().text.muted}>{SIGN_IN_WINDOW.profile(props.profile!)}</text>
-      </Show>
+      <For each={signInWindowLines(props.stage())}>{(line) => <text fg={colour(line.tone)}>{line.text}</text>}</For>
     </box>
   )
 }

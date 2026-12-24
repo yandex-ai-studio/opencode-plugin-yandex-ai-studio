@@ -154,7 +154,7 @@ describe("refresh lock", () => {
     // Nobody was asked for a sign-in in this window: it is signed out, and
     // the asking stays with the window that holds the lock.
     expect(only.manager.phase()).toBe("signed-out")
-    expect(only.manager.asksByItself()).toBe(false)
+    expect(await only.manager.asksByItself()).toBe(false)
     expect(only.manager.isWaitingForAnother()).toBe(false)
   })
 
