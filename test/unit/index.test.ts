@@ -169,7 +169,11 @@ afterAll(() => {
   rmSync(temp, { recursive: true, force: true })
 })
 
-async function start(options: Record<string, unknown>, storage: Record<string, unknown> = {}, sessions: readonly FakeSession[] = []): Promise<FakeContext> {
+async function start(
+  options: Record<string, unknown>,
+  storage: Record<string, unknown> | Map<string, unknown> = {},
+  sessions: readonly FakeSession[] = [],
+): Promise<FakeContext> {
   // The fake `yc` unless a test asks for another one: the real `yc` must never run.
   // Yandex Cloud is not asked unless a test names the stand-in for it: the real one must never be reached.
   const context = fakeContext({ ycBin: FAKE_YC, yandexCloudEndpoint: null, ...options }, storage)
@@ -294,7 +298,8 @@ describe("setup()", () => {
     )
     await settle(context)
     expect(lastProvider(context).info).toMatchObject({ id: "my-studio", name: "My Studio" })
-    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "valid", profile: "sandbox" })
+    // The profile is not part of the state: the window of the sign-in names it while the browser is open.
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
   })
 
   test("the folder is discovered from the subscriptions when it is not configured", async () => {
@@ -489,25 +494,78 @@ describe("setup()", () => {
     await until("the fourth attempt", () => calls() >= 4)
   })
 
-  test.skipIf(!POSIX)("the method cancel stops the sign-in whose browser is open", async () => {
+  test.skipIf(!POSIX)("the stage of the window of the sign-in: the browser opened is announced, and closing the window stops the sign-in", async () => {
     // The fake `yc` opens the "browser" and waits.
     process.env.FAKE_YC_INTERACTIVE = "1"
-    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 })
-    await until("the browser", () => context.emitted.some((e) => e.name === "auth.waiting"))
-    // How long the browser sign-in may take comes with the state: the window of the interface part shows it.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", method: "yc", timeoutMs: 60_000 })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000, profile: "sandbox" })
+    // How long the browser sign-in may take, and for what profile, comes with the stage: the window of the interface part shows it.
+    await until("the browser", () => context.emitted.some((e) => e.name === "auth.stage"))
+    expect(await context.handlers.stage(undefined as never)).toEqual({ stage: "browser", method: "yc", profile: "sandbox", timeoutMs: 60_000 })
+    expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([
+      { name: "auth.stage", payload: { stage: "browser", method: "yc", profile: "sandbox", timeoutMs: 60_000 } },
+    ])
+    // The state is for the indicator in the status line alone.
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", method: "yc" })
+    // The window of /yc-debug names the stage of the window of the sign-in as the storage holds it.
+    expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "interactive", window: "browser" } })
 
-    expect(await context.handlers.cancel({} as never)).toEqual({ cancelled: true })
+    // The user closed the window: the stage says so, and the sign-in is cancelled.
+    expect(await context.handlers.close(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
     await until("the cancelled sign-in", () => context.emitted.filter((e) => e.name === "auth.failed").length > 0)
     expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
-    const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
-    expect(failure.timedOut).toBe(false)
+    expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "signed-out", window: "closed" } })
+    const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean; cancelled: boolean }
+    expect(failure).toMatchObject({ timedOut: false, cancelled: true })
     expect(failure.reason).toContain("cancelled")
+    // The record keeps saying that the user closed the window: nothing announced the closed window a second time.
+    expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "closed", method: "yc", cancelled: true })
+    expect(context.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)).toEqual(["browser", "closed"])
     expect(context.contractViolations).toEqual([])
+    // A sign-in the user stopped is no failure in the log: the reason is named, once, as information.
+    const log = await pluginLog()
+    expect(log.info.filter((line) => line.includes("the sign-in was stopped by the user; there is no token"))).toHaveLength(1)
+    expect(log.error.filter((line) => line.includes("token refresh failed"))).toEqual([])
 
-    // There is nothing left to cancel.
-    expect(await context.handlers.cancel({} as never)).toEqual({ cancelled: false })
+    // A window that is closed stays closed.
+    expect(await context.handlers.close(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
+    expect(context.emitted.filter((e) => e.name === "auth.stage")).toHaveLength(2)
   })
+
+  test.skipIf(!POSIX)("the window of the sign-in is the same in two windows of one server: closed in one, it cancels the sign-in the other window leads", async () => {
+    // The fake `yc` opens the "browser" and waits.
+    process.env.FAKE_YC_INTERACTIVE = "1"
+    // Two copies of the plugin, as OpenCode keeps one per directory; they share the storage and nothing else.
+    const shared = new Map<string, unknown>()
+    const first = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 }, shared)
+    const second = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 }, shared)
+    // One copy leads the sign-in (its `yc` holds the browser), the other waits for it under the refresh lock.
+    await until("the browser in one window", () => [first, second].filter((c) => c.emitted.some((e) => e.name === "auth.stage")).length === 1)
+    const leader = first.emitted.some((e) => e.name === "auth.stage") ? first : second
+    const waiter = leader === first ? second : first
+    expect(leader.emitted.find((e) => e.name === "auth.stage")!.payload).toEqual({ stage: "browser", method: "yc", timeoutMs: 60_000 })
+    // The stage is asked from the copy that does not lead: the answer is the same.
+    expect(await waiter.handlers.stage(undefined as never)).toEqual({ stage: "browser", method: "yc", timeoutMs: 60_000 })
+
+    // The user closes the window in the window that only waits: any copy of the plugin may answer the method.
+    expect(await waiter.handlers.close(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
+    expect(await leader.handlers.stage(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
+    expect(waiter.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)).toEqual(["closed"])
+    // The event of the bus of OpenCode reaches the copy that leads the sign-in: it cancels its `yc`.
+    leader.send("rpc.yandex-ai-studio.auth.stage", { type: "rpc.yandex-ai-studio.auth.stage", data: { stage: "closed", method: "yc", cancelled: true } })
+    await until("the cancelled sign-in", () => leader.emitted.some((e) => e.name === "auth.failed"))
+    expect(leader.emitted.find((e) => e.name === "auth.failed")!.payload).toMatchObject({ cancelled: true, timedOut: false })
+    // The window that waited for that sign-in asks for none by itself, and is told that the sign-in was cancelled.
+    await until("the window that waited is told", () => waiter.emitted.some((e) => e.name === "auth.failed"))
+    expect(waiter.emitted.find((e) => e.name === "auth.failed")!.payload).toMatchObject({
+      cancelled: true,
+      reason: expect.stringContaining("cancelled in another window of OpenCode"),
+    })
+    expect(await waiter.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
+    expect(shared.get("failed-sign-in")).toMatchObject({ browser: true, cancelled: true, browserSignIns: 1 })
+    expect(shared.get("sign-in-window")).toMatchObject({ stage: "closed", method: "yc", cancelled: true })
+    expect([leader, waiter].map((c) => c.contractViolations)).toEqual([[], []])
+    // The copy that waits for the sign-in of another window gets no token in setup(): it waits there for the first round of the listing, up to five seconds.
+  }, 20_000)
 
   test.skipIf(!POSIX)("a 401 from the listing forces a new `yc` login and retries with the fresh token", async () => {
     const stale = "t0ken-stale-0123456789-abcdef"
@@ -554,7 +612,7 @@ describe("setup()", () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER, quietTimeoutMs: 20_000, interactiveTimeoutMs: 20_000 })
     process.env.TMPDIR = temp
     expect(Date.now() - started).toBeLessThan(3_000)
-    await until("the login is announced", () => context.emitted.some((e) => e.name === "auth.waiting"))
+    await until("the login is announced", () => context.emitted.some((e) => e.name === "auth.stage" && (e.payload as { stage: string }).stage === "browser"))
     expect(lastProvider(context).models).toEqual([])
   })
 
@@ -1226,7 +1284,8 @@ describe("the debug method", () => {
       key: "present",
     })
     expect(report.options).toMatchObject({ authMethod: "oauth", oauthCallbackPort: 0 })
-    expect(context.emitted.find((event) => event.name === "auth.waiting")?.payload).toMatchObject({ method: "oauth" })
+    expect(context.emitted.find((event) => event.name === "auth.stage")?.payload).toMatchObject({ stage: "browser", method: "oauth" })
+    expect(context.emitted.find((event) => event.name === "auth.stage")?.payload).not.toHaveProperty("profile")
     // Nothing of the sign-in that is a secret is in the log.
     const saved = context.storage.get("oauth-sign-in") as { refreshToken: string }
     expect(JSON.stringify(log).includes(saved.refreshToken)).toBe(false)
@@ -1496,7 +1555,7 @@ describe("the debug method", () => {
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
     // No token, and the attempt to get one broke before the browser was asked for.
-    expect(report.token).toEqual({ state: "failed", method: "yc", refreshing: false, error: expect.stringContaining("no-yc-here") })
+    expect(report.token).toEqual({ state: "failed", method: "yc", refreshing: false, window: "closed", error: expect.stringContaining("no-yc-here") })
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
     expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })

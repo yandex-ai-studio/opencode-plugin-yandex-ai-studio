@@ -57,12 +57,13 @@ describe("the interface part of the plugin", () => {
   })
 
   describe("sign-in through the browser", () => {
-    test("waiting brings a warning, a notification, and the indicator in the footer", async () => {
-      fake.emit("auth.waiting", { profile: "default", timeoutMs: fiveMinutes })
+    /** The server part announces the browser: it is open for the sign-in of `yc`. */
+    const browser = (changes: Record<string, unknown> = {}) => fake.emit("auth.stage", { stage: "browser", method: "yc", timeoutMs: fiveMinutes, ...changes })
 
-      expect(fake.toasts).toEqual([
-        { title: TITLE, message: authWaitingMessage("default", fiveMinutes), variant: "warning" },
-      ])
+    test("waiting brings a warning, a notification, and the indicator in the footer", async () => {
+      browser({ profile: "default" })
+
+      expect(fake.toasts).toEqual([{ title: TITLE, message: authWaitingMessage("default", fiveMinutes), variant: "warning" }])
       expect(fake.notifications).toEqual([
         {
           title: "OpenCode is waiting for a sign-in to Yandex Cloud",
@@ -74,17 +75,15 @@ describe("the interface part of the plugin", () => {
     })
 
     test("without the profile option the message does not name one", () => {
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+      browser()
 
       expect(fake.toasts[0]?.message).toBe(authWaitingMessage(undefined, fiveMinutes))
     })
 
     test("the OAuth sign-in is named in its warning and its notification; it has no profile", () => {
-      fake.emit("auth.waiting", { method: "oauth", timeoutMs: fiveMinutes })
+      browser({ method: "oauth" })
 
-      expect(fake.toasts).toEqual([
-        { title: TITLE, message: authWaitingMessage(undefined, fiveMinutes, "oauth"), variant: "warning" },
-      ])
+      expect(fake.toasts).toEqual([{ title: TITLE, message: authWaitingMessage(undefined, fiveMinutes, "oauth"), variant: "warning" }])
       expect(fake.notifications).toEqual([
         {
           title: "OpenCode is waiting for a sign-in to Yandex Cloud",
@@ -99,7 +98,7 @@ describe("the interface part of the plugin", () => {
       let state = "valid"
       let quota: unknown = { planType: "pro", primaryPercent: 40, secondaryPercent: 10 }
       const asked = { status: 0, usage: 0 }
-            await restart({
+      await restart({
         status: () => {
           asked.status++
           return { state }
@@ -123,10 +122,13 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toEqual([])
     })
 
-    test("the sign-in succeeded: a success message for three seconds, and the indicator is gone", async () => {
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    test("the sign-in succeeded: the window closes, a success message stays for three seconds, and the indicator is gone", async () => {
+      browser()
+      // The stage closes the window in every window of OpenCode; the event of the success follows.
+      fake.emit("auth.stage", { stage: "closed", method: "yc" })
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
 
+      expect(fake.dialogOpen()).toBe(false)
       expect(fake.toasts[1]).toEqual({
         title: TITLE,
         message: authSucceededMessage(EXPIRES_AT),
@@ -136,17 +138,39 @@ describe("the interface part of the plugin", () => {
       expect(await fake.promptFooter()).toBe("")
     })
 
-    test("the sign-in failed: an error message, and the indicator is gone", async () => {
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
-      fake.emit("auth.failed", { profile: "default", reason: "The sign-in window was closed", timedOut: false })
+    test("the sign-in failed while the window was open: the window stays with the reason, and no toast repeats it", async () => {
+      browser({ profile: "default" })
+      // The stage with the reason comes first; the event of the failure follows.
+      fake.emit("auth.stage", { stage: "error", method: "yc", reason: "The sign-in window was closed", timedOut: false })
+      fake.emit("auth.failed", { reason: "The sign-in window was closed", timedOut: false, cancelled: false })
 
-      expect(fake.toasts[1]).toEqual({ title: TITLE, message: "The sign-in window was closed", variant: "error" })
+      expect(fake.dialogOpen()).toBe(true)
+      // Only the warning about the browser.
+      expect(fake.toasts).toHaveLength(1)
+      expect(fake.notifications).toHaveLength(1)
+      expect(await fake.promptFooter()).toBe("")
+    })
+
+    test("the sign-in failed while no window was open: an error message, as before", () => {
+      // A failure before the browser opened (here: no `yc`) leaves the window closed.
+      fake.emit("auth.failed", { reason: "yc is not installed", timedOut: false, cancelled: false })
+
+      expect(fake.toasts).toEqual([{ title: TITLE, message: "yc is not installed", variant: "error" }])
+    })
+
+    test("the user stopped the sign-in (the window was closed in some window of OpenCode): there is nothing to report", async () => {
+      browser()
+      fake.emit("auth.stage", { stage: "closed", method: "yc", cancelled: true })
+      fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false, cancelled: true })
+
+      expect(fake.dialogOpen()).toBe(false)
+      expect(fake.toasts).toHaveLength(1)
       expect(fake.notifications).toHaveLength(1)
       expect(await fake.promptFooter()).toBe("")
     })
 
     test("a sign-in that ran out of time also brings a notification", () => {
-      fake.emit("auth.failed", { reason: "Timed out", timedOut: true })
+      fake.emit("auth.failed", { reason: "Timed out", timedOut: true, cancelled: false })
 
       expect(fake.notifications).toEqual([
         {
@@ -158,7 +182,7 @@ describe("the interface part of the plugin", () => {
     })
 
     test("with the OAuth sign-in the notification speaks of the sign-in, not of the token of the CLI", () => {
-      fake.emit("auth.failed", { reason: "Timed out", timedOut: true, method: "oauth" })
+      fake.emit("auth.failed", { reason: "Timed out", timedOut: true, method: "oauth", cancelled: false })
 
       expect(fake.notifications).toEqual([
         {
@@ -171,47 +195,58 @@ describe("the interface part of the plugin", () => {
 
     test("while the sign-in is waited for, the indicator keeps its place over the quota", async () => {
       fake.emit("usage.updated", { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false })
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+      browser()
 
       expect(await fake.promptFooter()).toBe("YC[AUTH…]")
     })
   })
 
-  describe("the window of attention", () => {
-    /** Counts the asks of the interface part to cancel the sign-in. */
-    const cancels = () => {
+  describe("the window of the sign-in", () => {
+    /** The server part announces the browser: it is open for the sign-in of `yc`. */
+    const browser = (changes: Record<string, unknown> = {}) => fake.emit("auth.stage", { stage: "browser", method: "yc", timeoutMs: fiveMinutes, ...changes })
+    /**
+     * Counts the asks of the interface part to close the window in every
+     * window of OpenCode (the user closed it here), and answers them as the
+     * server part does: with the stage afterwards.
+     */
+    const closes = (answer: Record<string, unknown> = { stage: "closed", method: "yc", cancelled: true }) => {
       let asked = 0
-      fake.answers.cancel = () => {
+      fake.answers.close = () => {
         asked++
-        return { cancelled: true }
+        return answer
       }
       return () => asked
     }
 
-    test("the event about the browser opens the window, and the end of the attempt closes it without a cancel", async () => {
-      const asked = cancels()
-      fake.emit("auth.waiting", { profile: "default", timeoutMs: fiveMinutes })
+    test("the event about the browser opens the window, and the end of the attempt closes it; the server part is not asked to close it", async () => {
+      const asked = closes()
+      browser({ profile: "default" })
       expect(fake.dialogOpen()).toBe(true)
       expect(fake.dialogSize()).toBe("medium")
 
-      // The sign-in succeeded: the window is closed by the part itself, and that is not a cancel.
-      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      // The sign-in succeeded: the stage closes the window in every window of OpenCode.
+      fake.emit("auth.stage", { stage: "closed", method: "yc" })
       expect(fake.dialogOpen()).toBe(false)
       expect(asked()).toBe(0)
     })
 
-    test("a failed attempt closes the window without a cancel as well", () => {
-      const asked = cancels()
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
-      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true })
-
-      expect(fake.dialogOpen()).toBe(false)
+    test("a failed attempt leaves the window open with the reason, until the user closes it", () => {
+      const asked = closes({ stage: "closed", method: "yc" })
+      browser()
+      fake.emit("auth.stage", { stage: "error", method: "yc", reason: "The browser sign-in was not completed", timedOut: true })
+      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true, cancelled: false })
+      expect(fake.dialogOpen()).toBe(true)
       expect(asked()).toBe(0)
+
+      // The user closes the window: the server part is told, and the stage closes it everywhere.
+      fake.closeDialog()
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(1)
     })
 
-    test("Esc closes the window, and that cancels the sign-in", () => {
-      const asked = cancels()
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    test("Esc closes the window, and that is told to the server part: the window closes in every window of OpenCode, cancelling the sign-in", () => {
+      const asked = closes()
+      browser()
 
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
@@ -220,20 +255,20 @@ describe("the interface part of the plugin", () => {
 
     test("the window of the OAuth sign-in says that a browser is open, and names no profile", async () => {
       await restart({}, { drawDialogs: true })
-      fake.emit("auth.waiting", { method: "oauth", timeoutMs: fiveMinutes })
+      browser({ method: "oauth" })
 
       const text = (await fake.dialogText()).join("\n")
       expect(text).toContain("Yandex AI Studio: sign-in")
       expect(text).toContain("A browser is open for you to sign in to Yandex AI Studio.")
-      expect(text).not.toContain("yc opened")
-      expect(text).not.toContain("Profile:")
+      expect(text.includes("yc opened")).toBe(false)
+      expect(text.includes("Profile:")).toBe(false)
     })
 
     test("the window says what is waited for and how to cancel it, and has no key of its own", async () => {
       // The window is drawn, as in OpenCode: its key is registered when the window starts.
       await restart({}, { drawDialogs: true })
-      const asked = cancels()
-      fake.emit("auth.waiting", { profile: "sandbox", timeoutMs: fiveMinutes })
+      const asked = closes()
+      browser({ profile: "sandbox" })
 
       const text = (await fake.dialogText()).join("\n")
       expect(text).toContain("Yandex AI Studio: sign-in")
@@ -253,32 +288,58 @@ describe("the interface part of the plugin", () => {
       expect(asked()).toBe(0)
     })
 
-    test("the window is open from the start when the sign-in is already waited for", async () => {
-      await restart({ status: () => ({ state: "interactive", profile: "default", timeoutMs: fiveMinutes }) })
+    test("the window with the reason of a failure says what happened and how to go on", async () => {
+      await restart({}, { drawDialogs: true })
+      browser()
+      fake.emit("auth.stage", { stage: "error", method: "yc", reason: "yc is not installed", timedOut: false })
 
+      const text = (await fake.dialogText()).join("\n")
+      expect(text).toContain("Yandex AI Studio: sign-in")
+      expect(text).toContain("The sign-in did not happen.")
+      expect(text).toContain("yc is not installed")
+      expect(text).toContain("Close this window to go on. To sign in, run /yc-auth.")
+      // The way to close the window is named once, in the header, as in the other windows.
+      expect(text.split("\n")[0]).toMatch(/sign-in\s+esc$/)
       expect(fake.dialogOpen()).toBe(true)
     })
 
-    test("once the part is stopped, the window is closed and nothing is cancelled", () => {
-      const asked = cancels()
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    test("the window is open from the start when the sign-in is already waited for, and nothing is told again", async () => {
+      await restart({ stage: () => ({ stage: "browser", method: "yc", profile: "default", timeoutMs: fiveMinutes }) })
+
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.toasts).toEqual([])
+      expect(fake.notifications).toEqual([])
+    })
+
+    test("the window with the reason of a failure is open from the start too", async () => {
+      // A window of OpenCode that opened while another one showed the reason of a failure.
+      await restart({ stage: () => ({ stage: "error", method: "yc", reason: "yc is not installed", timedOut: false }) })
+
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.toasts).toEqual([])
+    })
+
+    test("once the part is stopped, the window is closed here, and the server part is not asked to close it elsewhere", () => {
+      const asked = closes()
+      browser()
 
       stop()
       expect(fake.dialogOpen()).toBe(false)
       expect(asked()).toBe(0)
     })
 
-    test("another window taking its place cancels the sign-in and stays open", () => {
-      const asked = cancels()
-      fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    test("another window taking its place closes the window of the sign-in everywhere and stays open", () => {
+      const asked = closes()
+      browser()
 
       // For example `/yc-debug` opened from the palette of commands.
       fake.ctx().ui.dialog.show(() => null, undefined)
       expect(asked()).toBe(1)
       expect(fake.dialogOpen()).toBe(true)
 
-      // The answer of the server part about the cancelled attempt does not close that window.
-      fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false })
+      // The answer of the server part about the closed window does not close that window.
+      fake.emit("auth.stage", { stage: "closed", method: "yc", cancelled: true })
+      fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false, cancelled: true })
       expect(fake.dialogOpen()).toBe(true)
       expect(asked()).toBe(1)
     })
@@ -418,7 +479,7 @@ describe("the interface part of the plugin", () => {
 
       // The other state has its own sentence, and a sign-in takes the line away.
       change("failed")
-      fake.emit("auth.failed", { reason: "yc is not installed", timedOut: false })
+      fake.emit("auth.failed", { reason: "yc is not installed", timedOut: false, cancelled: false })
       expect(await fake.slotText("home.footer")).toMatch(/^ +Yandex AI Studio could not get a token\. Run \/yc-auth to try again\. *$/)
       change("valid")
       fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
@@ -442,7 +503,7 @@ describe("the interface part of the plugin", () => {
       await Bun.sleep(50)
       const before = fake.toasts.length
 
-      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true })
+      fake.emit("auth.failed", { reason: "The browser sign-in was not completed", timedOut: true, cancelled: false })
       await Bun.sleep(50)
       expect(fake.toasts.slice(before)).toEqual([
         { title: TITLE, message: "The browser sign-in was not completed", variant: "error" },
@@ -527,7 +588,7 @@ describe("the interface part of the plugin", () => {
   test("once the part is stopped, the events of the server part show nothing", async () => {
     stop()
 
-    fake.emit("auth.waiting", { timeoutMs: fiveMinutes })
+    fake.emit("auth.stage", { stage: "browser", method: "yc", timeoutMs: fiveMinutes })
     quota(100, { limitReached: true })
     expect(fake.toasts).toEqual([])
     expect(await fake.promptFooter()).toBe("")

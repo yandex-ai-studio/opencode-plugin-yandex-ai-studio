@@ -1,9 +1,12 @@
 import type { TokenEvent, TokenManagerHost, TokenState } from "../../../src/token.js"
+import type { StoredSignInStage } from "../../../src/signin-stage.js"
 
 /** The marks that the instances of the plugin leave each other, as a mutable object (see `TokenMarks` in `src/token.ts`). */
 export interface SharedMarks {
   signedOutAt?: number
-  failedAttempt?: { at: number; browser: boolean }
+  failedAttempt?: { at: number; browser: boolean; cancelled?: boolean; browserSignIns?: number }
+  /** The stage of the window of the sign-in as the storage holds it. */
+  window?: StoredSignInStage
 }
 
 export interface FakeHost {
@@ -39,10 +42,25 @@ export function fakeHost(store = new Map<string, TokenState>(), marks: SharedMar
       // The mark comes first, as in the storage of the plugin: a reader never sees neither a token nor a mark.
       marks.signedOutAt = Date.now()
       store.delete("iam-token")
+      // The sign-out begins the count of the browser sign-ins again.
+      delete marks.failedAttempt
     },
-    marks: async () => (marks.failedAttempt !== undefined ? { ...marks, failedAttempt: { ...marks.failedAttempt } } : { ...marks }),
-    attemptFailed: async (browser) => {
-      marks.failedAttempt = { at: Date.now(), browser }
+    marks: async () => {
+      const failed = marks.failedAttempt
+      return {
+        ...marks,
+        ...(failed !== undefined ? { failedAttempt: { ...failed } } : {}),
+        ...(marks.window !== undefined ? { window: { ...marks.window } } : {}),
+      }
+    },
+    attemptFailed: async (browser, cancelled) => {
+      // The count of the storage: only a browser sign-in adds to it.
+      const browserSignIns = (marks.failedAttempt?.browserSignIns ?? 0) + (browser ? 1 : 0)
+      marks.failedAttempt = { at: Date.now(), browser, ...(cancelled ? { cancelled: true } : {}), browserSignIns }
+      return browserSignIns
+    },
+    attemptsForgotten: async () => {
+      delete marks.failedAttempt
     },
     emit: async (event) => {
       events.push(event)

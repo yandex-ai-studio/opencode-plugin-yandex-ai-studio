@@ -3,6 +3,7 @@ import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
+import type { StoredSignInStage } from "./signin-stage.js"
 import { createYcTokenSource } from "./token-yc.js"
 import { TokenSourceError, type SignOutResult, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 
@@ -70,7 +71,7 @@ function isProcessAlive(pid: number): boolean {
 export type TokenEvent =
   | { type: "auth.waiting"; profile?: string; method?: "yc" | "oauth"; timeoutMs: number }
   | { type: "auth.succeeded"; profile?: string; method?: "yc" | "oauth"; expiresAt: number }
-  | { type: "auth.failed"; profile?: string; method?: "yc" | "oauth"; reason: string; timedOut: boolean }
+  | { type: "auth.failed"; profile?: string; method?: "yc" | "oauth"; reason: string; timedOut: boolean; cancelled: boolean }
 
 /**
  * What became of the last attempt to get a token, once the plugin has stopped
@@ -101,20 +102,47 @@ export interface TokenMarks {
   readonly signedOutAt?: number
   /**
    * The last attempt of an instance of the plugin that ended without a
-   * token: when, in ms, and whether that attempt had opened the browser.
+   * token: when, in ms; whether that attempt had opened the browser; and,
+   * when it had, how many browser sign-ins in a row ended without a sign-in
+   * up to this one (`browserSignIns`, in every window of OpenCode alike) and
+   * whether the user stopped it (`cancelled`).
    */
-  readonly failedAttempt?: { readonly at: number; readonly browser: boolean }
+  readonly failedAttempt?: {
+    readonly at: number
+    readonly browser: boolean
+    readonly cancelled?: boolean
+    readonly browserSignIns?: number
+  }
+  /**
+   * The stage of the window of the sign-in as the storage holds it (see
+   * `src/signin-stage.ts`). The window is closed by the user in any window
+   * of OpenCode: the copy whose browser is open for the sign-in learns of it
+   * from here and cancels the sign-in.
+   */
+  readonly window?: StoredSignInStage
 }
 
 /**
  * How many browser sign-ins in a row may end without a sign-in before the
  * plugin stops asking by itself, even with `autologin` on. Only attempts
  * that opened the browser are counted: they are the ones that bother the
- * user. The count lives in memory, so a new start of OpenCode begins again.
+ * user. The count is shared by every window of OpenCode (it lives in the
+ * storage of the plugin, see `TokenMarks`): a window that is opened later
+ * asks for no sign-in by itself because of the failures of the others.
+ * A sign-in, the command `/yc-auth` and a new start of OpenCode begin the
+ * count again.
  */
 export const SIGN_IN_ATTEMPTS_LIMIT = 3
 
-/** How often a window whose browser is open for the sign-in looks whether the user signed out in another window, in ms. */
+/** What comes after the count of the browser sign-ins that is full: how to go on. */
+const ASK_AGAIN = "Run the /yc-auth command, or start opencode again."
+const LIMIT_REACHED = `The browser sign-in did not end in a sign-in ${SIGN_IN_ATTEMPTS_LIMIT} times in a row: the plugin will not ask for a sign-in by itself again. ${ASK_AGAIN}`
+
+/**
+ * How often a copy whose browser is open for the sign-in looks whether the
+ * user signed out in another window of OpenCode or closed the window of the
+ * sign-in there, in ms.
+ */
 export const SIGN_OUT_WATCH_MS = 1_000
 
 /** The plugin does not ask for a sign-in by itself: `/yc-auth` or a new start of OpenCode starts a new attempt. */
@@ -134,6 +162,13 @@ const NOT_COMPLETED_ELSEWHERE =
 const SIGNED_OUT_ELSEWHERE =
   "Yandex AI Studio: signed out in another window of OpenCode. To sign in run the /yc-auth command, or start opencode again."
 
+/** The window of the sign-in was closed in another window of OpenCode while this one waited for that sign-in: nobody asks for one here. */
+const CANCELLED_ELSEWHERE =
+  "Yandex AI Studio: the sign-in was cancelled in another window of OpenCode. To sign in run the /yc-auth command, or start opencode again."
+
+/** The browser sign-ins of every window of OpenCode ended without a sign-in, and this instance took no part in them. */
+const LIMIT_ELSEWHERE = `Yandex AI Studio: ${LIMIT_REACHED}`
+
 /** The text as one finished sentence, so that another one can follow it. */
 function sentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`
@@ -146,9 +181,20 @@ function sentence(text: string): string {
  * ask for nothing by themselves, or each of them would open a browser of its
  * own for the same sign-in.
  */
-function signInFailedElsewhere(marks: TokenMarks | undefined, since: number): boolean {
+function signInFailedElsewhere(marks: TokenMarks | undefined, since: number): { readonly cancelled: boolean } | undefined {
   const failed = marks?.failedAttempt
-  return failed !== undefined && failed.browser && failed.at >= since
+  if (failed === undefined || !failed.browser || failed.at < since) return undefined
+  return { cancelled: failed.cancelled === true }
+}
+
+/**
+ * The user closed the window of the sign-in in another window of OpenCode
+ * since `since` (in ms): the sign-in this copy waits for in its browser is
+ * cancelled.
+ */
+function windowClosedSince(marks: TokenMarks | undefined, since: number): boolean {
+  const stage = marks?.window
+  return stage !== undefined && stage.stage === "closed" && stage.cancelled === true && stage.at >= since
 }
 
 /**
@@ -235,9 +281,16 @@ export interface TokenManagerHost {
   marks?(): Promise<TokenMarks>
   /**
    * The attempt that held the refresh lock ended without a token. The other
-   * instances learn of it through this (see `TokenMarks`).
+   * instances learn of it through this (see `TokenMarks`). Answers with the
+   * number of browser sign-ins in a row that ended without a sign-in, this
+   * one included; `undefined` when the host keeps no marks.
    */
-  attemptFailed?(browser: boolean): Promise<void>
+  attemptFailed?(browser: boolean, cancelled: boolean): Promise<number | undefined>
+  /**
+   * The user asked for a sign-in (`force()`): the count of the browser
+   * sign-ins in a row starts again, in every window of OpenCode.
+   */
+  attemptsForgotten?(): Promise<void>
   /** Emit a lifecycle event (RPC events, logs, ...). */
   emit(event: TokenEvent): Promise<void> | void
   /**
@@ -295,11 +348,6 @@ export class TokenManager {
    * It lives in memory on purpose: a new start tries to sign in again.
    */
   private stopped: SignInFailure | undefined
-  /**
-   * Browser sign-ins in a row that ended without a sign-in. Once there are
-   * `SIGN_IN_ATTEMPTS_LIMIT`, the plugin asks no more by itself.
-   */
-  private browserFailures = 0
   /** True while the running attempt has its browser open. */
   private browserOpen = false
   /**
@@ -393,12 +441,12 @@ export class TokenManager {
    * Once an attempt has failed without a token, this starts another one only
    * while the plugin asks for a sign-in by itself (`autologin` is on and
    * fewer than `SIGN_IN_ATTEMPTS_LIMIT` browser sign-ins in a row ended
-   * without one). Otherwise it throws `SignInStoppedError`, and only
-   * `force()` starts a new attempt.
+   * without one, in every window of OpenCode). Otherwise it throws
+   * `SignInStoppedError`, and only `force()` starts a new attempt.
    */
   async ensure(): Promise<TokenState> {
     if (this.isValid()) return this.state!
-    if (this.signedOut || (this.stopped !== undefined && !this.asksByItself())) return this.pickUpOrStop()
+    if (this.signedOut) return this.pickUpOrStop()
     this.inflight ??= this.doEnsure().finally(() => {
       this.inflight = undefined
     })
@@ -435,7 +483,7 @@ export class TokenManager {
     this.stopped = undefined
     this.signedOut = false
     this.handedOver = false
-    this.browserFailures = 0
+    await this.host.attemptsForgotten?.().catch(() => {})
     // The token that is being replaced — the one this window had, or the one
     // in the storage — must not come back while the forced attempt waits for
     // the lock of another window: it may be the very token the API has just
@@ -471,13 +519,29 @@ export class TokenManager {
     // Without a sign-in that the plugin may ask for by itself, the answer 401
     // is only a consequence of having no token: a token of another window is
     // taken when there is one, and otherwise the answer is the refusal.
-    if (this.signedOut || (this.stopped !== undefined && !this.asksByItself())) return this.pickUpOrStop()
     return this.ensure()
   }
 
-  /** Whether the plugin goes on asking for a sign-in by itself after a failed attempt. */
-  asksByItself(): boolean {
-    return this.autologin && !this.handedOver && this.browserFailures < SIGN_IN_ATTEMPTS_LIMIT
+  /**
+   * Whether a background cause (the periodic check, an answer 401) may start
+   * an attempt now. The plugin asks by itself while `autologin` is on and
+   * fewer than `SIGN_IN_ATTEMPTS_LIMIT` browser sign-ins in a row ended
+   * without a sign-in — counted in every window of OpenCode, for the count
+   * is shared. An instance that did not fail itself asks for the first time
+   * whatever `autologin` says, like a new start of OpenCode. The count is
+   * read from the storage of the plugin, so the answer asks for it.
+   */
+  async asksByItself(): Promise<boolean> {
+    // A browser sign-in of another window that ended without a sign-in while
+    // this window waited for it: the asking stays with the window that asked.
+    if (this.handedOver) return false
+    const signIns = (await this.host.marks?.().catch(() => undefined))?.failedAttempt?.browserSignIns ?? 0
+    if (signIns < SIGN_IN_ATTEMPTS_LIMIT) return this.stopped === undefined || this.autologin
+    // The windows of OpenCode asked `SIGN_IN_ATTEMPTS_LIMIT` times in a row,
+    // and nobody signed in. An instance that failed by itself keeps its own
+    // reason; it says the same.
+    this.stopped ??= { kind: "signed-out", reason: LIMIT_ELSEWHERE }
+    return false
   }
 
   /**
@@ -498,8 +562,7 @@ export class TokenManager {
   cancel(): boolean {
     if (this.inflight === undefined) return false
     if (this.browserOpen && this.cancelOpen !== undefined) {
-      this.cancelOpen()
-      this.host.log.info("the browser sign-in was cancelled by the user")
+      this.stopBrowser("the browser sign-in was cancelled by the user")
       return true
     }
     if (this.waitingElsewhere) {
@@ -508,6 +571,25 @@ export class TokenManager {
       return true
     }
     return false
+  }
+
+  /**
+   * The user closed the window of the sign-in in another window of OpenCode.
+   * The sign-in this instance leads — its browser is open — is cancelled,
+   * like by `cancel()`; the attempt reports itself as cancelled. An attempt
+   * that only waits for another instance goes on waiting: under the lock it
+   * reads what became of the sign-in it waited for, and asks for none.
+   */
+  windowClosedElsewhere(): void {
+    if (this.browserOpen) this.stopBrowser("the window of the sign-in was closed in another window of OpenCode: the browser sign-in is cancelled")
+  }
+
+  /** Stops the sign-in whose browser is open, once; from here the attempt is the source's to end. */
+  private stopBrowser(what: string): void {
+    const stop = this.cancelOpen
+    this.cancelOpen = undefined
+    this.host.log.info(what)
+    stop?.()
   }
 
   /**
@@ -542,7 +624,6 @@ export class TokenManager {
     const token = known ?? (await this.host.load().catch(() => undefined))?.token
     this.state = undefined
     this.lastError = undefined
-    this.browserFailures = 0
     this.rejected = undefined
     // Again, in case an attempt of this window that just ended saved a token.
     await this.host.remove()
@@ -564,11 +645,6 @@ export class TokenManager {
     if (this.stopped !== undefined) return this.stopped.kind
     if (!this.isExpired()) return "valid"
     return this.state === undefined ? "missing" : "expired"
-  }
-
-  /** How long the browser sign-in may take, in ms; for the window of the interface part. */
-  signInTimeoutMs(): number {
-    return this.interactiveTimeoutMs
   }
 
   /** What the source knows about its way of signing in; nothing to show for `yc`. */
@@ -663,7 +739,6 @@ export class TokenManager {
     this.signedOut = false
     this.handedOver = false
     this.lastError = undefined
-    this.browserFailures = 0
     this.rejected = undefined
     if (from === "storage") {
       this.host.log.debug("token loaded from the storage", { expiresAt: stored.expiresAt })
@@ -703,6 +778,9 @@ export class TokenManager {
     this.askHere = false
     const skipStorage = this.ignoreStorage
     this.ignoreStorage = false
+    // A background cause asks for a sign-in only while the plugin may by
+    // itself (see `asksByItself()`); the user's `/yc-auth` (`force()`) always does.
+    if (!skipStorage && !(await this.asksByItself())) return this.pickUpOrStop()
     // The token a forced refresh replaces is not taken from the storage during this attempt.
     const replaced = this.replaced
     this.replaced = undefined
@@ -766,19 +844,24 @@ export class TokenManager {
     let stop: { failure: SignInFailure; signedOut?: boolean; handedOver?: boolean } | undefined
     // The user signed out in another window while the browser of this one was open for the sign-in.
     let signedOutElsewhere = false
+    // When the browser of this window opened for the sign-in; a window of the sign-in closed before is not about this attempt.
+    let openedAt = 0
     // While the browser of this window is open for the sign-in, it is looked
-    // whether the user signed out in another window: then the sign-in ends
-    // here too, and the window that signed out does not come back to a
-    // sign-in made by a browser tab it meant to get rid of.
+    // whether the user signed out in another window, or closed the window
+    // of the sign-in there: then the sign-in ends here too, and the window
+    // that did it does not come back to a sign-in it meant to get rid of.
     const signOutWatch = this.host.marks
       ? setInterval(() => {
           if (!this.browserOpen) return
           void this.host
             .marks!()
             .then((marks) => {
-              if (this.browserOpen && this.signOutOfAnotherWindow(marks)) {
+              if (!this.browserOpen) return
+              if (this.signOutOfAnotherWindow(marks)) {
                 signedOutElsewhere = true
-                this.cancelOpen?.()
+                this.stopBrowser("signed out in another window of OpenCode while the browser sign-in was waited for: the sign-in is cancelled")
+              } else if (windowClosedSince(marks, openedAt)) {
+                this.windowClosedElsewhere()
               }
             })
             .catch(() => {})
@@ -811,14 +894,18 @@ export class TokenManager {
       // the limit), and the windows that only waited would otherwise open
       // one browser after another for the same sign-in. The user's `/yc-auth`
       // is the exception: it asks here.
-      if (this.waitedForAnother && !skipStorage && !this.askHere && signInFailedElsewhere(marks, waitedFrom)) {
-        stop = { failure: { kind: "signed-out", reason: NOT_COMPLETED_ELSEWHERE }, handedOver: true }
-        throw new TokenSourceError(NOT_COMPLETED_ELSEWHERE, false, undefined, true)
+      const failedElsewhere = this.waitedForAnother && !skipStorage && !this.askHere ? signInFailedElsewhere(marks, waitedFrom) : undefined
+      if (failedElsewhere !== undefined) {
+        // The sign-in was cancelled (the window was closed) or simply not completed in the other window.
+        const reason = failedElsewhere.cancelled ? CANCELLED_ELSEWHERE : NOT_COMPLETED_ELSEWHERE
+        stop = { failure: { kind: "signed-out", reason }, handedOver: true }
+        throw new TokenSourceError(reason, false, undefined, !failedElsewhere.cancelled, failedElsewhere.cancelled)
       }
       this.askHere = false
       const token = await this.source.acquire({
         browserOpen: (stop) => {
           this.browserOpen = true
+          openedAt = Date.now()
           // From here the user may cancel the sign-in: the window of the
           // interface part stops the attempt through this.
           this.cancelOpen = stop
@@ -836,7 +923,6 @@ export class TokenManager {
       await this.host.save(this.state)
       this.lastError = undefined
       this.stopped = undefined
-      this.browserFailures = 0
       this.rejected = undefined
       this.host.log.info("token refreshed", {
         expiresAt: this.state.expiresAt,
@@ -889,6 +975,9 @@ export class TokenManager {
   ): Promise<never> {
     const stored = await this.storedUsable()
     const usable = this.isValid(stored) ? stored : undefined
+    // Whether the user stopped the sign-in (see `TokenSourceError.cancelled`): the window of the sign-in was closed, the browser said so, or the user signed out.
+    const cancelled = err instanceof TokenSourceError && err.cancelled
+    let signIns: number | undefined
     if (usable) {
       // A forced refresh discarded the token and failed: take the saved one back.
       this.state ??= usable
@@ -900,27 +989,29 @@ export class TokenManager {
       // Only a browser sign-in counts: an attempt that broke before the
       // browser did not ask the user for anything.
       const interactive = err instanceof TokenSourceError && err.interactive
-      if (interactive) this.browserFailures++
+      // The other windows learn of the attempt before this one lets the lock
+      // go (they read the marks under the lock). The answer is how many
+      // browser sign-ins in a row ended without a sign-in, in every window
+      // of OpenCode alike.
+      signIns = (await this.host.attemptFailed?.(interactive, cancelled).catch(() => undefined)) ?? 0
       this.stopped = {
         kind: interactive ? "signed-out" : "failed",
         reason:
           // With `autologin` on, only the count can make the plugin stop
           // asking by itself: then the reason says how to try again.
-          interactive && this.autologin && !this.asksByItself()
-            ? `${sentence(err.detail)} The browser sign-in did not end in a sign-in ${SIGN_IN_ATTEMPTS_LIMIT} times in a row: the plugin will not ask for a sign-in by itself again. Run the /yc-auth command, or start opencode again.`
+          interactive && this.autologin && signIns >= SIGN_IN_ATTEMPTS_LIMIT
+            ? `${sentence(err.detail)} ${LIMIT_REACHED}`
             : err instanceof TokenSourceError
               ? err.detail
               : err.message,
       }
-      // The other windows learn of the attempt before this one lets the lock
-      // go (they read the marks under the lock).
-      await this.host.attemptFailed?.(interactive).catch(() => {})
     }
     this.lastError = err
     this.attemptOver = true
     this.host.log.warn(usable ? "token refresh failed; the previous token is kept" : "sign-in attempt failed", {
       state: this.stopped?.kind ?? "valid",
-      browserSignIns: this.browserFailures,
+      ...(signIns !== undefined ? { browserSignIns: signIns } : {}),
+      cancelled,
       error: err.message,
     })
     void this.host.emit({
@@ -929,6 +1020,7 @@ export class TokenManager {
       // The reason the state names: when nobody was asked for a sign-in in this window, it is not the error of the attempt.
       reason: stop?.failure.reason ?? err.message,
       timedOut: err instanceof TokenSourceError && err.timedOut,
+      cancelled,
     })
     throw err
   }

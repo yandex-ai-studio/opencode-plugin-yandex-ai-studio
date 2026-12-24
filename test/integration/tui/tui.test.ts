@@ -544,20 +544,30 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(column(advice!)).toBe(column(title!))
   }, TIMEOUT)
 
-  test("a browser sign-in that is not completed in time leaves the advice to sign in", async () => {
+  test("a browser sign-in that is not completed in time leaves the window with the reason; the advice to sign in follows when the window is closed", async () => {
     // The fake `yc` opens the "browser" and waits; the plugin gives up after 4 seconds.
     box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, interactiveTimeoutMs: 4_000 })
     tui = startTui(box.env({ FAKE_YC_INTERACTIVE: "1" }), box.dir)
-    // The event about the browser may be sent before the interface part runs, so
-    // the indicator of waiting is not looked for; the state after it is.
-    await tui.waitFor("YC[SIGN IN]", 40_000)
+    // The attempt failed while the window was open: the window stays with the reason, until the user closes it.
+    const window = await tui.waitFor("The sign-in did not happen.", 40_000)
+    expect(window.some((text) => text.includes("Close this window to go on. To sign in, run /yc-auth."))).toBe(true)
+    expect(window.some((text) => /sign-in\s+esc$/.test(text))).toBe(true)
 
-    // On the home screen the indicator is on the screen once: under the prompt input.
-    expect(tui.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
+    // The browser is no longer waited for: the indicator under the prompt input asks to sign in.
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
+    expect(tui.lines().some((text) => text.includes("YC[SIGN IN]"))).toBe(true)
+
+    // The user closes the window. (The indicator under the prompt input asks to sign in already while the window
+    // is open: what is waited for is the window going away.)
+    tui.write("\x1b")
+    for (let i = 0; i < 400 && tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in")); i++) await Bun.sleep(100)
+    // The window is gone, and the indicator is on the screen once: under the prompt input.
+    expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+    expect(tui.lines().some((text) => text.includes("The sign-in did not happen."))).toBe(false)
+    expect(tui.lines().filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(1)
   }, TIMEOUT)
 
-  test("the window of attention is open while the browser waits; enter does nothing, Esc closes it and cancels the sign-in", async () => {
+  test("the window of the sign-in is open while the browser waits; enter does nothing, Esc closes it and cancels the sign-in", async () => {
       // The fake `yc` opens the "browser" and waits: without the cancel the plugin would wait a whole minute.
       box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER, interactiveTimeoutMs: 60_000 })
       const ycLog = join(box.dir, "yc.log")

@@ -3,6 +3,7 @@ import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { QUOTA_WARN_PERCENT, YandexAuth } from "../../src/rpc.js"
 import { TokenManager, type TokenEvent, type TokenManagerOptions } from "../../src/token.js"
+import { nextStage, SIGN_IN_STAGES, type SignInStage } from "../../src/signin-stage.js"
 import { fakeYc, tempDir } from "./helpers/fake-yc.js"
 import { fakeHost } from "./helpers/token-host.js"
 import { validateSchema, type Schema } from "./helpers/json-schema.js"
@@ -36,8 +37,8 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "cancel", "usage", "refreshUsage", "debug"])
-    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.waiting", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
+    expect(METHODS).toEqual(["status", "stage", "close", "usage", "refreshUsage", "debug"])
+    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
   test("every event and method takes no unexpected fields", () => {
@@ -62,17 +63,19 @@ describe("YandexAuth contract", () => {
     const status = method("status").output as Schema
     expect(validateSchema(status, { state: "missing" })).not.toEqual([])
     expect(validateSchema(status, { state: "missing", method: "yc" })).toEqual([])
-    expect(validateSchema(status, { state: "valid", expiresAt: 1, profile: "sandbox", method: "yc" })).toEqual([])
-    // The OAuth sign-in sends no profile; the way of the sign-in is named.
-    expect(validateSchema(status, { state: "interactive", method: "oauth", timeoutMs: 1 })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, method: "yc" })).toEqual([])
+    // The state is for the indicator alone: the window of the sign-in follows the stage, not the state.
+    expect(validateSchema(status, { state: "interactive", method: "yc", timeoutMs: 1 })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", method: "yc", profile: "sandbox" })).not.toEqual([])
     expect(validateSchema(status, { state: "valid", method: "google" })).not.toEqual([])
     // The two states without a sign-in are part of the contract; the first was never sent before.
     for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state, method: "yc" })).toEqual([])
     expect(validateSchema(status, { state: "ready" })).not.toEqual([])
-    const cancel = method("cancel").output as Schema
-    expect(validateSchema(cancel, { cancelled: true })).toEqual([])
-    expect(validateSchema(cancel, { cancelled: false })).toEqual([])
-    expect(validateSchema(cancel, {})).not.toEqual([])
+    // The methods `stage` and `close` answer the stage of the window of the sign-in (see the tests of the stage below).
+    expect(method("stage").output).toEqual(method("close").output)
+    expect(validateSchema(method("stage").output as Schema, { stage: "closed", method: "yc" })).toEqual([])
+    expect(validateSchema(method("close").output as Schema, { stage: "closed", method: "yc" })).toEqual([])
+    expect(validateSchema(method("close").output as Schema, { stage: "open", method: "yc" })).not.toEqual([])
     const usage = method("usage").output as Schema
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
@@ -121,6 +124,11 @@ describe("YandexAuth contract", () => {
     const { log: _log, ...withoutLog } = report
     expect(validateSchema(debug, withoutLog)).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: ["modelsEndpoint"] })).toEqual([])
+    // The stage of the window of the sign-in: one of the names of the automaton, and nothing else.
+    expect(validateSchema(debug, { ...report, token: { ...report.token, window: "closed" } })).toEqual([])
+    expect(validateSchema(debug, { ...report, token: { ...report.token, window: "error" } })).toEqual([])
+    expect(validateSchema(debug, { ...report, token: { ...report.token, window: "open" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, token: { ...report.token, window: true } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
     const full = {
@@ -142,6 +150,7 @@ describe("YandexAuth contract", () => {
         refresh: "none",
         refreshedAt: 1,
         key: "present",
+        window: "browser",
       },
       models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
       usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
@@ -182,7 +191,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, withoutUsage)).not.toEqual([])
   })
 
-  test("token events conform once the lifecycle discriminator is removed", async () => {
+  test("token events conform once the lifecycle discriminator is removed; the browser opened is told by the stage", async () => {
     const waiting: TokenEvent[] = await tokenEvents((child) => child.interactiveLogin("t0ken-0123456789", 5_000))
     const succeeded: TokenEvent[] = await tokenEvents((child) => child.succeed("t0ken-0123456789"))
     const failed: TokenEvent[] = await tokenEvents((child) => child.closeAfter(1))
@@ -190,12 +199,56 @@ describe("YandexAuth contract", () => {
     // The browser login of the first scenario is left unfinished, so it times out.
     expect(events.map((event) => event.type)).toEqual(["auth.waiting", "auth.failed", "auth.succeeded", "auth.failed"])
     for (const event of events) {
+      // The event of the manager about the browser is no event of the contract: the server part writes
+      // the stage `browser` for it and announces the stage instead.
+      if (event.type === "auth.waiting") {
+        expect(EVENTS).not.toContain("auth.waiting")
+        const { type: _type, ...waiting } = event
+        const stage = nextStage(undefined, { kind: "browser", method: waiting.method ?? "yc", timeoutMs: waiting.timeoutMs, ...(waiting.profile !== undefined ? { profile: waiting.profile } : {}) })
+        expect(validateSchema(eventSchema("auth.stage"), stage, "auth.stage")).toEqual([])
+        continue
+      }
       const schema = eventSchema(event.type)
       const { type: _type, ...payload } = event
       expect(validateSchema(schema, payload, event.type)).toEqual([])
       // This is why setup() must strip `type` before emitting.
       expect(validateSchema(schema, event, event.type)).not.toEqual([])
     }
+    // A failure the user brought about (the window was closed) is named in the event.
+    expect(events[1]).toMatchObject({ type: "auth.failed", timedOut: true, cancelled: false })
+  })
+
+  test("every stage the life of the window goes through conforms, as an event and as the answer of the methods", () => {
+    const schema = eventSchema("auth.stage")
+    // The methods `stage` and `close` answer what the event announces.
+    expect(method("stage").output as Schema).toEqual(eventSchema("auth.stage"))
+    const yc = "yc" as const
+    const stages: SignInStage[] = [
+      { stage: "closed", method: yc },
+      { stage: "closed", method: yc, cancelled: true },
+      { stage: "browser", method: yc, timeoutMs: 1 },
+      { stage: "browser", method: yc, profile: "sandbox", timeoutMs: 1 },
+      { stage: "retry", method: yc, reason: "asked again" },
+      { stage: "error", method: "oauth", reason: "not completed", timedOut: true },
+    ]
+    for (const stage of stages) {
+      expect(validateSchema(schema, stage, stage.stage)).toEqual([])
+      expect(validateSchema(method("close").output as Schema, stage, stage.stage)).toEqual([])
+    }
+    // The shape is flat (the validator of OpenCode has no `oneOf`), so which
+    // fields belong to which stage is the automaton's to keep (see
+    // `test/unit/signin-stage.test.ts`); the contract rejects a stage or a
+    // way of signing in that does not exist, and a value of the wrong kind.
+    expect(validateSchema(schema, { stage: "account", method: yc })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "browser", method: "google", timeoutMs: 1 })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "browser", method: yc, timeoutMs: "1" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "closed", method: yc, cancelled: "yes" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "closed", method: 1 })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "error", method: yc, reason: 1, timedOut: true })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "error", method: yc, reason: "x", timedOut: true, extra: 1 })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "closed" })).not.toEqual([])
+    // The names of the contract are the names of the automaton of the window.
+    expect(schema.properties?.stage.enum).toEqual([...SIGN_IN_STAGES])
   })
 
   test("with a profile the events carry it", async () => {

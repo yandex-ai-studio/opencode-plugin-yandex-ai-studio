@@ -44,10 +44,12 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
     tui = startTui(demo.env, demo.project)
     const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
     expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
-    // Esc cancels the sign-in, as the window says.
+    // Esc cancels the sign-in, as the window says: the window goes away, and the indicator asks to sign in.
+    // (The indicator may ask to sign in already while the window is open: what is waited for is the window going away.)
     tui.write("\x1b")
-    await tui.waitFor("YC[SIGN IN]", 40_000)
+    for (let i = 0; i < 400 && tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in")); i++) await Bun.sleep(100)
     expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
+    expect(tui.lines().some((text) => text.includes("YC[SIGN IN]"))).toBe(true)
   }, 90_000)
 
   test("signed-out: YC[SIGN IN] in the status line, and no longer YC[AUTH…]", async () => {

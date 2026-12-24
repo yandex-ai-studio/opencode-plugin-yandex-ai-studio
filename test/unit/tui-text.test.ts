@@ -7,6 +7,7 @@ import {
   authWaitingMessage,
   MESSAGE_INDENT,
   adviceLine,
+  signInWindowLines,
   SIGN_IN_WINDOW,
   debugLines,
   debugText,
@@ -61,7 +62,7 @@ describe("the line above the prompt input", () => {
   })
 })
 
-describe("the window of attention", () => {
+describe("the window of the sign-in", () => {
   test("says what is waited for, how long, and that closing the window cancels the sign-in", () => {
     expect(SIGN_IN_WINDOW.title).toBe("Yandex AI Studio: sign-in")
     expect(SIGN_IN_WINDOW.lead).toContain("browser")
@@ -71,6 +72,36 @@ describe("the window of attention", () => {
     expect(SIGN_IN_WINDOW.profile("sandbox")).toBe("Profile: sandbox")
     // The OAuth sign-in: the plugin opened the browser itself.
     expect(SIGN_IN_WINDOW.leadOauth).toBe("A browser is open for you to sign in to Yandex AI Studio.")
+  })
+
+  test("the lines follow the stage: what is waited for while the browser is open", () => {
+    expect(signInWindowLines({ stage: "closed", method: "yc" })).toEqual([])
+    expect(signInWindowLines(undefined)).toEqual([])
+    expect(signInWindowLines({ stage: "browser", method: "yc", profile: "sandbox", timeoutMs: 5 * 60_000 })).toEqual([
+      { text: SIGN_IN_WINDOW.lead, tone: "base" },
+      { text: SIGN_IN_WINDOW.waiting(5 * 60_000), tone: "muted" },
+      { text: "Profile: sandbox", tone: "muted" },
+    ])
+    // Without the option `profile`, and for the OAuth sign-in.
+    expect(signInWindowLines({ stage: "browser", method: "oauth", timeoutMs: 1 })).toEqual([
+      { text: SIGN_IN_WINDOW.leadOauth, tone: "base" },
+      { text: SIGN_IN_WINDOW.waiting(1), tone: "muted" },
+    ])
+  })
+
+  test("the lines follow the stage: the reason of a failure stays until the window is closed", () => {
+    expect(signInWindowLines({ stage: "error", method: "yc", reason: "yc is not installed", timedOut: false })).toEqual([
+      { text: "The sign-in did not happen.", tone: "base" },
+      { text: "yc is not installed", tone: "error" },
+      { text: "Close this window to go on. To sign in, run /yc-auth.", tone: "muted" },
+    ])
+  })
+
+  test("the lines follow the stage: a request that is asked again (the stage `retry` is reserved)", () => {
+    expect(signInWindowLines({ stage: "retry", method: "yc", reason: "The subscriptions are asked again" })).toEqual([
+      { text: "The subscriptions are asked again", tone: "base" },
+      { text: SIGN_IN_WINDOW.retry, tone: "muted" },
+    ])
   })
 })
 
@@ -330,6 +361,25 @@ describe("the /yc-debug window", () => {
     expect(rows(report({ token: { state: "valid", refreshing: false } }))).not.toHaveProperty("Sign-in key")
     // The copy keeps the rows next to the token.
     expect(debugText(present, NOW)).toMatch(/Token: t0ken-…\(31\)\s+Refresh token: present\s+Last refresh: 5 min ago\s+Sign-in key: present/)
+  })
+
+  test("the stage of the window of the sign-in: open in every stage but `closed`, and the reason of a failure is an error", () => {
+    const stage = (window: DebugReport["token"]["window"]) =>
+      rows(report({ token: { window } }))["Sign-in window"]
+    expect(stage("closed")).toBe("closed")
+    expect(stage("browser")).toBe("open: waiting for the sign-in in the browser")
+    expect(stage("retry")).toBe("open: waiting before a request is asked again")
+    expect(stage("error")).toBe("open: the reason of a failure is shown")
+    // The window with the reason is something to look at; the others are what they are.
+    expect(Object.keys(colours(report({ token: { window: "browser" } })))).not.toContain("Sign-in window")
+    expect(colours(report({ token: { window: "retry" } }))["Sign-in window"]).toBe("warning")
+    expect(colours(report({ token: { window: "error" } }))["Sign-in window"]).toBe("error")
+    // The row stands right after the state and its reason.
+    expect(debugText(report({ token: { state: "signed-out", window: "error", error: "no token" } }), NOW)).toMatch(
+      /State: signed out\s+Error: no token\s+Sign-in window: open: the reason of a failure is shown/,
+    )
+    // A report without the stage (an older server part) shows no row.
+    expect(rows(report())).not.toHaveProperty("Sign-in window")
   })
 
   test("without a sign-in the state is named, and the reason follows it in full", () => {
