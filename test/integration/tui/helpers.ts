@@ -5,11 +5,19 @@
  * (see `../opencode-run/helpers.ts`), but `opencode` is started with a
  * terminal instead of pipes. Everything it draws goes to a terminal emulator,
  * so the tests read the screen the way a person would.
+ *
+ * The tests are files by scenario and run side by side, a process per file.
+ * Every test has an environment of its own (see `fixture`), so a file must
+ * not depend on another one. What the files share is here: the fixture every
+ * file makes for its tests and the ways to drive the interface.
  */
 import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync, readlinkSync } from "node:fs"
+import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
+import { FAKE_BROWSER, FOLDER, TOKEN, sandbox, startFakeStudio, type ScriptedAnswer } from "../opencode-run/helpers.js"
+import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 
 export const COLS = 140
 export const ROWS = 40
@@ -130,6 +138,332 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
       } catch {
         // Already gone.
       }
+    },
+  }
+}
+
+// ---- what the files of the tests share ----
+
+/** The timeout of a test or of a hook that starts or closes the real interface: starting it takes a few seconds. */
+export const TEST_TIMEOUT = 30_000
+
+const USAGE = "/v1/api/codex/usage"
+export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
+export const DEBUG_DESCRIPTION = "Options, token, models and quota"
+export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
+export const DEBUG_TITLE = "Yandex AI Studio: debug"
+/**
+ * Options that make the window of `/yc-debug` as long as on a real setup: with
+ * the lines of the fixtures its body is twenty-nine rows or more (the path of
+ * the fake `yc` wraps on some of them). Every value is the default of the
+ * plugin, so nothing but the length of the window changes.
+ */
+export const MANY_OPTIONS = {
+  providerID: "yandex-ai-studio",
+  providerName: "Yandex AI Studio",
+  modelsCacheMs: 10 * 60 * 1000,
+  refreshIntervalMs: 30 * 60 * 1000,
+  quietTimeoutMs: 10_000,
+  tokenTtlMs: 12 * 60 * 60 * 1000,
+  safetyMs: 60 * 60 * 1000,
+  autologin: true,
+}
+
+/** What the footer says while the body of the window scrolls: the rows on view, and how many the body has. */
+export interface OnView {
+  first: number
+  last: number
+  total: number
+}
+
+/**
+ * Where the window of `/yc-debug` is on the screen: the rows of its title and
+ * of its footer, the rows of its body, and the free rows of the screen above
+ * it and below it. The dialog of OpenCode has a padded row of its own above
+ * the title, and the window one under the footer: they are not free rows.
+ */
+export function frame(screen: Tui) {
+  const rows = screen.rows()
+  const title = rows.findIndex((row) => row.includes(DEBUG_TITLE))
+  const footer = rows.findIndex((row) => /copy\s+c$/.test(row))
+  if (title < 0 || footer < 0) throw new Error(`the window is not on the screen:\n${rows.join("\n")}`)
+  // The title, a gap, the body, a gap, the footer.
+  return { title, footer, rows, body: rows.slice(title + 2, footer - 1), above: title - 1, below: rows.length - footer - 2 }
+}
+
+/** Reads from the footer which rows of the body are on view; throws when the footer says nothing of the kind. */
+export function onView(screen: Tui): OnView | undefined {
+  const match = /rows (\d+)–(\d+) of (\d+)/.exec(screen.rows().find((row) => row.includes("scroll ↑/↓")) ?? "")
+  return match === null ? undefined : { first: Number(match[1]), last: Number(match[2]), total: Number(match[3]) }
+}
+
+/** Waits until the footer names these rows of the body as on view, then tells how many rows the body has. */
+export async function showsRows(screen: Tui, first: number, last: number): Promise<number> {
+  const limit = Date.now() + 5_000
+  while (Date.now() < limit) {
+    const view = onView(screen)
+    if (view?.first === first && view.last === last) return view.total
+    await Bun.sleep(100)
+  }
+  throw new Error(`the footer does not say that rows ${first}–${last} are on view:\n${screen.rows().join("\n")}`)
+}
+
+/** The model of the plugin as the prompt names it: the name, then the provider. */
+export const OUR_MODEL_LABEL = "Alice AI LLM Flash Yandex AI Studio"
+/** A model of OpenCode itself as the prompt names it. */
+export const OPENCODE_MODEL_LABEL = "Muse Ember 1.1 Free OpenCode"
+
+/** Waits until no line of the screen says `text` any more; a toast lives about ten seconds, so what waits for one to go gives longer. */
+export async function gone(screen: Tui, text: string, timeoutMs = 10_000): Promise<void> {
+  const limit = Date.now() + timeoutMs
+  while (screen.lines().some((line) => line.includes(text))) {
+    if (Date.now() > limit) throw new Error(`"${text}" is still on the screen:\n${screen.lines().join("\n")}`)
+    await Bun.sleep(100)
+  }
+}
+
+/** Whether a line of the screen says `text` now. */
+export const shown = (screen: Tui, text: string) => screen.lines().some((line) => line.includes(text))
+
+/**
+ * Waits until one of the texts is on the screen, and tells which: what is
+ * waited for may come in more than one shape, and on a slow runner the shape
+ * is not to be guessed by a pause.
+ */
+export async function either(screen: Tui, texts: readonly string[], timeoutMs = 20_000): Promise<string> {
+  const limit = Date.now() + timeoutMs
+  while (Date.now() < limit) {
+    const found = texts.find((text) => shown(screen, text))
+    if (found !== undefined) return found
+    await Bun.sleep(100)
+  }
+  throw new Error(`none of ${texts.join(", ")} appeared on the screen within ${timeoutMs} ms:\n${screen.lines().join("\n")}`)
+}
+
+/**
+ * Chooses the model of the prompt through the command of OpenCode `/models`:
+ * the dialog of the models opens, `query` narrows the list down, and the
+ * first of what is left — `label` names it — is chosen. The choice holds for
+ * the screen that is on: new sessions on the home screen, this one inside a
+ * session.
+ */
+export async function chooseModel(screen: Tui, query: string, label: string): Promise<void> {
+  screen.write("/models")
+  await screen.waitFor("Switch model")
+  await Bun.sleep(300)
+  // Enter on the suggestion of a command of the interface runs it at once (checked in the real interface and in the
+  // source of OpenCode), so the dialog of the models opens on the first Enter. `runCommand` presses Enter twice,
+  // and the second one would choose the highlighted model in the dialog.
+  screen.write("\r")
+  await screen.waitFor("Search models")
+  screen.write(query)
+  // The narrowed list names the model with its provider; the prompt names it the same way.
+  await screen.waitFor(label)
+  await Bun.sleep(300)
+  screen.write("\r")
+  // A model with variants asks which one right after the choice, and is
+  // chosen only after the answer; a model without variants is chosen at once,
+  // which the prompt says. Either is waited for, whichever comes first: how
+  // long the dialog takes to open is not guessed.
+  if ((await either(screen, ["Select variant", `Build · ${label}`])) === "Select variant") {
+    await Bun.sleep(300)
+    screen.write("\r")
+  }
+  await gone(screen, "Search models")
+  await gone(screen, "Select variant")
+  // The prompt of the session names the model chosen.
+  await screen.waitFor(`Build · ${label}`)
+}
+
+/**
+ * Stops a request the session keeps retrying: its model is one of OpenCode's
+ * own, which the network of the test does not reach. Esc has to be pressed
+ * twice while OpenCode asks for the second one. The message that was not
+ * answered is put back into the prompt input, and it is removed from there.
+ *
+ * What is waited for is read off the screen until it holds; it is not guessed
+ * by a pause (seen live in OpenCode 2.5.1). Right after the message is sent the
+ * request may still be on its first attempt, with nothing on the screen yet,
+ * so the retrying is waited for first. Right after the first Esc the footer
+ * stops offering to interrupt for a moment while the request goes on, so the
+ * request counts as stopped only once nothing of it has been on the screen
+ * for `REQUEST_GONE_MS`.
+ */
+export async function interrupt(screen: Tui, message: string): Promise<void> {
+  const retrying = () => screen.lines().some((line) => /Retrying in \d+s/.test(line))
+  const interruptible = () => screen.lines().some((line) => /\besc\s+interrupt\b/.test(line))
+  const onItsWay = () => retrying() || interruptible()
+  const limit = Date.now() + 15_000
+  while (!retrying() && Date.now() < limit) await Bun.sleep(100)
+  while (onItsWay() && Date.now() < limit) {
+    screen.write("\x1b")
+    await Bun.sleep(300)
+    screen.write("\x1b")
+    for (let goneSince = Date.now(); onItsWay() || Date.now() - goneSince < REQUEST_GONE_MS; ) {
+      if (onItsWay()) goneSince = Date.now()
+      if (Date.now() > limit) break
+      await Bun.sleep(100)
+    }
+  }
+  if (onItsWay()) throw new Error(`the request is still on its way:\n${screen.lines().join("\n")}`)
+  // The message that was not answered is back in the prompt input; it is removed from there.
+  screen.write("\x7f".repeat(message.length))
+  const inTheInput = () => promptInput(screen).some((row) => new RegExp(`^\\s*┃\\s+${message}(\\s|$)`).test(row))
+  const cleared = Date.now() + 5_000
+  while (inTheInput() && Date.now() < cleared) await Bun.sleep(100)
+  if (inTheInput()) throw new Error(`the message is still in the prompt input:\n${screen.lines().join("\n")}`)
+}
+
+/** How long nothing of a request must be off the screen for `interrupt` to count it stopped. */
+const REQUEST_GONE_MS = 500
+
+/**
+ * The rows of the prompt input: the framed rows right above the bottom border
+ * of the input. A message that waits for its answer is framed the same way in
+ * the box of the session, so the frame alone does not tell the two apart; the
+ * rows of the input are the framed ones that have the border right below.
+ */
+function promptInput(screen: Tui): string[] {
+  const rows = screen.rows()
+  const border = rows.findIndex((row) => /^\s*╹▀/.test(row))
+  const input: string[] = []
+  for (let row = border - 1; row >= 0 && /^\s*┃/.test(rows[row]); row--) input.unshift(rows[row])
+  return input
+}
+
+/** Starts a session from the home screen with the message `text`, and waits until the message is in the session. */
+export async function startSession(screen: Tui, text = "hello"): Promise<void> {
+  screen.write(text)
+  await Bun.sleep(300)
+  screen.write("\r")
+  await Bun.sleep(300)
+  screen.write("\r")
+  // The message stands in the box of the messages of the session, with whatever OpenCode writes to the
+  // right of it on the same row. (The title of the session is not waited for: a model that answers at
+  // once gives the session the name of the answer.)
+  const inTheBox = () => screen.lines().some((line) => new RegExp(`^\\s*┃\\s+${text}(\\s|$)`).test(line))
+  const limit = Date.now() + 20_000
+  while (!inTheBox() && Date.now() < limit) await Bun.sleep(100)
+  if (!inTheBox()) throw new Error(`the message is not in a session:\n${screen.lines().join("\n")}`)
+}
+
+// ---- the fixture ----
+
+type FakeStudio = ReturnType<typeof startFakeStudio>
+type FakeOAuth = ReturnType<typeof startFakeOAuth>
+type Sandbox = ReturnType<typeof sandbox>
+
+/**
+ * What a file of the TUI tests has for each of its tests. A file makes one
+ * for its `describe` and gives `prepare` and `close` to its hooks.
+ *
+ * Every test gets a fake AI Studio, a fake sign-in server of OAuth and a
+ * sandbox of its own, and nothing is shared between tests, be they in one
+ * file or in files running side by side: the configuration, the data and the
+ * home directory of OpenCode, its temporary directory with the lock file of
+ * the token refresh, the ports of the fakes and the environment variables
+ * are the test's own. The interface a test started is closed by `close`,
+ * whatever way it was started.
+ */
+export interface Fixture {
+  /** The fake AI Studio of the current test; `requests` are those the plugin made. */
+  readonly studio: FakeStudio
+  /** The fake sign-in server of OAuth of the current test; `requests` are those the plugin made. */
+  readonly oauth: FakeOAuth
+  /** The sandbox of the current test: the configuration and the data of OpenCode of this test alone. */
+  readonly box: Sandbox
+  /** For `beforeEach`: the fakes and the sandbox of the next test. */
+  prepare(): void
+  /** For `afterEach`: closes the interface the test started, then the fakes and the sandbox. */
+  close(): Promise<void>
+  /**
+   * Starts the interface with the plugin signed in through the fake `yc` and
+   * waits for the home screen. `usage` replaces the answer about the quota,
+   * `pluginOptions` and `size` go to the plugin and to the terminal, and
+   * `script` holds the answers the fake Resource Manager gives before its
+   * fixtures (see `startFakeStudio`).
+   */
+  openTui(
+    usage?: Record<string, unknown>,
+    pluginOptions?: Record<string, unknown>,
+    size?: Size,
+    script?: Record<string, ScriptedAnswer[]>,
+  ): Promise<Tui>
+  /**
+   * Starts the interface with the OAuth sign-in and waits for the home
+   * screen: the fake sign-in server and the API of IAM are a fake on
+   * 127.0.0.1, and the browser is the stand-in started through `BROWSER`.
+   * `browser` says what the stand-in does, `options` are options of the plugin.
+   */
+  open(browser?: Record<string, string>, options?: Record<string, unknown>): Promise<Tui>
+  /**
+   * Starts the interface with an environment of the test's own and waits for
+   * nothing. The options of the plugin are the test's to set before, with
+   * `box.setOptions`.
+   */
+  start(env: Record<string, string | undefined>, size?: Size): Tui
+}
+
+export function fixture(): Fixture {
+  let studio: FakeStudio
+  let oauth: FakeOAuth
+  let box: Sandbox
+  let tui: Tui | undefined
+  /** Starts the interface and waits for the home screen: the home screen with its status line means the interface is up. */
+  const startAtHome = async (env: Record<string, string | undefined>, size: Size = {}) => {
+    tui = startTui(box.env(env), box.dir, size)
+    await tui.waitFor("ctrl+p commands")
+    return tui
+  }
+  return {
+    get studio() {
+      return studio
+    },
+    get oauth() {
+      return oauth
+    },
+    get box() {
+      return box
+    },
+    prepare: () => {
+      studio = startFakeStudio()
+      oauth = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+      box = sandbox()
+    },
+    close: async () => {
+      await tui?.close()
+      tui = undefined
+      oauth.close()
+      studio.close()
+      box.cleanup()
+    },
+    openTui: async (usage, pluginOptions = {}, size = {}, script = {}) => {
+      if (usage !== undefined || Object.keys(script).length > 0) {
+        studio.close()
+        studio = startFakeStudio(script, usage === undefined ? {} : { [USAGE]: () => Response.json(usage) })
+      }
+      // Yandex Cloud is the fake server as well: an opening of `/yc-debug` asks it for the names of the folder and of its cloud.
+      box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...pluginOptions })
+      return startAtHome({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }, size)
+    },
+    open: async (browser = {}, options = {}) => {
+      box.setOptions({
+        baseURL: studio.baseURL,
+        // The names of the folder and of its cloud are asked of the fake Yandex Cloud, with the token of this sign-in.
+        yandexCloudEndpoint: studio.cloudEndpoint,
+        folderId: FOLDER,
+        authMethod: "oauth",
+        oauthBaseURL: oauth.issuer,
+        iamBaseURL: oauth.iamBaseURL,
+        // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
+        oauthCallbackPort: 0,
+        ...options,
+      })
+      return startAtHome({ BROWSER: FAKE_BROWSER, ...browser })
+    },
+    start: (env, size = {}) => {
+      tui = startTui(box.env(env), box.dir, size)
+      return tui
     },
   }
 }
