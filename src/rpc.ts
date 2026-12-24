@@ -241,7 +241,10 @@ export const YandexAuth = Rpc.define({
      * The state of the sign-in as the copy of the plugin that answers sees
      * it: for the indicator in the status line. The window of the sign-in
      * does not follow it, but the stage (`stage`, the event `auth.stage`),
-     * which is the same in every window.
+     * which is the same in every window. The answer also tells what the
+     * interface part cannot learn from the options of the plugin, for they
+     * do not reach it: the way of the sign-in (`method`) and the id of the
+     * provider (`providerID`).
      */
     status: {
       // No input, output is the current token state (never the token itself).
@@ -252,8 +255,10 @@ export const YandexAuth = Rpc.define({
           state: { type: "string", enum: ["valid", "refreshing", "interactive", "signed-out", "expired", "missing", "failed"] },
           expiresAt: { type: "number" },
           method: { type: "string", enum: ["yc", "oauth"] },
+          /** The id the plugin registered its provider under (the option `providerID` or its default). */
+          providerID: { type: "string" },
         },
-        required: ["state", "method"],
+        required: ["state", "method", "providerID"],
         additionalProperties: false,
       },
     },

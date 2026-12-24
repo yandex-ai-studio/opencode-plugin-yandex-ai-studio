@@ -51,7 +51,11 @@ export interface ScreenFacts {
    * until then, and an empty list when there are none.
    */
   readonly models: readonly unknown[] | undefined
-  /** The id under which the plugin registered its provider (`providerIdOf` in `rpc.ts`). */
+  /**
+   * The id under which the plugin registered its provider (`providerIdOf` in
+   * `rpc.ts`): the interface part takes it from the answer of `status`, for
+   * the options of the plugin do not reach it.
+   */
   readonly providerID: string
 }
 

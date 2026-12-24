@@ -462,7 +462,8 @@ export default Plugin.define({
       status: async () => {
         await pendingCheck
         const s = manager.status()
-        return withoutEmpty({ state: manager.phase(), method: effectiveAuthMethod, expiresAt: s.expiresAt })
+        // The id of the provider goes with the state: the interface part is not told the options of the plugin.
+        return withoutEmpty({ state: manager.phase(), method: effectiveAuthMethod, expiresAt: s.expiresAt, providerID })
       },
       /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. */
       stage: async () => withoutTime(await readStage()),

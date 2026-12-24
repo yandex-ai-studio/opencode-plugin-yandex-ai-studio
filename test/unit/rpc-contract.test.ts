@@ -63,15 +63,19 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(method("status").input as Schema, { verbose: true })).not.toEqual([])
     const status = method("status").output as Schema
     expect(validateSchema(status, { state: "missing" })).not.toEqual([])
-    expect(validateSchema(status, { state: "missing", method: "yc" })).toEqual([])
-    expect(validateSchema(status, { state: "valid", expiresAt: 1, method: "yc" })).toEqual([])
+    // The way of the sign-in and the id of the provider are part of the answer: the interface part cannot read the options.
+    expect(validateSchema(status, { state: "missing", method: "yc" })).not.toEqual([])
+    expect(validateSchema(status, { state: "missing", providerID: "yandex-ai-studio" })).not.toEqual([])
+    expect(validateSchema(status, { state: "missing", method: "yc", providerID: "yandex-ai-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, method: "yc", providerID: "my-studio" })).toEqual([])
     // The state is for the indicator alone: the window of the sign-in follows the stage, not the state.
-    expect(validateSchema(status, { state: "interactive", method: "yc", timeoutMs: 1 })).not.toEqual([])
-    expect(validateSchema(status, { state: "interactive", method: "yc", profile: "sandbox" })).not.toEqual([])
-    expect(validateSchema(status, { state: "valid", method: "google" })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", method: "yc", providerID: "yandex-ai-studio", timeoutMs: 1 })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", method: "yc", providerID: "yandex-ai-studio", profile: "sandbox" })).not.toEqual([])
+    expect(validateSchema(status, { state: "valid", method: "google", providerID: "yandex-ai-studio" })).not.toEqual([])
     // The two states without a sign-in are part of the contract; the first was never sent before.
-    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state, method: "yc" })).toEqual([])
-    expect(validateSchema(status, { state: "ready" })).not.toEqual([])
+    for (const state of ["interactive", "signed-out", "failed"])
+      expect(validateSchema(status, { state, method: "yc", providerID: "yandex-ai-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "ready", method: "yc", providerID: "yandex-ai-studio" })).not.toEqual([])
     // The methods `stage` and `close` answer the stage of the window of the sign-in (see the tests of the stage below).
     expect(method("stage").output).toEqual(method("close").output)
     expect(validateSchema(method("stage").output as Schema, { stage: "closed", method: "yc" })).toEqual([])
