@@ -46,11 +46,13 @@ export interface Tui {
   /** Resolves with the lines of the screen once one of them contains `text`. */
   waitFor(text: string, timeoutMs?: number): Promise<string[]>
   /**
-   * Types a slash command and submits it: the first Enter runs a command of
-   * the interface part (`/yc-usage`) and only completes the name of a command
-   * of the server part (`/yc-signout`), which the second Enter submits (seen
-   * live in OpenCode 2.5.1). What `beforeSubmit` does is done once the name
-   * is typed and the autocomplete shows the command, before the first Enter.
+   * Types a slash command and submits it. The first Enter completes the name
+   * of every command of the plugin: `/yc-usage` and `/yc-debug` keep their
+   * name in the prompt, and a command of the server part (such as
+   * `/yc-signout`) is only completed too. The second Enter submits it, and
+   * the command runs (seen live in OpenCode 2.5.1). What `beforeSubmit` does
+   * is done once the name is typed and the autocomplete shows the command,
+   * before the first Enter.
    */
   runCommand(name: string, description: string, beforeSubmit?: () => Promise<void>): Promise<void>
   /** Quits the interface with Ctrl+C, then makes sure the process is gone. */
@@ -224,6 +226,26 @@ export async function gone(screen: Tui, text: string, timeoutMs = 10_000): Promi
 
 /** Whether a line of the screen says `text` now. */
 export const shown = (screen: Tui, text: string) => screen.lines().some((line) => line.includes(text))
+
+/**
+ * Opens the window of `/yc-debug` from the prompt and resolves with the lines
+ * of the screen once the window has its body. The title is drawn as soon as
+ * the window opens, and the body — when the server part has answered. The
+ * command is one of the interface part, and it runs on the second Enter, so
+ * right after `runCommand` returns the window may be on the screen with no
+ * body yet (seen as a failure in a parallel run on four cores). The row
+ * `State` is in the body whatever the state of the sign-in.
+ */
+export async function openDebug(screen: Tui): Promise<string[]> {
+  await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+  const limit = Date.now() + 40_000
+  while (Date.now() < limit) {
+    const lines = screen.lines()
+    if (lines.some((line) => /\bState\s{2,}\S/.test(line))) return lines
+    await Bun.sleep(100)
+  }
+  throw new Error(`the window of /yc-debug did not show its body:\n${screen.lines().join("\n")}`)
+}
 
 /**
  * Waits until one of the texts is on the screen, and tells which: what is
