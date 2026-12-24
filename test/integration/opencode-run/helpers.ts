@@ -3,7 +3,7 @@
  * isolated OpenCode environment, and a way to start the real `opencode`.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -159,6 +159,9 @@ export const CAN_RUN: boolean =
 export function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), "yandex-ai-studio-run-"))
   const home = join(dir, "home")
+  // The temporary directory of the OpenCode of this sandbox; the lock of the token refresh is made in it.
+  const tmp = join(dir, "tmp")
+  mkdirSync(tmp)
   const env = cleanEnv()
   let options: Record<string, unknown> = {}
   let config: Record<string, unknown> = {}
@@ -188,6 +191,11 @@ export function sandbox() {
         XDG_DATA_HOME: join(dir, "data"),
         XDG_STATE_HOME: join(dir, "state"),
         XDG_CACHE_HOME: join(dir, "cache"),
+        // The lock of the token refresh lies in the temporary directory of the process (`refreshLockPath`
+        // in `src/token.ts`). A directory of its own gives this OpenCode a lock of its own: a test neither
+        // waits for another test when they run side by side, nor for the windows of OpenCode of the person
+        // at the machine, and holds no lock of theirs.
+        TMPDIR: tmp,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [{ package: REPO, options }] }),
         ...extra,
       }

@@ -27,7 +27,7 @@
   "scripts": {
     "test": "bun test test/setup test/unit test/integration/lock",
     "test:integration": "sh test/helpers/netns.sh bun test test/integration/opencode-run",
-    "test:tui": "sh test/helpers/netns.sh bun test test/integration/tui",
+    "test:tui": "sh test/helpers/netns.sh bun test test/integration/tui --parallel",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "check": "npm run typecheck && npm test && npm run test:integration && npm run test:tui"
   },
