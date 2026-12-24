@@ -554,6 +554,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(window.some((text) => /sign-in\s+esc$/.test(text))).toBe(true)
 
     // The browser is no longer waited for: the indicator under the prompt input asks to sign in.
+    // (The window with the reason comes by the event of the stage, the state of the indicator by the event of the outcome that follows: on a slow runner it is a moment later.)
+    await tui.waitFor("YC[SIGN IN]", 10_000)
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
     expect(tui.lines().some((text) => text.includes("YC[SIGN IN]"))).toBe(true)
 
