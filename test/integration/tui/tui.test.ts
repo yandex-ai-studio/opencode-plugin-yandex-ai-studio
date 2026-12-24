@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { CLOUD, FAKE_BROWSER, FOLDER, MODEL, PROVIDER, sandbox, startFakeStudio, TOKEN, type ScriptedAnswer } from "../opencode-run/helpers.js"
 import { startFakeOAuth } from "../../helpers/fake-oauth.js"
-import { CAN_RUN, startTui, type Size, type Tui } from "./helpers.js"
+import { CAN_RUN, startTui, unloadLocation, type Size, type Tui } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 const USAGE = "/v1/api/codex/usage"
@@ -256,24 +256,26 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // activity for an hour, and the window of the directory stays open. The
     // first request after that loads the server part again, but is answered
     // before it is there: so `/yc-usage` showed "RPC is unavailable" once.
-    // Here a directory is unloaded after a second without activity, and
-    // OpenCode looks for such directories once a minute: the wait is up to
-    // about a minute.
-    box.setConfig({ experimental: { location_idle_timeout: "1 second" } })
     const screen = await openTui()
     await screen.waitFor("YC[29%/35%]")
-    const log = join(box.dir, "data", "opencode", "log", "opencode.log")
-    const serverSays = async (text: string) => (await Bun.file(log).text().catch(() => "")).includes(text)
-    const limit = Date.now() + 90_000
-    while (Date.now() < limit && !(await serverSays("location services evicted"))) await Bun.sleep(500)
-    expect(await serverSays("location services evicted")).toBe(true)
 
-    await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
+    // The directory is unloaded once the command is typed and right before
+    // Enter runs it: unloaded earlier, it can be loaded again by one of the
+    // requests the starting interface still makes.
+    await screen.runCommand("/yc-usage", USAGE_DESCRIPTION, () => unloadLocation(box.dir))
     await screen.waitFor("Yandex AI Studio: usage")
     // The quota, not the refusal: the window waited for the server part.
     await screen.waitFor("5h window")
     expect(screen.rows().some((line) => /RPC is unavailable|Could not get the usage data/.test(line))).toBe(false)
-  }, 150_000)
+    // The server part was really not there at the first call of the window:
+    // the server refused that call, as its log says. The server writes its
+    // log in its own time, so the refusal is waited for.
+    const log = join(box.dir, "data", "opencode", "log", "opencode.log")
+    const refusals = () => (readFileSync(log, "utf8").match(/http\.url=\/api\/rpc\/yandex-ai-studio\/.*http\.status=400/g) ?? []).length
+    const limit = Date.now() + 5_000
+    while (Date.now() < limit && refusals() === 0) await Bun.sleep(100)
+    if (refusals() === 0) throw new Error("the server did not refuse the first call of /yc-usage: the server part of the directory was already there")
+  }, TIMEOUT)
 
   test("/yc-debug opens a window with the options, the subscription with its quota, the token and the models; Esc closes it", async () => {
     const screen = await openTui()
