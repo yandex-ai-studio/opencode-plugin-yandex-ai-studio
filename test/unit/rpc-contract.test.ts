@@ -129,6 +129,7 @@ describe("YandexAuth contract", () => {
       unknownOptions: ["modelPrefixes", "modelsEndpoint"],
       subscription: {
         folder: { id: "b1g", source: "yc", name: "the folder" },
+        cloudId: "yc.c",
         cloudName: "the cloud",
         selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
       },
@@ -157,12 +158,14 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...full, subscription: { folder: { source: "yc" } } })).not.toEqual([])
     // The fields of the subscription come as strings, whatever the API gave.
     expect(validateSchema(debug, { ...full, subscription: { folder: null, selected: { id: 7 } } })).not.toEqual([])
-    // The names of the folder and of its cloud come from Resource Manager, one at a time or both.
+    // The names of the folder and of its cloud come from Resource Manager, and the id of the cloud from there or from the subscription: one at a time or all.
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" } } })).toEqual([])
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc", name: "the folder" } } })).toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudId: "yc.c" } })).toEqual([])
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudName: "the cloud" } })).toEqual([])
-    // A name is text.
+    // A name or an id is text.
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc", name: 7 } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudId: 7 } })).not.toEqual([])
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudName: ["the cloud"] } })).not.toEqual([])
     const { subscription: _subscription, ...withoutSubscription } = full
     expect(validateSchema(debug, withoutSubscription)).not.toEqual([])
