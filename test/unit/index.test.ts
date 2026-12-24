@@ -1329,6 +1329,9 @@ describe("the debug method", () => {
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
     expect(report.subscription.folder).toEqual({ id: FOLDER, source: "subscriptions" })
+    // The cloud of the folder is known without asking Yandex Cloud: the subscription names it. Its name is not.
+    expect(report.subscription.cloudId).toBe(CLOUD_ID)
+    expect(report.subscription).not.toHaveProperty("cloudName")
     // Every field of the answer, including the ones the plugin does not use.
     expect(report.subscription.selected).toEqual({
       id: "assfixturesubscription",
@@ -1358,7 +1361,7 @@ describe("the debug method", () => {
 
       const first = await debug(context)
       expect(context.contractViolations).toEqual([])
-      expect(first.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      expect(first.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudId: CLOUD_ID, cloudName: "fixtures-cloud" })
       // The next report comes from the answers that were kept: nothing is asked again.
       expect((await debug(context)).subscription).toEqual(first.subscription)
       expect(cloudCalls().map((call) => call.url)).toEqual([
@@ -1382,6 +1385,7 @@ describe("the debug method", () => {
       expect(context.contractViolations).toEqual([])
       expect(report.subscription).toEqual({
         folder: { id: FOLDER, source: "subscriptions" },
+        cloudId: CLOUD_ID,
         cloudName: "fixtures-cloud",
         selected: expect.objectContaining({ cloud_id: CLOUD_ID }),
       })
@@ -1403,7 +1407,7 @@ describe("the debug method", () => {
       // The answers come now: the next ask takes them, and by the folder's answer the cloud.
       overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ body: cloudFixture("folder.json") })
       overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ body: cloudFixture("cloud.json") })
-      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudId: CLOUD_ID, cloudName: "fixtures-cloud" })
       expect(cloudCalls().map((call) => call.url)).toEqual([
         `${CLOUD}/endpoints`,
         `${CLOUD}/resource-manager/v1/folders/${FOLDER}`,
@@ -1442,12 +1446,12 @@ describe("the debug method", () => {
       await jest.advanceTimersByTime(1)
       await flush()
       jest.useRealTimers()
-      expect(report?.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" } })
+      expect(report?.subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudId: CLOUD_ID })
       expect(context.contractViolations).toEqual([])
 
       // The cloud that was not waited for is asked for again; it answers now.
       overrides[`/resource-manager/v1/clouds/${CLOUD_ID}`] = () => ({ body: cloudFixture("cloud.json") })
-      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudName: "fixtures-cloud" })
+      expect((await debug(context)).subscription).toEqual({ folder: { id: FOLDER, source: "option", name: "fixtures-folder" }, cloudId: CLOUD_ID, cloudName: "fixtures-cloud" })
       expect(cloudCalls().filter((call) => call.url.includes("/clouds/"))).toHaveLength(2)
     })
 

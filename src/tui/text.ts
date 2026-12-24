@@ -315,11 +315,11 @@ const listText = (models: DebugReport["models"], now: number) =>
  * The lines of the `/yc-debug` window, in the order they are shown.
  *
  * Everything that comes from the options is in the first section, once. The
- * other sections hold what the plugin found out while running: the folder,
- * the token, the models and the quota.
+ * other sections hold what the plugin found out while running: the folder
+ * and its cloud, the token, the models and the quota.
  */
 export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] {
-  const { folder } = report.subscription
+  const { folder, cloudId } = report.subscription
   const { token, models } = report
   const entries = Object.entries(report.options ?? {})
   const state = TOKEN_STATE[token.state] ?? TOKEN_STATE_DEFAULT
@@ -345,16 +345,22 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     ...(folder !== null
       ? [
           row("Folder", folder.id),
-          row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source"),
-          // The names come from Resource Manager of Yandex Cloud; a name that did not come has no row.
+          // The names come from Resource Manager of Yandex Cloud.
           ...(folder.name !== undefined ? [row("Folder name", folder.name)] : []),
+          row("Folder source", FOLDER_SOURCE[folder.source] ?? "unknown source"),
+          // The cloud is the one the folder is in; its id comes from the answer about the folder or from the subscription.
+          ...(cloudId !== undefined ? [row("Cloud", cloudId)] : []),
           ...(report.subscription.cloudName !== undefined ? [row("Cloud name", report.subscription.cloudName)] : []),
         ]
       : report.subscription.folderPending === true
         ? [row("Folder", "still being looked up")]
         : [row("Folder", "not found", "warning")]),
-    // The subscription the folder comes from, with every field the API gave.
-    ...Object.entries(report.subscription.selected ?? {}).map(([field, value]) => row(SUBSCRIPTION_FIELD[field] ?? field, value)),
+    // The subscription the folder comes from, with every field the API gave that is not on view
+    // above: its folder and its cloud are the rows `Folder` and `Cloud`. A subscription that names
+    // another folder or cloud than the working one keeps its row: the difference is what matters then.
+    ...Object.entries(report.subscription.selected ?? {})
+      .filter(([field, value]) => !((field === "folder_id" && value === folder?.id) || (field === "cloud_id" && value === cloudId)))
+      .map(([field, value]) => row(SUBSCRIPTION_FIELD[field] ?? field, value)),
     // The plan and the windows are the quota of this subscription.
     ...(usage === null
       ? [row("Quota", "not fetched yet")]

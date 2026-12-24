@@ -225,31 +225,40 @@ describe("the /yc-debug window", () => {
     expect(debugText(pending)).toContain("Folder: still being looked up")
   })
 
-  test("names the folder and its cloud right after the folder, when Resource Manager gave the names", () => {
+  test("the folder and its cloud are each an id with its name under it, when Resource Manager gave the names", () => {
     const both = report({
-      subscription: { folder: { id: "b1gfixtures000000000", source: "subscriptions", name: "fixtures-folder" }, cloudName: "fixtures-cloud" },
+      subscription: {
+        folder: { id: "b1gfixtures000000000", source: "subscriptions", name: "fixtures-folder" },
+        cloudId: "yc.fixtures.cloud",
+        cloudName: "fixtures-cloud",
+      },
     })
     const lines = debugLines(both, NOW)
     const start = lines.findIndex((line) => line.kind === "heading" && line.text === "Subscription Info")
-    expect(lines.slice(start, start + 5).map((line) => (line.kind === "heading" ? line.text : `${line.label}: ${line.text}`))).toEqual([
+    expect(lines.slice(start, start + 6).map((line) => (line.kind === "heading" ? line.text : `${line.label}: ${line.text}`))).toEqual([
       "Subscription Info",
       "Folder: b1gfixtures000000000",
-      "Folder source: from the subscription",
       "Folder name: fixtures-folder",
+      "Folder source: from the subscription",
+      "Cloud: yc.fixtures.cloud",
       "Cloud name: fixtures-cloud",
     ])
     expect(debugText(both, NOW)).toContain("Folder name: fixtures-folder")
 
-    // A name that did not come has no row: here the folder was named and its cloud was refused.
-    const folderOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc", name: "the folder" } } }))
+    // A name that did not come has no row: here the folder was named and its cloud was refused. The cloud keeps its id.
+    const folderOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc", name: "the folder" }, cloudId: "yc.c" } }))
     expect(folderOnly["Folder name"]).toBe("the folder")
+    expect(folderOnly["Cloud"]).toBe("yc.c")
     expect(folderOnly).not.toHaveProperty("Cloud name")
-    const cloudOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc" }, cloudName: "the cloud" } }))
+    const cloudOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc" }, cloudId: "yc.c", cloudName: "the cloud" } }))
+    expect(cloudOnly["Cloud"]).toBe("yc.c")
     expect(cloudOnly["Cloud name"]).toBe("the cloud")
     expect(cloudOnly).not.toHaveProperty("Folder name")
+    // A cloud nobody named has no row at all.
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "yc" } } }))).not.toHaveProperty("Cloud")
   })
 
-  test("shows the chosen subscription with every field the API gave, after the folder", () => {
+  test("shows the chosen subscription after the folder, with every field the API gave but its folder and its cloud", () => {
     const selected = {
       id: "assfixturesubscription",
       cloud_id: "yc.fixtures.cloud",
@@ -259,20 +268,18 @@ describe("the /yc-debug window", () => {
       tariff_id: "assfixturestariff0000",
       new_field: "value",
     }
-    const lines = debugLines(
-      report({ subscription: { folder: { id: "b1gfixtures000000000", source: "subscriptions" }, selected } }),
-      NOW,
-    )
+    const subscription = { folder: { id: "b1gfixtures000000000" as const, source: "subscriptions" as const }, cloudId: "yc.fixtures.cloud", selected }
+    const lines = debugLines(report({ subscription }), NOW)
     // The order is the order of the answer; a field the window does not know keeps the name of the API.
+    // The folder and the cloud of the answer are the rows `Folder` and `Cloud` above: they are not repeated.
     const start = lines.findIndex((line) => line.kind === "heading" && line.text === "Subscription Info")
     const section = lines.slice(start, lines.findIndex((line, index) => index > start && line.kind === "heading"))
     expect(section.map((line) => (line.kind === "heading" ? line.text : line.label))).toEqual([
       "Subscription Info",
       "Folder",
       "Folder source",
+      "Cloud",
       "Subscription ID",
-      "Cloud ID",
-      "Subscription folder",
       "Organization ID",
       "Created",
       "Tariff ID",
@@ -280,6 +287,10 @@ describe("the /yc-debug window", () => {
       "Plan",
       "Windows",
     ])
+    // A subscription that names another folder than the working one keeps its row: the difference is what matters then.
+    const other = rows(report({ subscription: { ...subscription, folder: { id: "b1gtheoption", source: "option" } } }))
+    expect(other["Subscription folder"]).toBe("b1gfixtures000000000")
+    expect(other).not.toHaveProperty("Cloud ID")
     // The subscription is shown only when the plugin asked the API for it.
     expect(Object.keys(rows(report()))).not.toContain("Subscription ID")
   })

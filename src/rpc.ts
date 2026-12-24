@@ -48,6 +48,12 @@ export interface DebugReport {
     } | null
     /** True while the plugin is still looking for the folder (`folder` is `null` then). */
     readonly folderPending?: boolean
+    /**
+     * The id of the cloud the folder is in: the answer of Resource Manager
+     * about the folder gives it, or the subscription the folder comes from.
+     * Absent when neither is known.
+     */
+    readonly cloudId?: string
     /** The name of the cloud the folder is in, from Resource Manager; absent like the name of the folder. */
     readonly cloudName?: string
     /** The subscription the folder is taken from, with every field the API gave; absent otherwise. */
@@ -237,6 +243,8 @@ export const YandexAuth = Rpc.define({
               },
               /** True while the plugin is still looking for the folder (`folder` is `null` then). */
               folderPending: { type: "boolean" },
+              /** The id of the cloud the folder is in; absent when it is not known. */
+              cloudId: { type: "string" },
               /** The name of the cloud the folder is in, from Resource Manager; absent when there is none. */
               cloudName: { type: "string" },
               /** The subscription the folder is taken from, with every field the API gave. */

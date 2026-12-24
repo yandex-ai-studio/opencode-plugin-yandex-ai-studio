@@ -359,16 +359,17 @@ export default Plugin.define({
      */
     const NAMES_TIMEOUT_MS = 5_000
     /**
-     * The names of the folder and of its cloud, as Resource Manager of
+     * The cloud of the folder and the names of both, as Resource Manager of
      * Yandex Cloud gives them (`src/resource-manager.ts`). Nothing when there
      * is nothing to ask with: the lookups switched off, no folder, or no
      * token. A name that did not come is absent: that is no failure of the
      * plugin, and the window shows the ids as it does without them. An answer
      * that came is kept by Resource Manager, so only the first ask waits.
      */
-    const folderNames = async (): Promise<{ folderName?: string; cloudName?: string }> => {
+    const folderNames = async (): Promise<{ folderName?: string; cloudId?: string; cloudName?: string }> => {
       if (resourceManager === undefined || folderId === undefined) return {}
-      const token = manager.peek()
+      // Like every request of the plugin: while a forced refresh goes on, the token it replaces is the one to ask with.
+      const token = manager.held()
       if (token === undefined) return {}
       // One limit for all the requests of one opening: the window waits for them, and never longer than this.
       const controller = new AbortController()
@@ -379,7 +380,7 @@ export default Plugin.define({
         // The cloud is named by the answer about the folder, or by the subscription the folder comes from.
         const cloudId = folder?.cloudId ?? selectedSubscription?.cloud_id
         const cloud = cloudId === undefined ? undefined : await resourceManager.cloud(cloudId, ask)
-        return withoutEmpty({ folderName: folder?.name, cloudName: cloud?.name })
+        return withoutEmpty({ folderName: folder?.name, cloudId, cloudName: cloud?.name })
       } finally {
         clearTimeout(timer)
       }
@@ -421,6 +422,8 @@ export default Plugin.define({
         const status = manager.status()
         const token = manager.peek()
         const failure = manager.failure()
+        // The cloud the folder is in is known without Resource Manager too: the subscription names it.
+        const cloudId = names.cloudId ?? selectedSubscription?.cloud_id
         return {
           // The options of this version that are set. The keys that are not
           // read stand apart, so that they are not taken for working options.
@@ -433,6 +436,7 @@ export default Plugin.define({
               folderId === undefined || folderSource === undefined
                 ? null
                 : { id: folderId, source: folderSource, ...(names.folderName !== undefined ? { name: names.folderName } : {}) },
+            ...(cloudId !== undefined ? { cloudId } : {}),
             ...(names.cloudName !== undefined ? { cloudName: names.cloudName } : {}),
             ...(folderId === undefined && !firstRoundDone ? { folderPending: true } : {}),
             ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
