@@ -94,6 +94,12 @@ jobs:
       matrix:
         opencode: ["2.5", latest]
         shard: [1, 2]
+        # What a cell installs: the newest release of its line, or the newest release.
+        include:
+          - opencode: "2.5"
+            releases: "2.5.*"
+          - opencode: latest
+            releases: latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -102,17 +108,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      # `npm ci` with the SDK of the cell on top takes 15 to 25 s of the
+      # runner. What the two make is kept in the cache, by the lockfile and by
+      # the version the cell resolves to today: a cell that installs `latest`
+      # never gets an older one from the cache. The key names node 24, the
+      # version the step above sets up.
+      - name: The version of the plugin SDK this cell installs
+        id: sdk
+        run: echo "version=$(npm view "@opencode/plugin@${{ matrix.releases }}" version | tail -1 | cut -d"'" -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: modules
+        with:
+          path: node_modules
+          key: node_modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'package.json') }}-${{ steps.sdk.outputs.version }}
       - run: npm ci
-      - name: Install OpenCode and the plugin SDK of this cell
-        run: |
-          npm install --no-save "@opencode/plugin@${{ matrix.opencode }}.*"
-          npm install --global "@opencode/cli@${{ matrix.opencode }}.*"
-        if: matrix.opencode != 'latest'
-      - name: Install OpenCode and the plugin SDK of this cell
-        run: |
-          npm install --no-save "@opencode/plugin@latest"
-          npm install --global "@opencode/cli@latest"
-        if: matrix.opencode == 'latest'
+        if: steps.modules.outputs.cache-hit != 'true'
+      - name: Install the plugin SDK of this cell
+        run: npm install --no-save "@opencode/plugin@${{ matrix.releases }}"
+        if: steps.modules.outputs.cache-hit != 'true'
+      - name: Install OpenCode of this cell
+        run: npm install --global "@opencode/cli@${{ matrix.releases }}"
       - name: Allow network namespaces without root privileges
         # Ubuntu 24.04 limits them; without this `netns.sh` stops the tests.
         run: |
