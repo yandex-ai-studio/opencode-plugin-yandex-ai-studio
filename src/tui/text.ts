@@ -1,5 +1,6 @@
 import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
+import type { HiddenBecause, ShownBecause, Visibility } from "./visibility.js"
 
 /**
  * Texts of the TUI part (toasts and footer), kept apart from the JSX so they
@@ -280,6 +281,30 @@ const quotaMissingRow = (reason: string | undefined): WindowLine => row("Quota",
 const optionText = (value: unknown): string =>
   value === null ? "off" : typeof value === "string" ? value : JSON.stringify(value)
 
+/** Why the indicators of the plugin are shown, as the window of `/yc-debug` says it. */
+const INDICATORS_SHOWN: Record<ShownBecause, string> = {
+  "home screen": "shown: the home screen",
+  "model of the plugin": "shown: a model of this provider is selected in the prompt",
+  "no models": "shown: OpenCode has no models",
+}
+/** Why they are hidden. */
+const INDICATORS_HIDDEN: Record<HiddenBecause, string> = {
+  "another screen": "hidden: this is neither the home screen nor a session",
+  "model of another provider": "hidden: a model of another provider is selected in the prompt",
+  "models not known yet": "hidden: OpenCode has not told its models yet",
+  "no model selected": "hidden: no model is selected in the prompt",
+}
+/**
+ * The decision about the indicators of the plugin (`indicatorVisibility` in
+ * `visibility.ts`) as the row `Indicators` of the window of `/yc-debug` says
+ * it. The decision belongs to the interface part — it follows the screen —
+ * so the row comes from the interface part and not from the report of the
+ * server part.
+ */
+export function indicatorsText(visibility: Visibility): string {
+  return visibility.shown ? INDICATORS_SHOWN[visibility.because] : INDICATORS_HIDDEN[visibility.because]
+}
+
 const listText = (models: DebugReport["models"], now: number) =>
   models.remote === 0
     ? "empty"
@@ -293,8 +318,13 @@ const listText = (models: DebugReport["models"], now: number) =>
  * Everything that comes from the options is in the first section, once. The
  * other sections hold what the plugin found out while running: the folder
  * and its cloud, the token, the models and the quota.
+ *
+ * `visibility` is the decision of the interface part about its indicators on
+ * the screen that is on (`indicatorVisibility`); with it the window says
+ * whether they are shown and why. The interface part always knows it; without
+ * it — the report alone — the row is left out.
  */
-export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] {
+export function debugLines(report: DebugReport, now = Date.now(), visibility?: Visibility): WindowLine[] {
   const { folder, cloudId } = report.subscription
   const { token, models } = report
   const entries = Object.entries(report.options ?? {})
@@ -357,6 +387,8 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),
+    // Whether the indicators are shown follows the model that is selected, so the decision stands with the models.
+    ...(visibility !== undefined ? [row("Indicators", indicatorsText(visibility))] : []),
     // The messages of the plugin are in this file: it is the first place to look when something is off.
     heading("Log"),
     row("File", report.log.file),
@@ -373,8 +405,8 @@ const linesText = (lines: readonly WindowLine[]) =>
     .trim()
 
 /** The window of `/yc-debug` as plain text, for `copy c`. */
-export function debugText(report: DebugReport, now = Date.now()): string {
-  return linesText(debugLines(report, now))
+export function debugText(report: DebugReport, now = Date.now(), visibility?: Visibility): string {
+  return linesText(debugLines(report, now, visibility))
 }
 
 // ---- the `/yc-usage` window ----
