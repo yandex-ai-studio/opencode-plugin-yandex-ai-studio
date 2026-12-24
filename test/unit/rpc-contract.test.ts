@@ -101,7 +101,7 @@ describe("YandexAuth contract", () => {
     const report = {
       options: {},
       subscription: { folder: null },
-      token: { state: "missing", refreshing: false, method: "yc" },
+      token: { state: "missing", refreshing: false, method: "yc", browserSignIns: 0 },
       models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
       usage: null,
       log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
@@ -129,6 +129,13 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, token: { ...report.token, window: "error" } })).toEqual([])
     expect(validateSchema(debug, { ...report, token: { ...report.token, window: "open" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, token: { ...report.token, window: true } })).not.toEqual([])
+    // The count of the browser sign-ins is a number and is always there; the reason of a missing quota is a string, and only when there is one.
+    expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: 2 } })).toEqual([])
+    expect(validateSchema(debug, { ...report, token: { state: "missing", refreshing: false, method: "yc" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: "none" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, usageError: "the usage endpoint is switched off" })).toEqual([])
+    expect(validateSchema(debug, { ...report, usageError: null })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, usageError: 500 })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
     const full = {
@@ -151,12 +158,15 @@ describe("YandexAuth contract", () => {
         refreshedAt: 1,
         key: "present",
         window: "browser",
+        browserSignIns: 1,
       },
       models: { total: 1, configured: 0, remote: 1, fromSavedList: true, remoteCheckedAt: 1 },
       usage: { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false },
       log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "DEBUG", failures: 3 },
     }
     expect(validateSchema(debug, full)).toEqual([])
+    // Without the quota, the report may name why.
+    expect(validateSchema(debug, { ...full, usage: null, usageError: "HTTP 500" })).toEqual([])
     // While the folder is still being looked for, the report says so next to `folder: null`.
     expect(validateSchema(debug, { ...full, subscription: { folder: null, folderPending: true } })).toEqual([])
     // The mark says "still looking": it is a boolean.
@@ -181,7 +191,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
     // The states without a sign-in come with the reason, in full.
     for (const state of ["interactive", "signed-out", "failed"]) {
-      expect(validateSchema(debug, { ...full, token: { state, method: "yc", refreshing: false, error: "yc exited with code 1" } })).toEqual([])
+      expect(validateSchema(debug, { ...full, token: { state, method: "yc", refreshing: false, browserSignIns: 0, error: "yc exited with code 1" } })).toEqual([])
     }
     // A state that does not exist, and a reason that is not text.
     expect(validateSchema(debug, { ...full, token: { ...full.token, state: "unknown" } })).not.toEqual([])

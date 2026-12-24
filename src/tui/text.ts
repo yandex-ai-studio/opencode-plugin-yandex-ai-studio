@@ -1,4 +1,4 @@
-import { QUOTA_WARN_PERCENT, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
 
 /**
@@ -260,6 +260,22 @@ const oauthLines = (token: DebugReport["token"], now: number): WindowLine[] => [
   ...(token.refreshedAt !== undefined ? [row("Last refresh", agoText(token.refreshedAt, now))] : []),
   ...(token.key !== undefined ? [row("Sign-in key", SIGN_IN_KEY[token.key]?.text ?? "unknown", SIGN_IN_KEY[token.key]?.feedback)] : []),
 ]
+
+/**
+ * How many browser sign-ins in a row ended without a sign-in, against the
+ * limit at which the plugin stops asking by itself. A count from the first
+ * one on is a warning: the browser will open again by itself. The limit is
+ * an error: the sign-in is asked for by the `/yc-auth` command only.
+ */
+const signInsRow = (used: number): WindowLine => {
+  const count = `${used} of ${SIGN_IN_ATTEMPTS_LIMIT} in a row ended without a sign-in`
+  return used >= SIGN_IN_ATTEMPTS_LIMIT
+    ? row("Browser sign-ins", `${count}: the plugin will not ask by itself`, "error")
+    : row("Browser sign-ins", count, used > 0 ? "warning" : undefined)
+}
+
+/** The row of the quota when there is none: the reason, when the plugin knows it. */
+const quotaMissingRow = (reason: string | undefined): WindowLine => row("Quota", reason === undefined ? "not fetched yet" : `not fetched: ${reason}`)
 /** An option as the window shows it; an endpoint switched off with `null` is named. */
 const optionText = (value: unknown): string =>
   value === null ? "off" : typeof value === "string" ? value : JSON.stringify(value)
@@ -322,9 +338,7 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
       .filter(([field, value]) => !((field === "folder_id" && value === folder?.id) || (field === "cloud_id" && value === cloudId)))
       .map(([field, value]) => row(SUBSCRIPTION_FIELD[field] ?? field, value)),
     // The plan and the windows are the quota of this subscription.
-    ...(usage === null
-      ? [row("Quota", "not fetched yet")]
-      : [
+    ...(usage === null ? [quotaMissingRow(report.usageError)] : [
           row("Plan", usage.planType),
           row("Windows", `5h ${usage.primaryPercent}% · 7d ${usage.secondaryPercent}%`, usageFeedback),
         ]),
@@ -337,6 +351,9 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
     ...(token.preview !== undefined ? [row("Token", token.preview)] : []),
     ...(token.method === "oauth" ? oauthLines(token, now) : []),
+    // The count of the browser sign-ins that ended without a sign-in is shared by every window of OpenCode.
+    // (A server part of an older version does not send it: the count is shown as empty then.)
+    signInsRow(token.browserSignIns ?? 0),
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),

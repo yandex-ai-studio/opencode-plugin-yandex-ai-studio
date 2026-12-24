@@ -1558,12 +1558,73 @@ describe("the debug method", () => {
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
     // No token, and the attempt to get one broke before the browser was asked for.
-    expect(report.token).toEqual({ state: "failed", method: "yc", refreshing: false, window: "closed", error: expect.stringContaining("no-yc-here") })
+    expect(report.token).toEqual({
+      state: "failed",
+      method: "yc",
+      refreshing: false,
+      window: "closed",
+      browserSignIns: 0,
+      error: expect.stringContaining("no-yc-here"),
+    })
     expect(report.token).not.toHaveProperty("preview")
     // The endpoints were switched off, and that is how the options say it.
     expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
     expect(report.usage).toBeNull()
+    // The quota is missing because the endpoint is switched off, and the report says so.
+    expect(report.usageError).toBe("the usage endpoint is switched off")
+  })
+
+  test("names why there is no quota, when the plugin knows it", async () => {
+    const debugOf = async (context: FakeContext) => (await context.handlers.debug(undefined as never)) as DebugReport
+
+    // There is no token to ask with.
+    const signedOut = await start({ baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here"), codexModelsEndpoint: null })
+    await until("the failed attempt", () => signedOut.emitted.some((e) => e.name === "auth.failed"))
+    expect(await debugOf(signedOut)).toMatchObject({ usage: null, usageError: "there is no token to ask with; sign in with the /yc-auth command" })
+    expect(signedOut.contractViolations).toEqual([])
+
+    // The request failed: its message, the same that the window of `/yc-usage` reads after the words of its own.
+    overrides["/api/codex/usage"] = () => ({ status: 500, body: "boom" })
+    const failed = await start({ baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null }, { [STORAGE_KEY]: storedState() })
+    await settle(failed)
+    const report = await debugOf(failed)
+    expect(report.usage).toBeNull()
+    expect(report.usageError).toContain("HTTP 500")
+    expect(await failed.handlers.refreshUsage(undefined as never)).toEqual({ usage: null, error: `Could not get the usage data: ${report.usageError}` })
+    expect(failed.contractViolations).toEqual([])
+  })
+
+  test("the failure of the quota request is forgotten with the account: after a sign-out in another window the report names the missing token", async () => {
+    overrides["/api/codex/usage"] = () => ({ status: 500, body: "boom" })
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const debug = async () => (await context.handlers.debug(undefined as never)) as DebugReport
+    expect((await debug()).usageError).toContain("HTTP 500")
+
+    // Another copy of the plugin signed out: its mark is in the storage, the token is gone, and the event was sent.
+    context.storage.delete(STORAGE_KEY)
+    context.storage.set("signed-out", { at: Date.now(), method: "yc" })
+    context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
+    await until("the sign-out taken into account", () => settings(context).apiKey === "PENDING-YC-LOGIN")
+    await Bun.sleep(300)
+    // The failure belonged to the request of the account that signed out.
+    expect(await debug()).toMatchObject({ usage: null, usageError: "there is no token to ask with; sign in with the /yc-auth command" })
+  })
+
+  test("shows how many browser sign-ins in a row ended without a sign-in, as the storage holds it", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const count = async () => ((await context.handlers.debug(undefined as never)) as DebugReport).token.browserSignIns
+    // No browser sign-in ended without a sign-in.
+    expect(await count()).toBe(0)
+    // Another window of OpenCode opened the browser twice, and nobody signed in.
+    context.storage.set("failed-sign-in", { at: Date.now(), browser: true, browserSignIns: 2, method: "yc" })
+    expect(await count()).toBe(2)
+    // The count of another way of signing in is not the count of this plugin.
+    context.storage.set("failed-sign-in", { at: Date.now(), browser: true, browserSignIns: 3, method: "oauth" })
+    expect(await count()).toBe(0)
+    expect(context.contractViolations).toEqual([])
   })
 })
 

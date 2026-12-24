@@ -3,7 +3,9 @@ import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
+import { SIGN_IN_ATTEMPTS_LIMIT } from "./rpc.js"
 import { sameSignInStage, type StoredSignInStage } from "./signin-stage.js"
+
 import { createYcTokenSource } from "./token-yc.js"
 import { TokenSourceError, type SignOutResult, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 
@@ -123,16 +125,16 @@ export interface TokenMarks {
 }
 
 /**
- * How many browser sign-ins in a row may end without a sign-in before the
- * plugin stops asking by itself, even with `autologin` on. Only attempts
- * that opened the browser are counted: they are the ones that bother the
- * user. The count is shared by every window of OpenCode (it lives in the
- * storage of the plugin, see `TokenMarks`): a window that is opened later
- * asks for no sign-in by itself because of the failures of the others.
- * A sign-in, the command `/yc-auth` and a new start of OpenCode begin the
- * count again.
+ * The limit of the browser sign-ins in a row that ended without a sign-in
+ * is part of the contract (`src/rpc.ts`): the window of `/yc-debug` shows
+ * the count against it. Only attempts that opened the browser are counted:
+ * they are the ones that bother the user. The count is shared by every
+ * window of OpenCode (it lives in the storage of the plugin, see
+ * `TokenMarks`): a window that is opened later asks for no sign-in by
+ * itself because of the failures of the others. A sign-in, the command
+ * `/yc-auth` and a new start of OpenCode begin the count again.
  */
-export const SIGN_IN_ATTEMPTS_LIMIT = 3
+export { SIGN_IN_ATTEMPTS_LIMIT }
 
 /** What comes after the count of the browser sign-ins that is full: how to go on. */
 const ASK_AGAIN = "Run the /yc-auth command, or start opencode again."

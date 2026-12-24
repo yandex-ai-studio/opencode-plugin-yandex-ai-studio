@@ -15,6 +15,16 @@ const SIGN_IN_METHODS = ["yc", "oauth"] as const
 export const QUOTA_WARN_PERCENT = 80
 
 /**
+ * How many browser sign-ins in a row may end without a sign-in before the
+ * plugin stops asking by itself, even with `autologin` on (the token
+ * manager, `src/token.ts`, counts them in every window of OpenCode alike).
+ * The limit lives with the contract because both parts need it: the server
+ * part to stop asking, the window of `/yc-debug` to show the count against
+ * it.
+ */
+export const SIGN_IN_ATTEMPTS_LIMIT = 3
+
+/**
  * A copy of an object without the fields that have no value. OpenCode rejects
  * an event or an answer of a method whole when a field of the contract is
  * present as `undefined`: the contract wants a value of the named type.
@@ -84,6 +94,12 @@ export interface DebugReport {
     readonly key?: "present" | "not created yet" | "unreadable"
     /** The stage of the window of the sign-in (see `SignInStage`): the same in every window of OpenCode. */
     readonly window?: SignInStageName
+    /**
+     * How many browser sign-ins in a row ended without a sign-in, in every
+     * window of OpenCode alike: the plugin stops asking by itself when the
+     * count reaches `SIGN_IN_ATTEMPTS_LIMIT`.
+     */
+    readonly browserSignIns: number
   }
   readonly models: {
     readonly total: number
@@ -99,6 +115,15 @@ export interface DebugReport {
     readonly secondaryPercent: number
     readonly limitReached: boolean
   } | null
+  /**
+   * Why there is no quota (`usage` is `null` then), when the plugin knows:
+   * the message of the request that failed, `the usage endpoint is switched
+   * off`, or `there is no token to ask with; sign in with the /yc-auth
+   * command`. Absent when the quota is there, and when nothing went wrong
+   * and the quota simply was not asked for yet. The method `refreshUsage`
+   * puts the same words after `Could not get the usage data:`.
+   */
+  readonly usageError?: string
   /** The log of the plugin: where its messages go and from what level. */
   readonly log: {
     /** The file the messages are written to. */
@@ -310,8 +335,10 @@ export const YandexAuth = Rpc.define({
               key: { type: "string", enum: ["present", "not created yet", "unreadable"] },
               /** The stage of the window of the sign-in: the same in every window of OpenCode. */
               window: { type: "string", enum: [...SIGN_IN_STAGES] },
+              /** How many browser sign-ins in a row ended without a sign-in, in every window of OpenCode alike. */
+              browserSignIns: { type: "number" },
             },
-            required: ["state", "refreshing", "method"],
+            required: ["state", "refreshing", "method", "browserSignIns"],
             additionalProperties: false,
           },
           models: {
@@ -339,6 +366,8 @@ export const YandexAuth = Rpc.define({
             required: ["planType", "primaryPercent", "secondaryPercent", "limitReached"],
             additionalProperties: false,
           },
+          /** Why there is no quota, when the plugin knows; absent otherwise. */
+          usageError: { type: "string" },
           /** The log of the plugin: the file its messages go to and the lowest level that is written. */
           log: {
             type: "object",
