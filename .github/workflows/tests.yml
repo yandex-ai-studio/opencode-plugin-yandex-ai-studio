@@ -131,8 +131,23 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
           unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
-      # Six workers on four vCPU, more than the script takes by default, and the
-      # recorded durations of the files, which the script passes to `bun test`:
-      # the workers start with the slowest files, so a long file does not start
-      # last and hold up the run.
+      # The durations of the files, as the last successful run measured them. The
+      # script of the tests hands them to `bun test`, which then starts the workers
+      # with the slowest files: a long file does not start last and hold up the run.
+      # After the tests the script writes the durations of this run back, and the
+      # last step keeps them in the cache for the next run. Nothing refreshes them
+      # by hand. The cache is per cell of the matrix: the files take different
+      # time under different versions of OpenCode.
+      - uses: actions/cache/restore@v4
+        with:
+          path: test/integration/tui/timings.json
+          key: tui-timings-${{ matrix.opencode }}-${{ github.run_id }}
+          restore-keys: tui-timings-${{ matrix.opencode }}-
+      # Six workers on four vCPU, more than the script takes by default.
       - run: npm run test:tui -- --parallel=6
+      # A step runs only after the steps before it succeeded, so the cache keeps
+      # the durations of a run that passed.
+      - uses: actions/cache/save@v4
+        with:
+          path: test/integration/tui/timings.json
+          key: tui-timings-${{ matrix.opencode }}-${{ github.run_id }}
