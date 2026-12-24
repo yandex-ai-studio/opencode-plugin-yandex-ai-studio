@@ -789,6 +789,33 @@ describe("TokenManager", () => {
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.succeeded" })
   })
 
+  test("a window that waits for the sign-in of another window is told the stage of the window of the sign-in as the storage holds it, once per stage", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 2_000 })
+    const { pending, waiting } = await askedElsewhere(first, second)
+    // Nothing is written yet: nothing is told.
+    expect(shared.stages).toEqual([])
+
+    // The leading window writes the stage of its browser; the waiting window reads it in the storage.
+    shared.marks.window = { stage: "browser", method: "yc", timeoutMs: 2_000, at: Date.now() }
+    await until(() => shared.stages.length === 1)
+    expect(shared.stages[0]).toMatchObject({ stage: "browser", timeoutMs: 2_000 })
+
+    // The same stage written anew is not told a second time.
+    shared.marks.window = { ...shared.marks.window!, at: Date.now() + 1 }
+    await Bun.sleep(700)
+    expect(shared.stages).toHaveLength(1)
+
+    // The stage changes while the sign-in is still waited for: the window was closed without cancelling
+    // anything, as when the attempt is over. The waiting window is told.
+    shared.marks.window = { stage: "closed", method: "yc", at: Date.now() }
+    await until(() => shared.stages.length === 2)
+    expect(shared.stages[1]).toMatchObject({ stage: "closed" })
+
+    // The attempts end.
+    first.manager.cancel()
+    await Promise.allSettled([pending, waiting])
+  })
+
   test("/yc-auth asked in a window that waits for the sign-in of another window makes it ask in its own right", async () => {
     const { first, second } = windows({ interactiveTimeoutMs: 300 })
     const { pending, waiting } = await askedElsewhere(first, second)
