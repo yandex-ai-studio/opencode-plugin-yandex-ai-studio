@@ -91,6 +91,12 @@ jobs:
       fail-fast: false
       matrix:
         opencode: ["2.5", latest]
+        # What a cell installs: the newest release of its line, or the newest release.
+        include:
+          - opencode: "2.5"
+            releases: "2.5.*"
+          - opencode: latest
+            releases: latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -99,21 +105,49 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      # `npm ci` with the SDK of the cell on top takes 15 to 25 s of the
+      # runner. What the two make is kept in the cache, by the lockfile and by
+      # the version the cell resolves to today: a cell that installs `latest`
+      # never gets an older one from the cache. The key names node 24, the
+      # version the step above sets up.
+      - name: The version of the plugin SDK this cell installs
+        id: sdk
+        run: echo "version=$(npm view "@opencode/plugin@${{ matrix.releases }}" version | tail -1 | cut -d"'" -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: modules
+        with:
+          path: node_modules
+          key: node_modules-${{ runner.os }}-node24-${{ hashFiles('package-lock.json', 'package.json') }}-${{ steps.sdk.outputs.version }}
       - run: npm ci
-      - name: Install OpenCode and the plugin SDK of this cell
-        run: |
-          npm install --no-save "@opencode/plugin@${{ matrix.opencode }}.*"
-          npm install --global "@opencode/cli@${{ matrix.opencode }}.*"
-        if: matrix.opencode != 'latest'
-      - name: Install OpenCode and the plugin SDK of this cell
-        run: |
-          npm install --no-save "@opencode/plugin@latest"
-          npm install --global "@opencode/cli@latest"
-        if: matrix.opencode == 'latest'
+        if: steps.modules.outputs.cache-hit != 'true'
+      - name: Install the plugin SDK of this cell
+        run: npm install --no-save "@opencode/plugin@${{ matrix.releases }}"
+        if: steps.modules.outputs.cache-hit != 'true'
+      - name: Install OpenCode of this cell
+        run: npm install --global "@opencode/cli@${{ matrix.releases }}"
       - name: Allow network namespaces without root privileges
         # Ubuntu 24.04 limits them; without this `netns.sh` stops the tests.
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
           unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
-      - run: npm run test:tui
+      # The durations of the files, as the last successful run measured them. The
+      # script of the tests hands them to `bun test`, which then starts the workers
+      # with the slowest files: a long file does not start last and hold up the run.
+      # After the tests the script writes the durations of this run back, and the
+      # last step keeps them in the cache for the next run. Nothing refreshes them
+      # by hand. The cache is per cell of the matrix: the files take different
+      # time under different versions of OpenCode.
+      - uses: actions/cache/restore@v4
+        with:
+          path: test/integration/tui/timings.json
+          key: tui-timings-${{ matrix.opencode }}-${{ github.run_id }}
+          restore-keys: tui-timings-${{ matrix.opencode }}-
+      # Six workers on four vCPU, more than the script takes by default.
+      - run: npm run test:tui -- --parallel=6
+      # A step runs only after the steps before it succeeded, so the cache keeps
+      # the durations of a run that passed.
+      - uses: actions/cache/save@v4
+        with:
+          path: test/integration/tui/timings.json
+          key: tui-timings-${{ matrix.opencode }}-${{ github.run_id }}
