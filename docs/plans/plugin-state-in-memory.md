@@ -7,7 +7,7 @@
 ## Как копии узнают друг о друге
 
 - Сервер OpenCode держит по одной копии плагина на каждый каталог, с которым работает.
-  Общие у копий только storage плагина (`iam-token`, `oauth-sign-in`, `model-inventory`,
+  Общие у копий только storage плагина (`iam-token`, `token-account`, `oauth-sign-in`, `model-inventory`,
   отметки `signed-out` и `failed-sign-in`) и два файла: ключ входа и файл лока обновления.
 - Об изменении, сделанном другой копией, копия узнаёт событием `yandex-auth.changed`
   (сразу), таймером в две минуты или своей попыткой входа. До этого её память показывает
@@ -30,7 +30,7 @@
 | Запись входа OAuth | `src/token-oauth.ts` | Хранилась для показания окна | Только перед своей попыткой входа | Убрано в PR #42: читается из storage |
 | Состояние ключа входа и клиент с ключом | `src/token-oauth.ts` | Хранились для показания окна и повторных запросов | Только при выходе в этой же копии | Убрано: клиент строится из файла при каждом обращении, показание проверяет файл |
 | Отметки выхода и неудачной попытки | `src/token.ts` | Не хранятся | `marks()` при каждом `sync()` | Уже читаются напрямую |
-| Папка, её источник и подписка (`folderId`, `folderSource`, `selectedSubscription`, `folderToken`) | `src/index.ts` | Данные аккаунта текущего токена | `forgetAccount`, `adoptFolder` | Остаётся |
+| Папка, её источник и подписка (`folderId`, `folderSource`, `selectedSubscription`, `folderToken`) | `src/index.ts` | Данные аккаунта текущего токена. Ответ подписок, откуда папка взялась, — общая запись в storage (`token-account`, с токеном, с которым его спросили): копия, которой нужна папка для токена с записью, читает её в круге и ручку не спрашивает | `forgetAccount`, `adoptFolder` | Остаётся |
 | Список моделей (`inventory`) | `src/index.ts` | Кэш ответа API; копия лежит в storage (`model-inventory`) | `dropInventory`, `adoptFolder` | Остаётся |
 | Квота (`usage`) | `src/index.ts` | Кэш на 60 секунд | `forgetUsage`, `followTheAccount` | Остаётся |
 | Идущее действие (`inflight`, `pendingCheck`, `running`, `queued`, `inventoryInflight`, `folderInflight`, `firstRoundDone`, `stopOpen`, `rejected`, `replaced`) | `src/index.ts`, `src/token.ts`, `src/token-oauth.ts` | Состояние запроса, который идёт | Кончается вместе с действием | Остаётся |

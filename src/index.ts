@@ -15,6 +15,7 @@ import {
   SignInStoppedError,
   TokenManager,
   type SignInState,
+  type TokenAccount,
   type TokenState,
 } from "./token.js"
 import { loadOrCreateDpopKey, resolveOAuthEndpoints } from "./oauth.js"
@@ -104,6 +105,18 @@ const DEFAULT_MODELS_CACHE_MS = 10 * 60 * 1000
 const FIRST_LISTING_WAIT_MS = 5_000
 
 const STORAGE_KEY = "iam-token"
+/**
+ * What was found for the account of a token — the folder the subscriptions
+ * named — with the token it was found with. It is a record of its own, next
+ * to the record of the token: the record of the token is written only under
+ * the lock of the refresh, and the folder is found outside of it. A record
+ * of another token is not the account of this one, and is not taken.
+ */
+const ACCOUNT_KEY = "token-account"
+interface AccountRecord {
+  readonly token: string
+  readonly account: TokenAccount
+}
 /**
  * The marks that the windows of OpenCode leave each other, in ms and with
  * the way of signing in they were made in. A window takes a mark into
@@ -637,6 +650,14 @@ export default Plugin.define({
         save: async (state) => {
           const record: TokenState = { ...state, method: effectiveAuthMethod }
           await ctx.storage.set(STORAGE_KEY, record as unknown as Parameters<typeof ctx.storage.set>[1])
+          // What was found for the account goes with the token it is kept for:
+          // a token that keeps it gets the record, one that may be of another
+          // account leaves none behind.
+          if (state.account !== undefined) {
+            await ctx.storage.set(ACCOUNT_KEY, { token: state.token, account: state.account } as unknown as Parameters<typeof ctx.storage.set>[1])
+          } else {
+            await ctx.storage.remove(ACCOUNT_KEY)
+          }
           // A sign-in ends the sign-out, and the sign-ins that ended without
           // one before it are of no use to the other windows any more.
           await ctx.storage.remove(SIGN_OUT_KEY)
@@ -650,8 +671,14 @@ export default Plugin.define({
           // without the mark, in which it would ask for a sign-in.
           await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
+          await ctx.storage.remove(ACCOUNT_KEY)
           // The sign-out begins the count of the browser sign-ins again, like a sign-in does.
           await ctx.storage.remove(FAILED_SIGN_IN_KEY)
+          void announceChanged()
+        },
+        keepAccount: async (token, account) => {
+          await ctx.storage.set(ACCOUNT_KEY, { token, account } as unknown as Parameters<typeof ctx.storage.set>[1])
+          // The copies of this server look at the storage at once; the others do so at their two-minute check.
           void announceChanged()
         },
         marks: readMarks,
@@ -866,12 +893,13 @@ export default Plugin.define({
       if (!listKept && inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
     /**
-     * The token the subscriptions were asked with. The folder they name
-     * belongs to the account of that token, and the next token may be another
-     * account: a browser sign-in (`/yc-auth` or the sign-in by itself) lets
-     * the person choose the account, and another instance of the plugin (another
-     * window of OpenCode) may have signed in with another one. While the token
-     * is the same the subscriptions are not asked again.
+     * The token the subscriptions were asked with, or the token what they
+     * answered is kept for (`ACCOUNT_KEY`). The folder they name belongs to
+     * the account of that token, and the next token may be another account:
+     * a browser sign-in (`/yc-auth` or the sign-in by itself) lets the
+     * person choose the account, and another instance of the plugin (another
+     * window of OpenCode) may have signed in with another one. While the
+     * token is the same the subscriptions are not asked again.
      */
     let folderToken: string | undefined
     /**
@@ -897,15 +925,34 @@ export default Plugin.define({
     }
     /** The request to the subscriptions that is running: kicks that overlap share it. */
     let folderInflight: Promise<void> | undefined
+    /** What was found for the account and kept for a token (`ACCOUNT_KEY`), when the record is the one of that token: a record of another token is not the account of this one. */
+    const accountKeptFor = async (token: string): Promise<TokenAccount | undefined> => {
+      const kept = (await ctx.storage.get(ACCOUNT_KEY).catch(() => undefined)) as AccountRecord | undefined
+      return kept?.token === token ? kept.account : undefined
+    }
     /**
-     * Asks the subscriptions for the folder of the account of the current
-     * token, and makes it the folder. Until the request succeeds, the folder
-     * of the previous token stays in use: the timer of the folder asks again.
+     * Makes the folder of the account of the current token the working
+     * folder. The subscriptions are asked only when the account of the token
+     * was not found yet: what they answered is kept with the token (see
+     * `ACCOUNT_KEY`), and every copy of the plugin finds it there — one that
+     * starts later, or that takes a token another copy made, asks nothing.
+     * Until the request succeeds, the folder of the previous token stays in
+     * use: the timer of the folder asks again.
      */
     const followTheFolder = (endpoint: string): Promise<void> =>
       (folderInflight ??= (async () => {
         const token = manager.peek()
         if (!token) return
+        const kept = await accountKeptFor(token)
+        if (kept !== undefined) {
+          folderToken = token
+          selectedSubscription = kept.subscription
+          if (folderId !== kept.folderId) {
+            log.info("folder-id from the subscription kept with the token", { folder: kept.folderId, tariff: kept.subscription.tariff_id ?? "?" })
+            adoptFolder(kept.folderId, "subscriptions")
+          }
+          return
+        }
         try {
           const subs = await fetchSubscriptions(endpoint, token, { log })
           folderToken = token
@@ -924,6 +971,15 @@ export default Plugin.define({
             // The account of this token has no subscription with a folder.
             log.info("the folder of the subscription is forgotten: the account of this token has no subscription with a folder")
             adoptFolder(undefined, "subscriptions")
+          }
+          // What the subscriptions answered is kept with the token, for every copy of the plugin.
+          if (first) {
+            try {
+              await manager.foundAccount(token, { folderId: first.folderId, subscription: first.raw })
+            } catch (err) {
+              // The folder works in this copy all the same; a copy that does not find it kept asks the subscriptions for itself.
+              log.warn("the folder of the subscriptions was not kept with the token", { error: (err as Error).message })
+            }
           }
         } catch (err) {
           log.warn("subscriptions fetch failed", { error: (err as Error).message })
