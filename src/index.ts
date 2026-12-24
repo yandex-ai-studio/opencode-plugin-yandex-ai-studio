@@ -4,6 +4,7 @@ import { chooseAuthMethod } from "./auth-method.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
 import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { nextStage, readSignInStage, sameSignInStage, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
@@ -17,7 +18,7 @@ import {
 } from "./token.js"
 import { loadOrCreateDpopKey, resolveOAuthEndpoints } from "./oauth.js"
 import { createResourceManager } from "./resource-manager.js"
-import type { TokenSource, TokenSourceDetails } from "./token-source.js"
+import { TokenSourceError, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 import { createYandexCloud, DEFAULT_YANDEX_CLOUD_ENDPOINT } from "./yandex-cloud.js"
 import { createOAuthTokenSource, dpopKeyFile, type OAuthSaved, openInBrowser, unusableOAuthSource } from "./token-oauth.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS } from "./token-yc.js"
@@ -109,9 +110,22 @@ const STORAGE_KEY = "iam-token"
  * new start of OpenCode) signs in by itself again.
  */
 const SIGN_OUT_KEY = "signed-out"
+/**
+ * The last attempt that ended without a token: when, whether its browser
+ * was open, whether the user stopped it, and how many browser sign-ins in a
+ * row ended without a sign-in up to it — the limit is shared by every
+ * window of OpenCode. The record keeps the process that made it: a new
+ * start of OpenCode begins the count again.
+ */
 const FAILED_SIGN_IN_KEY = "failed-sign-in"
+/**
+ * The stage of the window of the sign-in (see `src/signin-stage.ts`): the
+ * window is the same in every window of OpenCode because every copy of the
+ * plugin keeps the stage here.
+ */
+const SIGN_IN_WINDOW_KEY = "sign-in-window"
 type Mark = { at: number; method: "yc" | "oauth" }
-type FailedSignInMark = Mark & { browser: boolean }
+type FailedSignInMark = Mark & { browser: boolean; cancelled?: boolean; browserSignIns?: number; pid?: number }
 /** Reads a mark of the storage; one made in another way of signing in is not this plugin's business. */
 const ownMark = <T extends Mark>(mark: T | undefined, method: "yc" | "oauth"): T | undefined => (mark?.method === method ? mark : undefined)
 
@@ -309,6 +323,11 @@ export default Plugin.define({
     if (auth.problem !== undefined) log.warn("the option authMethod is not understood; signing in with yc", { error: auth.problem })
     const effectiveAuthMethod = auth.method
     log.info("the way to sign in is chosen", { method: effectiveAuthMethod })
+    // A new start of OpenCode begins the count of the browser sign-ins
+    // again. The record of the count keeps the process that made it: one of
+    // another process belongs to a start that is over.
+    const failedSignIn = (await ctx.storage.get(FAILED_SIGN_IN_KEY)) as FailedSignInMark | undefined
+    if (failedSignIn !== undefined && failedSignIn.pid !== process.pid) await ctx.storage.remove(FAILED_SIGN_IN_KEY)
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
@@ -385,23 +404,49 @@ export default Plugin.define({
         clearTimeout(timer)
       }
     }
+    /**
+     * The stage of the window of the sign-in as the storage holds it (see
+     * `src/signin-stage.ts`). A record of another way of signing in belongs
+     * to another plugin, and no record is the closed window.
+     */
+    const readStage = async (): Promise<SignInStage> =>
+      readSignInStage(await ctx.storage.get(SIGN_IN_WINDOW_KEY), effectiveAuthMethod) ?? { stage: "closed", method: effectiveAuthMethod }
+    /**
+     * What happened to the sign-in (`step`) is applied to the stage the
+     * storage holds now, and a change is told to every window of OpenCode
+     * by the event `auth.stage`. The answer is the stage afterwards.
+     */
+    const applyStep = async (step: SignInStep): Promise<SignInStage> => {
+      const current = await readStage()
+      const next = nextStage(current, step) ?? current
+      // The answer of a method carries no moment of writing (see `withoutTime`).
+      if (sameSignInStage(current, next)) return withoutTime(current)
+      await ctx.storage.set(SIGN_IN_WINDOW_KEY, { ...next, at: Date.now() } as unknown as Parameters<typeof ctx.storage.set>[1])
+      log.info("the window of the sign-in changed its stage", {
+        stage: next.stage,
+        method: next.method,
+        ...(next.stage === "browser" ? { timeoutMs: next.timeoutMs } : {}),
+        ...(next.stage === "closed" && next.cancelled === true ? { cancelled: true } : {}),
+      })
+      await rpc.events.emit("auth.stage", withoutTime(next) as never)
+      return next
+    }
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         await pendingCheck
         const s = manager.status()
-        const out: { state: SignInState; method: "yc" | "oauth"; profile?: string; expiresAt?: number; timeoutMs?: number } = {
-          state: manager.phase(),
-          method: effectiveAuthMethod,
-        }
-        if (profile !== undefined && oauth === undefined) out.profile = profile
-        if (s.expiresAt !== undefined) out.expiresAt = s.expiresAt
-        // How long the browser sign-in may take, while it is waited for.
-        if (out.state === "interactive") out.timeoutMs = manager.signInTimeoutMs()
-        return out
+        return withoutEmpty({ state: manager.phase(), method: effectiveAuthMethod, expiresAt: s.expiresAt })
       },
+      /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. */
+      stage: async () => withoutTime(await readStage()),
+      /**
+       * The user closed the window of the sign-in in some window of OpenCode.
+       * The stage is shared, so the window closes everywhere, and the copy
+       * whose browser is open for the sign-in learns of it and cancels the
+       * sign-in: the method may be answered by any copy of the plugin.
+       */
+      close: async () => applyStep({ kind: "closed", method: effectiveAuthMethod }),
       usage: async () => usage.snapshot ?? null,
-      /** Stops the sign-in whose browser is open; see `TokenManager.cancel()`. */
-      cancel: async () => ({ cancelled: manager.cancel() }),
       /** Asks the API for the quota right now, for the window of `/yc-usage`. */
       refreshUsage: async (): Promise<UsageRefresh> => {
         await refreshUsage(true)
@@ -449,6 +494,8 @@ export default Plugin.define({
             // Why there is no sign-in: the reason of the last attempt that failed.
             ...(failure !== undefined ? { error: failure.reason } : {}),
             method: effectiveAuthMethod,
+            // The stage of the window of the sign-in is read from the storage here, as at every event: it is shared by every window of OpenCode.
+            window: (await readStage()).stage,
             // What the OAuth sign-in keeps; `yc` has nothing of the kind.
             // What the OAuth sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
             ...(oauth === undefined ? {} : withoutEmpty(await manager.details())),
@@ -548,25 +595,57 @@ export default Plugin.define({
           // without the mark, in which it would ask for a sign-in.
           await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
+          // The sign-out begins the count of the browser sign-ins again, like a sign-in does.
+          await ctx.storage.remove(FAILED_SIGN_IN_KEY)
           void announceChanged()
         },
         marks: async () => {
-          const [signedOut, failed] = await Promise.all([
+          const [signedOut, failed, window] = await Promise.all([
             ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
             ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
+            ctx.storage.get(SIGN_IN_WINDOW_KEY),
           ])
+          const own = ownMark(failed, effectiveAuthMethod)
+          // The stage of the window of the sign-in, for the copy whose browser is open for it.
+          const stage = readSignInStage(window, effectiveAuthMethod)
           return {
             ...(ownMark(signedOut, effectiveAuthMethod) !== undefined ? { signedOutAt: signedOut!.at } : {}),
-            ...(ownMark(failed, effectiveAuthMethod) !== undefined ? { failedAttempt: { at: failed!.at, browser: failed!.browser === true } } : {}),
+            ...(own !== undefined
+              ? {
+                  failedAttempt: {
+                    at: own.at,
+                    browser: own.browser === true,
+                    ...(own.cancelled === true ? { cancelled: true } : {}),
+                    ...(own.browserSignIns !== undefined ? { browserSignIns: own.browserSignIns } : {}),
+                  },
+                }
+              : {}),
+            ...(stage !== undefined ? { window: stage } : {}),
           }
         },
-        attemptFailed: async (browser) => {
-          await ctx.storage.set(FAILED_SIGN_IN_KEY, { at: Date.now(), browser, method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
+        attemptFailed: async (browser, cancelled) => {
+          // The count is read and written in one place: the caller holds the
+          // refresh lock, so no other copy writes the record meanwhile.
+          const own = ownMark((await ctx.storage.get(FAILED_SIGN_IN_KEY)) as FailedSignInMark | undefined, effectiveAuthMethod)
+          const browserSignIns = (own?.browserSignIns ?? 0) + (browser ? 1 : 0)
+          await ctx.storage.set(FAILED_SIGN_IN_KEY, {
+            at: Date.now(),
+            browser,
+            ...(cancelled ? { cancelled: true } : {}),
+            browserSignIns,
+            pid: process.pid,
+            method: effectiveAuthMethod,
+          } as unknown as Parameters<typeof ctx.storage.set>[1])
+          void announceChanged()
+          return browserSignIns
+        },
+        attemptsForgotten: async () => {
+          await ctx.storage.remove(FAILED_SIGN_IN_KEY)
           void announceChanged()
         },
         emit: async (event) => {
           try {
-            // Public auth.waiting / auth.succeeded / auth.failed events.
+            // Public auth.stage / auth.succeeded / auth.failed events.
             // The contract (`additionalProperties: false`) allows only the
             // event's own fields, so the lifecycle discriminator is not sent.
             // A field without a value is not sent either: without the option
@@ -577,7 +656,34 @@ export default Plugin.define({
             log.debug("event emitted to the interface part", { event: event.type })
             const { type: name, ...rest } = event
             const payload = withoutEmpty(rest)
-            if (name === "auth.waiting") announceLogin?.()
+            const method = effectiveAuthMethod
+            // The window of the sign-in follows the stage in the storage
+            // (see `src/signin-stage.ts`): the stage is written before the
+            // event that tells of the same moment, so every window shows
+            // the stage the event speaks of.
+            if (name === "auth.waiting") {
+              announceLogin?.()
+              // Not an event of the contract: the window of the sign-in follows the stage, which is announced instead.
+              await applyStep({
+                kind: "browser",
+                method,
+                timeoutMs: event.timeoutMs,
+                ...(event.profile !== undefined ? { profile: event.profile } : {}),
+              })
+              return
+            }
+            if (name === "auth.succeeded") {
+              await applyStep({ kind: "done", method })
+            } else if (name === "auth.failed") {
+              // A failure that leaves a token that can be used (a quiet
+              // refresh that failed) is no failure for the window: there is
+              // a sign-in.
+              await applyStep(
+                event.cancelled || manager.isValid()
+                  ? { kind: "done", method }
+                  : { kind: "failed", method, reason: event.reason, timedOut: event.timedOut, cancelled: false },
+              )
+            }
             await rpc.events.emit(
               name,
               payload as never,
@@ -995,6 +1101,13 @@ export default Plugin.define({
           // without a sign-in: the periodic checks end there, and that is
           // the settled state, not a failure to report.
           if (err instanceof SignInStoppedError) return
+          // The user stopped the sign-in (the window of the sign-in was
+          // closed, or the user signed out): there is no token for that
+          // reason, and nothing is broken.
+          if (err instanceof TokenSourceError && err.cancelled) {
+            log.info("the sign-in was stopped by the user; there is no token", { error: err.message })
+            return
+          }
           log.error("token refresh failed", { error: err.message })
         })
     /**
@@ -1114,6 +1227,23 @@ export default Plugin.define({
       } catch (err) {
         // After the unload the subscription is ended by the plugin itself.
         if (!subscription.signal.aborted) log.warn("the plugin does not learn at once of the sign-in changes in other directories", { error: (err as Error).message })
+      }
+    })()
+    // The window of the sign-in was closed in some window of OpenCode (the
+    // event is sent by the copy that wrote the stage, whatever directory it
+    // serves): the sign-in this copy leads is cancelled. Like every copy,
+    // this one reads the storage itself; the watch of the attempt (every
+    // `SIGN_OUT_WATCH_MS`) stays for a copy that missed the event.
+    void (async () => {
+      try {
+        for await (const _event of await ctx.event.subscribe({ types: [`rpc.${YandexAuth.id}.auth.stage`], signal: subscription.signal })) {
+          const stage = await readStage()
+          if (stage.stage === "closed" && stage.cancelled === true) manager.windowClosedElsewhere()
+        }
+      } catch (err) {
+        // After the unload the subscription is ended by the plugin itself.
+        if (!subscription.signal.aborted)
+          log.warn("the plugin does not learn at once that the window of the sign-in was closed in another directory", { error: (err as Error).message })
       }
     })()
 

@@ -15,7 +15,7 @@
 //
 // Two modes go by the OAuth sign-in (a fake sign-in server on 127.0.0.1, no `yc`):
 //   demo.sh oauth-valid      the browser signs in at once: the usual look; /yc-signout signs out
-//   demo.sh oauth-signed-out the browser waits and nobody signs in: the window of the sign-in, then YC[SIGN IN]
+//   demo.sh oauth-signed-out the browser waits and nobody signs in: the window of the sign-in, which keeps the reason when the attempt ends
 //
 // To complete the sign-in in oauth-signed-out by hand, name the program that opens the
 // browser of the desktop in DEMO_BROWSER (for example DEMO_BROWSER=xdg-open): the page of

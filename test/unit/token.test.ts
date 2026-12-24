@@ -9,6 +9,7 @@ import {
   redact,
   SignInStoppedError,
   SIGN_IN_ATTEMPTS_LIMIT,
+  SIGN_OUT_WATCH_MS,
   TokenManager,
   type TokenManagerHost,
   type TokenManagerOptions,
@@ -255,7 +256,7 @@ describe("TokenManager", () => {
     const err = await pending.catch((e: unknown) => e)
     expect(err).toBeInstanceOf(YcExitError)
     expect((err as YcExitError).exitCode).toBe(-1)
-    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("ENOENT"), timedOut: false }])
+    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("ENOENT"), timedOut: false, cancelled: false }])
   })
 
   test("a non-zero exit code is reported with the stderr tail", async () => {
@@ -292,7 +293,7 @@ describe("TokenManager", () => {
     expect(err.interactive).toBe(false)
     expect(yc.calls[0].child.killed).toBe(true)
     expect(err.message).toContain("quiet")
-    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("quiet"), timedOut: true }])
+    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("quiet"), timedOut: true, cancelled: false }])
   })
 
   test("the browser login is announced and may take longer than the quiet timeout", async () => {
@@ -366,7 +367,7 @@ describe("TokenManager", () => {
     expect(manager.failure()).toEqual({ kind: "failed", reason: "yc iam create-token exited with code 1: EWRONGPROFILE" })
     // The event tells what to do.
     expect(events).toEqual([
-      { type: "auth.failed", profile: undefined, reason: expect.stringContaining("/yc-auth"), timedOut: false },
+      { type: "auth.failed", profile: undefined, reason: expect.stringContaining("/yc-auth"), timedOut: false, cancelled: false },
     ])
     // The state is settled: a background cause starts no new attempt.
     const second = manager.ensure().catch((e: unknown) => e)
@@ -425,6 +426,8 @@ describe("TokenManager", () => {
       profile: undefined,
       reason: expect.stringContaining("cancelled"),
       timedOut: false,
+      // The user stopped the sign-in: the interface part has nothing to report.
+      cancelled: true,
     })
     // Afterwards there is nothing to cancel, and the state does not change.
     expect(manager.cancel()).toBe(false)
@@ -549,6 +552,37 @@ describe("TokenManager", () => {
     expect(yc.calls).toHaveLength(6)
     expect(await manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
     expect(yc.calls).toHaveLength(6)
+  })
+
+  test("the count of the browser sign-ins is shared by the windows: a window that failed nothing itself asks no more once it is full, and /yc-auth there starts again", async () => {
+    const lockPath = join(dir, `lock-${Math.random()}.lock`)
+    const { shared, first } = windows({ interactiveTimeoutMs: 100, lockPath })
+    await failsInBrowser(first.manager, first.yc)
+    await failsInBrowser(first.manager, first.yc)
+    expect(shared.marks.failedAttempt).toMatchObject({ browser: true, browserSignIns: 2 })
+
+    // A copy that failed nothing itself (a window of OpenCode that opened later) takes the count of the others for its own.
+    const later = managerWith(shared.host, { lockPath, interactiveTimeoutMs: 100 })
+    expect(await later.manager.asksByItself()).toBe(true)
+    await failsInBrowser(later.manager, later.yc)
+    expect(shared.marks.failedAttempt).toMatchObject({ browser: true, browserSignIns: 3 })
+
+    // The count is full: a new window asks for no sign-in by itself, although it failed nothing itself.
+    const newest = managerWith(shared.host, { lockPath })
+    expect(await newest.manager.asksByItself()).toBe(false)
+    expect(await newest.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(newest.yc.calls).toHaveLength(0)
+    expect(newest.manager.phase()).toBe("signed-out")
+    expect(newest.manager.failure()?.reason).toContain("3 times in a row")
+    expect(newest.manager.failure()?.reason).toContain("/yc-auth")
+
+    // The user asks in that window: the count starts again, in every window.
+    const again = newest.manager.force()
+    await until(() => newest.yc.calls.length === 1)
+    newest.yc.calls[0].child.succeed(TOKEN)
+    expect((await again).token).toBe(TOKEN)
+    expect(shared.marks.failedAttempt).toBeUndefined()
+    expect(await first.manager.asksByItself()).toBe(true)
   })
 
   test("attempts that broke before the browser was opened are not counted", async () => {
@@ -727,7 +761,7 @@ describe("TokenManager", () => {
     expect(err.message).toContain("the sign-in was not completed in another window of OpenCode while this one waited for it")
     expect(second.yc.calls).toHaveLength(0)
     expect(second.manager.phase()).toBe("signed-out")
-    expect(second.manager.asksByItself()).toBe(false)
+    expect(await second.manager.asksByItself()).toBe(false)
     expect(shared.marks.failedAttempt).toMatchObject({ browser: true })
     // The window that only waited is told the same as the one that asked.
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", timedOut: true })
@@ -744,7 +778,7 @@ describe("TokenManager", () => {
     expect(await second.manager.sync()).toBe("adopted")
     expect(second.manager.peek()).toBe(TOKEN)
     expect(second.manager.phase()).toBe("valid")
-    expect(second.manager.asksByItself()).toBe(true)
+    expect(await second.manager.asksByItself()).toBe(true)
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.succeeded" })
   })
 
@@ -769,7 +803,7 @@ describe("TokenManager", () => {
     const { pending, waiting } = await askedElsewhere(first, second)
     await pending
     await waiting
-    expect(second.manager.asksByItself()).toBe(false)
+    expect(await second.manager.asksByItself()).toBe(false)
 
     const forced = second.manager.force()
     await until(() => second.yc.calls.length === 1)
@@ -814,6 +848,68 @@ describe("TokenManager", () => {
       type: "auth.failed",
       reason: expect.stringContaining("signed out in another window of OpenCode"),
     })
+  })
+
+  test("the window of the sign-in closed in another window of OpenCode cancels the browser sign-in of the window that leads it", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 60_000 })
+    const pending = first.manager.ensure().catch((e: unknown) => e)
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.manager.phase() === "interactive")
+    const logCount = shared.logs.length
+
+    // The event of the contract tells the copy at once: the stage is read from the storage by the copy itself.
+    second.manager.windowClosedElsewhere()
+    expect(first.manager.phase()).toBe("interactive")
+
+    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: Date.now() }
+    first.manager.windowClosedElsewhere()
+    expect(await pending).toBeInstanceOf(YcCancelledError)
+    expect(first.yc.calls[0].child.killed).toBe(true)
+    expect(first.manager.phase()).toBe("signed-out")
+    expect(first.manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
+    expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", reason: expect.stringContaining("cancelled"), cancelled: true })
+    // The other windows learn that the user stopped the attempt.
+    expect(shared.marks.failedAttempt).toMatchObject({ browser: true, cancelled: true })
+    expect(shared.logs.slice(logCount).map((line) => line.message)).toContain(
+      "the window of the sign-in was closed in another window of OpenCode: the browser sign-in is cancelled",
+    )
+  })
+
+  test("the copy that leads the sign-in reads the stage of the window from the storage by itself: a window closed after its browser opened cancels the sign-in, one closed before does not", async () => {
+    const { shared, first } = windows({ interactiveTimeoutMs: 60_000 })
+    const pending = first.manager.ensure().catch((e: unknown) => e)
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.manager.phase() === "interactive")
+    // A closed window written before the browser opened belongs to an earlier attempt.
+    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: 1 }
+    await Bun.sleep(SIGN_OUT_WATCH_MS + 300)
+    expect(first.manager.phase()).toBe("interactive")
+
+    // The window is closed in another window now (the event may not have come: the watch of the attempt sees it).
+    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: Date.now() }
+    await pending
+    expect(first.manager.phase()).toBe("signed-out")
+    expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
+  })
+
+  test("a window that waited for a sign-in cancelled in another window opens no browser of its own, and is told that the sign-in was cancelled", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 60_000 })
+    const { pending, waiting } = await askedElsewhere(first, second)
+
+    // The user closes the window of the sign-in in a third window: the copy that leads the sign-in cancels it.
+    first.manager.windowClosedElsewhere()
+    await pending
+    const err = (await waiting) as Error
+    expect(err.message).toContain("the sign-in was cancelled in another window of OpenCode")
+    expect(second.yc.calls).toHaveLength(0)
+    expect(second.manager.phase()).toBe("signed-out")
+    expect(await second.manager.asksByItself()).toBe(false)
+    // The interface part is told that the user stopped it: there is nothing to report.
+    expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
+    expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
+    expect(second.yc.calls).toHaveLength(0)
   })
 
   test("after an attempt of another window that broke before the browser, the window that waited asks as before", async () => {

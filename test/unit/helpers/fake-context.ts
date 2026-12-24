@@ -45,7 +45,7 @@ export interface FakeSession {
 export interface FakeContext {
   /** The plugin options for the next `setup()`. */
   options: Record<string, unknown>
-  /** The plugin-scoped storage. */
+  /** The plugin-scoped storage; the same map for the contexts of the windows of one server of OpenCode. */
   readonly storage: Map<string, unknown>
   /** The sessions of this server of OpenCode as the plugin lists them; a test fills them in before the plugin moves them. */
   readonly sessions: FakeSession[]
@@ -78,8 +78,9 @@ export interface FakeContext {
 
 const registration = { dispose: async () => {} }
 
-export function fakeContext(options: Record<string, unknown>, initialStorage: Record<string, unknown> = {}): FakeContext {
-  const storage = new Map<string, unknown>(Object.entries(initialStorage))
+export function fakeContext(options: Record<string, unknown>, initialStorage: Record<string, unknown> | Map<string, unknown> = {}): FakeContext {
+  // Several contexts that must act as several windows of OpenCode are given one map: the copies of the plugin share the storage.
+  const storage = initialStorage instanceof Map ? initialStorage : new Map<string, unknown>(Object.entries(initialStorage))
   const emitted: Emitted[] = []
   const contractViolations: string[] = []
   const providerAdds: ProviderAdd[] = []

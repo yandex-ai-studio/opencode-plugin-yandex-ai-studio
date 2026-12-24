@@ -1,5 +1,11 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import { SIGN_IN_STAGES, type SignInStage, type SignInStageName } from "./signin-stage.js"
 import type { SignInState } from "./token.js"
+
+export type { SignInStage } from "./signin-stage.js"
+
+/** How the plugin can sign in; the order is the one of the contract. */
+const SIGN_IN_METHODS = ["yc", "oauth"] as const
 
 /**
  * Single source of truth for the "quota almost exhausted" threshold, shared
@@ -76,6 +82,8 @@ export interface DebugReport {
     readonly refreshedAt?: number
     /** Only for `oauth`: the key the requests of the sign-in are signed with. */
     readonly key?: "present" | "not created yet" | "unreadable"
+    /** The stage of the window of the sign-in (see `SignInStage`): the same in every window of OpenCode. */
+    readonly window?: SignInStageName
   }
   readonly models: {
     readonly total: number
@@ -144,9 +152,37 @@ const USAGE_PROPERTIES = {
 } as const
 const USAGE_REQUIRED = ["planType", "primaryPercent", "secondaryPercent", "limitReached"]
 
+/**
+ * The stage of the window of the sign-in as the contract carries it (see
+ * `src/signin-stage.ts` for the life of the window): every field of every
+ * stage, each present only with its own stage.
+ */
+const STAGE_PROPERTIES = {
+  stage: { type: "string", enum: [...SIGN_IN_STAGES] },
+  /** How the plugin signs in; the window speaks of `yc` and of the OAuth sign-in differently. */
+  method: { type: "string", enum: [...SIGN_IN_METHODS] },
+  /** Only with `closed`: a sign-in was waited for, and closing the window cancels it. */
+  cancelled: { type: "boolean" },
+  /** Only with `browser`: how long the browser sign-in may take. */
+  timeoutMs: { type: "number" },
+  /** Only with `browser` and the option `profile`. */
+  profile: { type: "string" },
+  /** Only with `error`: why the sign-in did not happen. */
+  reason: { type: "string" },
+  /** Only with `error`: the browser sign-in was not completed in time. */
+  timedOut: { type: "boolean" },
+} as const
+const STAGE_REQUIRED = ["stage", "method"]
+
 export const YandexAuth = Rpc.define({
   id: "yandex-ai-studio",
   methods: {
+    /**
+     * The state of the sign-in as the copy of the plugin that answers sees
+     * it: for the indicator in the status line. The window of the sign-in
+     * does not follow it, but the stage (`stage`, the event `auth.stage`),
+     * which is the same in every window.
+     */
     status: {
       // No input, output is the current token state (never the token itself).
       input: { type: "object", properties: {}, additionalProperties: false },
@@ -155,10 +191,6 @@ export const YandexAuth = Rpc.define({
         properties: {
           state: { type: "string", enum: ["valid", "refreshing", "interactive", "signed-out", "expired", "missing", "failed"] },
           expiresAt: { type: "number" },
-          /** How long the browser sign-in may take; only while the state is `interactive`. */
-          timeoutMs: { type: "number" },
-          /** Undefined when the plugin runs without the `profile` option. */
-          profile: { type: "string" },
           method: { type: "string", enum: ["yc", "oauth"] },
         },
         required: ["state", "method"],
@@ -166,19 +198,24 @@ export const YandexAuth = Rpc.define({
       },
     },
     /**
-     * Cancels the sign-in whose browser is open: `yc` is stopped, or the
-     * listener of the OAuth sign-in is closed, and the state becomes
-     * `signed-out`. `cancelled` is false when there was no
-     * such sign-in to cancel; then nothing happened.
+     * The stage of the window of the sign-in as the storage of the plugin
+     * holds it (see `SignInStage`). The interface part asks for it when it
+     * starts: the event `auth.stage` is not repeated, and any copy of the
+     * plugin may answer, for the storage is shared.
      */
-    cancel: {
+    stage: {
       input: { type: "object", properties: {}, additionalProperties: false },
-      output: {
-        type: "object",
-        properties: { cancelled: { type: "boolean" } },
-        required: ["cancelled"],
-        additionalProperties: false,
-      },
+      output: { type: "object", properties: STAGE_PROPERTIES, required: STAGE_REQUIRED, additionalProperties: false },
+    },
+    /**
+     * The user closed the window of the sign-in in some window of OpenCode.
+     * The window closes in every window, and a sign-in that was waited for
+     * is cancelled, in whichever copy of the plugin it goes on. The answer
+     * is the stage the storage holds afterwards.
+     */
+    close: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: { type: "object", properties: STAGE_PROPERTIES, required: STAGE_REQUIRED, additionalProperties: false },
     },
     usage: {
       // Current subscription usage snapshot (or null before the first fetch).
@@ -271,6 +308,8 @@ export const YandexAuth = Rpc.define({
               refresh: { type: "string", enum: ["present", "none", "rejected"] },
               refreshedAt: { type: "number" },
               key: { type: "string", enum: ["present", "not created yet", "unreadable"] },
+              /** The stage of the window of the sign-in: the same in every window of OpenCode. */
+              window: { type: "string", enum: [...SIGN_IN_STAGES] },
             },
             required: ["state", "refreshing", "method"],
             additionalProperties: false,
@@ -359,22 +398,15 @@ export const YandexAuth = Rpc.define({
       },
     },
     /**
-     * A browser is open for the sign-in (`yc` opened it, or it is the OAuth
-     * sign-in) and the plugin waits until the user completes it (up to
-     * `timeoutMs`).
+     * The stage of the window of the sign-in changed (see `SignInStage`):
+     * the browser opened for the sign-in, the attempt failed, the sign-in
+     * is over, or the user closed the window in some window of OpenCode.
+     * Every interface part receives it and shows the same window. The
+     * outcome of an attempt that no window waited for is told by
+     * `auth.succeeded` and `auth.failed`.
      */
-    "auth.waiting": {
-      schema: {
-        type: "object",
-        properties: {
-          /** Undefined when the plugin runs without the `profile` option. */
-          profile: { type: "string" },
-          method: { type: "string", enum: ["yc", "oauth"] },
-          timeoutMs: { type: "number" },
-        },
-        required: ["timeoutMs"],
-        additionalProperties: false,
-      },
+    "auth.stage": {
+      schema: { type: "object", properties: STAGE_PROPERTIES, required: STAGE_REQUIRED, additionalProperties: false },
     },
     "auth.succeeded": {
       schema: {
@@ -398,8 +430,14 @@ export const YandexAuth = Rpc.define({
           method: { type: "string", enum: ["yc", "oauth"] },
           reason: { type: "string" },
           timedOut: { type: "boolean" },
+          /**
+           * The user stopped the sign-in: the window was closed in some
+           * window of OpenCode, or the user signed out. There is nothing to
+           * report then.
+           */
+          cancelled: { type: "boolean" },
         },
-        required: ["reason", "timedOut"],
+        required: ["reason", "timedOut", "cancelled"],
         additionalProperties: false,
       },
     },

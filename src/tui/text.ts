@@ -1,4 +1,5 @@
-import { QUOTA_WARN_PERCENT, type DebugReport, type UsageRefresh } from "../rpc.js"
+import { QUOTA_WARN_PERCENT, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import type { SignInStageName } from "../signin-stage.js"
 
 /**
  * Texts of the TUI part (toasts and footer), kept apart from the JSX so they
@@ -46,10 +47,45 @@ export function limitReachedMessage(usage: UsagePercentages): string {
   return `Subscription limit reached (${usage.primaryPercent}% of the 5h window / ${usage.secondaryPercent}% of the week)`
 }
 
+/** A line of the window of the sign-in: the text and the colour of the theme it has. */
+export interface SignInWindowLine {
+  readonly text: string
+  readonly tone: "base" | "muted" | "error"
+}
+
 /**
- * The window of attention: `yc` opened a browser and waits for the sign-in.
- * The window opens when the browser opens and closes when the attempt ends;
- * closing it cancels the sign-in.
+ * The window of the sign-in, line by line, for the stage it is in (see
+ * `src/signin-stage.ts`). While the browser is open for the sign-in the
+ * window says what is waited for and what closing it does; when the attempt
+ * failed, the window stays with the reason until the user closes it.
+ */
+export function signInWindowLines(stage: SignInStage | undefined): readonly SignInWindowLine[] {
+  if (stage === undefined) return []
+  switch (stage.stage) {
+    case "closed":
+      return []
+    case "browser":
+      return [
+        { text: stage.method === "oauth" ? SIGN_IN_WINDOW.leadOauth : SIGN_IN_WINDOW.lead, tone: "base" },
+        { text: SIGN_IN_WINDOW.waiting(stage.timeoutMs), tone: "muted" },
+        ...(stage.profile !== undefined ? [{ text: SIGN_IN_WINDOW.profile(stage.profile), tone: "muted" as const }] : []),
+      ]
+    case "retry":
+      return [
+        { text: stage.reason, tone: "base" },
+        { text: SIGN_IN_WINDOW.retry, tone: "muted" },
+      ]
+    case "error":
+      return [
+        { text: SIGN_IN_WINDOW.failed, tone: "base" },
+        { text: stage.reason, tone: "error" },
+        { text: SIGN_IN_WINDOW.close, tone: "muted" },
+      ]
+  }
+}
+
+/**
+ * The texts of the window of the sign-in.
  */
 export const SIGN_IN_WINDOW = {
   title: "Yandex AI Studio: sign-in",
@@ -60,6 +96,12 @@ export const SIGN_IN_WINDOW = {
   waiting: (timeoutMs: number) =>
     `Finish the sign-in in the browser. OpenCode waits up to ${waitingTime(timeoutMs)}; closing this window cancels the sign-in.`,
   profile: (profile: string) => `Profile: ${profile}`,
+  /** The attempt failed while the window was open: the reason follows, and the window stays until the user closes it. */
+  failed: "The sign-in did not happen.",
+  /** How to go on from the window with the reason of a failure. */
+  close: "Close this window to go on. To sign in, run /yc-auth.",
+  /** A request that is asked again (the stage `retry` is reserved): the window stays open, and closing it cancels the wait. */
+  retry: "The request is asked again. Closing this window cancels the wait.",
 } as const
 
 /**
@@ -294,6 +336,13 @@ const SIGN_IN_KEY: Record<string, { text: string; feedback?: Feedback }> = {
   // The file of the key is damaged: the plugin does not replace it, the user decides.
   unreadable: { text: "unreadable", feedback: "error" },
 }
+/** The stage of the window of the sign-in (`token.window` of the report): open in every stage but `closed`. */
+const SIGN_IN_WINDOW_STAGE: Record<SignInStageName, { text: string; feedback?: Feedback }> = {
+  closed: { text: "closed" },
+  browser: { text: "open: waiting for the sign-in in the browser" },
+  retry: { text: "open: waiting before a request is asked again", feedback: "warning" },
+  error: { text: "open: the reason of a failure is shown", feedback: "error" },
+}
 /** What the OAuth sign-in keeps between its attempts; `yc` has nothing of the kind. */
 const oauthLines = (token: DebugReport["token"], now: number): WindowLine[] => [
   ...(token.refresh !== undefined ? [row("Refresh token", REFRESH_TOKEN[token.refresh]?.text ?? "unknown", REFRESH_TOKEN[token.refresh]?.feedback)] : []),
@@ -372,6 +421,8 @@ export function debugLines(report: DebugReport, now = Date.now()): WindowLine[] 
     row("State", state.text, state.feedback),
     // Why there is no sign-in, whole: the output of `yc` may be several lines, kept here as one.
     ...(token.error !== undefined ? [row("Error", token.error.replace(/\s+/g, " ").trim(), "error")] : []),
+    // The stage of the window of the sign-in, as the storage of the plugin holds it: the same in every window of OpenCode.
+    ...(token.window !== undefined ? [row("Sign-in window", SIGN_IN_WINDOW_STAGE[token.window]?.text ?? "unknown", SIGN_IN_WINDOW_STAGE[token.window]?.feedback)] : []),
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
     ...(token.preview !== undefined ? [row("Token", token.preview)] : []),
     ...(token.method === "oauth" ? oauthLines(token, now) : []),
