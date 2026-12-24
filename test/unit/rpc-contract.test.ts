@@ -23,8 +23,9 @@ const method = (name: MethodName) => YandexAuth.methods[name]
 async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][number]["child"]) => void, options: Partial<TokenManagerOptions> = {}) {
   const { host, events } = fakeHost()
   const yc = fakeYc()
+  // The options of the test come last: a browser scenario gives a long quiet limit, and the marker of the browser may come late on a slow runner.
   const manager = new TokenManager(
-    { ...options, lockPath: join(dir, "lock"), spawn: yc.spawn, quietTimeoutMs: 20, interactiveTimeoutMs: 40 },
+    { lockPath: join(dir, "lock"), spawn: yc.spawn, quietTimeoutMs: 20, interactiveTimeoutMs: 40, ...options },
     host,
   )
   const pending = manager.ensure().catch(() => undefined)
