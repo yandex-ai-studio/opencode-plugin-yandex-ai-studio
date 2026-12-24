@@ -13,6 +13,7 @@ import {
   TokenManager,
   type TokenManagerHost,
   type TokenManagerOptions,
+  type TokenAccount,
   type TokenState,
 } from "../../src/token.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS, YcCancelledError, YcExitError, YcTimeoutError } from "../../src/token-yc.js"
@@ -240,6 +241,78 @@ describe("TokenManager", () => {
     yc.calls[0].child.succeed(TOKEN)
     expect((await pending).token).toBe(TOKEN)
     expect(manager.held()).toBe(TOKEN)
+  })
+
+  describe("the account of the token", () => {
+    const OLD = "t0ken-old-0123456789"
+    const ACCOUNT: TokenAccount = { folderId: "b1gfolder00000000", subscription: { id: "sub-1", folder_id: "b1gfolder00000000" } }
+    /** A manager whose token is over and that knows what was found for the account of it. */
+    const expiredWithAccount = (host: TokenManagerHost, options: Partial<TokenManagerOptions> = {}) =>
+      managerWith(host, { initial: { token: OLD, expiresAt: Date.now() - 1, account: ACCOUNT }, ...options })
+
+    test("a token that replaces another one without the browser keeps the account found for it, and so does the next one", async () => {
+      const { host, store } = fakeHost()
+      const { manager, yc } = expiredWithAccount(host, { tokenTtlMs: 20 })
+      const first = manager.ensure()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed("t0ken-one-0123456789")
+      expect((await first).account).toEqual(ACCOUNT)
+      expect(store.get("iam-token")?.account).toEqual(ACCOUNT)
+
+      // The next token is asked for without the browser too: the account goes on.
+      await until(() => manager.status().expired)
+      const second = manager.ensure()
+      await until(() => yc.calls.length === 2)
+      yc.calls[1].child.succeed("t0ken-two-0123456789")
+      expect((await second).token).toBe("t0ken-two-0123456789")
+      expect((await second).account).toEqual(ACCOUNT)
+    })
+
+    test("a token made through the browser has no account: the person may have chosen another one", async () => {
+      const { host } = fakeHost()
+      const { manager, yc } = expiredWithAccount(host)
+      const pending = manager.ensure()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.interactiveLogin(TOKEN, 10)
+      expect((await pending).account).toBeUndefined()
+    })
+
+    test("the token of /yc-auth has no account either: the account outside of OpenCode may have changed", async () => {
+      const { host } = fakeHost()
+      const { manager, yc } = expiredWithAccount(host)
+      const pending = manager.force()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed(TOKEN)
+      expect((await pending).account).toBeUndefined()
+    })
+
+    test("foundAccount(): the account is given to the host for the token it was found with, and is kept only as the account of the token of the manager", async () => {
+      const { host } = fakeHost()
+      const kept: Array<[string, TokenAccount]> = []
+      host.keepAccount = async (token, account) => void kept.push([token, account])
+      const { manager, yc } = managerWith(host, { tokenTtlMs: 20 })
+      const pending = manager.ensure()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed(TOKEN)
+      await pending
+
+      await manager.foundAccount(TOKEN, ACCOUNT)
+      expect(kept).toEqual([[TOKEN, ACCOUNT]])
+
+      // The token changed while the account was being found: the account goes to the token it was found with, not to the one that came instead.
+      const OTHER: TokenAccount = { folderId: "0therfolder0000000", subscription: { id: "sub-2", folder_id: "0therfolder0000000" } }
+      await manager.foundAccount("t0ken-gone-0123456789", OTHER)
+      expect(kept).toEqual([
+        [TOKEN, ACCOUNT],
+        ["t0ken-gone-0123456789", OTHER],
+      ])
+      // The token of the manager keeps its own account.
+      await until(() => manager.status().expired)
+      const next = manager.ensure()
+      await until(() => yc.calls.length === 2)
+      yc.calls[1].child.succeed("t0ken-two-0123456789")
+      expect((await next).account).toEqual(ACCOUNT)
+    })
   })
 
   test("isValid and isExpired follow the expiry time and the safety margin", () => {

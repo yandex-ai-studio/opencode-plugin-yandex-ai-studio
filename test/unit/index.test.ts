@@ -26,6 +26,8 @@ const POSIX = process.platform !== "win32"
 /** The fake browser is started as an executable, like the fake `yc`. */
 const FAKE_BROWSER = join(import.meta.dir, "..", "helpers", "fake-browser.mjs")
 const STORAGE_KEY = "iam-token"
+/** What was found for the account of a token, kept for it (see `ACCOUNT_KEY` in `src/index.ts`). */
+const ACCOUNT_KEY = "token-account"
 /** With a trailing slash, to check that endpoints are joined without doubling it. */
 const BASE = `${ENDPOINT}/`
 const STORED = "t0ken-stored-0123456789-abcdef"
@@ -948,6 +950,66 @@ describe("the account of the token", () => {
   const changedElsewhere = (context: FakeContext) =>
     context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
 
+  /** The account of the first account, as the plugin keeps it with the token after the subscriptions answered. */
+  const keptAccount = (token: string) => ({ token, account: { folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } } })
+  const askedSubscriptionsWith = () => http.calls.filter((call) => call.url.endsWith("/subscriptions")).map((call) => call.headers.authorization)
+
+  test("the folder found in the subscriptions is kept with the token: a copy that starts later takes it from the storage and asks nothing", async () => {
+    subscriptionsOfTheAccount()
+    // This copy has the token saved and no `yc` of its own: all it needs is the folder of the account.
+    const first = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    await settle(first)
+    expect(settings(first).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    // What the subscriptions answered is kept for the token it was asked with.
+    expect(first.storage.get(ACCOUNT_KEY)).toEqual(keptAccount(ONE))
+
+    // A copy that starts later, like a window opened after this one: the same storage.
+    const later = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, first.storage)
+    await settle(later)
+    expect(settings(later).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    // The subscriptions were asked once, by the copy that needed the folder first.
+    expect(askedSubscriptionsWith()).toEqual([`Bearer ${ONE}`])
+    // The window of /yc-debug knows the subscription as well as the copy that asked does.
+    const report = (await later.handlers.debug(undefined as never)) as DebugReport
+    expect(report.subscription.folder).toEqual({ id: "folder-one", source: "subscriptions" })
+    expect(report.subscription.selected).toMatchObject({ id: "sub-one", folder_id: "folder-one" })
+    expect((await pluginLog()).info.filter((line) => line.includes("folder-id from the subscription kept with the token"))).toHaveLength(1)
+  })
+
+  test("a copy that did not get the folder takes the one another copy kept for the same token, without asking the subscriptions again", async () => {
+    // The subscriptions do not answer, as far as this copy sees.
+    overrides["/subscriptions"] = () => ({ status: 500 })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    await settle(context)
+    expect(askedSubscriptionsWith()).toHaveLength(3)
+    expect(settings(context).headers).toBeUndefined()
+
+    // Another copy got the folder of the same token and kept it; the event of the contract tells this copy to look.
+    context.storage.set(ACCOUNT_KEY, keptAccount(ONE))
+    changedElsewhere(context)
+    await until("the folder kept by the other copy", () => settings(context).headers?.["OpenAI-Project"] === "folder-one")
+    expect(askedSubscriptionsWith()).toHaveLength(3)
+  })
+
+  test.skipIf(!POSIX)("a token that replaces another one without the browser keeps the folder: the subscriptions are not asked again for it", async () => {
+    subscriptionsOfTheAccount()
+    // The token lives a moment only: the periodic check asks `yc` for another one.
+    const AGAIN = `${ONE}-again`
+    process.env.FAKE_YC_TOKEN = ONE
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC, tokenTtlMs: 60, safetyMs: 0, refreshIntervalMs: 20 })
+    await settle(context)
+    expect(askedSubscriptionsWith()).toEqual([`Bearer ${ONE}`])
+
+    // `yc` gives another token of the same account: the folder stays, and nothing is asked for it.
+    process.env.FAKE_YC_TOKEN = AGAIN
+    await until("the new token", () => settings(context).apiKey === AGAIN)
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    expect(askedSubscriptionsWith()).toEqual([`Bearer ${ONE}`])
+    // The folder is kept for the new token as well.
+    expect(context.storage.get(ACCOUNT_KEY)).toEqual(keptAccount(AGAIN))
+  })
+
   test("the event of the contract makes this copy read the shared sign-in at once: the token and the folder of another account", async () => {
     subscriptionsOfTheAccount()
     // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
@@ -1153,6 +1215,7 @@ describe("the account of the token", () => {
     await settle(context)
     // The folder came from the subscription of the account, and its quota is known.
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    expect(context.storage.has(ACCOUNT_KEY)).toBe(true)
     expect(await context.handlers.usage(undefined as never)).toMatchObject({ planType: "enterprise" })
     const modelsBefore = lastProvider(context).models.map((m) => String(m.id))
 
@@ -1162,6 +1225,8 @@ describe("the account of the token", () => {
     expect(settings(context).headers).toBeUndefined()
     expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
     expect(await context.handlers.usage(undefined as never)).toBeNull()
+    // Nothing of the account stays in the storage.
+    expect(context.storage.has(ACCOUNT_KEY)).toBe(false)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(report.subscription).toEqual({ folder: null })
     // The models of the folder stay offered: without the model of the session

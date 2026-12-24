@@ -16,6 +16,17 @@ function sourceFields(source: TokenSource): { method?: "yc" | "oauth" } {
 
 export { redact } from "./token-source.js"
 
+/**
+ * The account of a token as the subscriptions named it: the folder of the
+ * account and the subscription that has it. The manager keeps it with the
+ * token and knows nothing about folders: what it is for is in `src/index.ts`.
+ */
+export interface TokenAccount {
+  readonly folderId: string
+  /** The subscription the folder comes from, with every field of the answer; the window of `/yc-debug` shows them. */
+  readonly subscription: Readonly<Record<string, string>>
+}
+
 export interface TokenState {
   readonly token: string
   readonly expiresAt: number
@@ -27,6 +38,14 @@ export interface TokenState {
    * found for the other.
    */
   readonly method?: "yc" | "oauth"
+  /**
+   * What was found for the account of the token (`foundAccount`). A token
+   * that only replaces another one without the browser keeps it: the account
+   * is the same. A token made through the browser, or by the command of the
+   * user (`force()`), has none: the account may be another one, and it is
+   * looked for again.
+   */
+  readonly account?: TokenAccount
 }
 
 /**
@@ -294,6 +313,12 @@ export interface TokenManagerHost {
    */
   attemptsForgotten?(): Promise<void>
   /**
+   * The account of a token was found (`foundAccount`): the host keeps it
+   * where every copy of the plugin finds it with the token. Written for the
+   * token it was found with, whatever the token of this manager is by then.
+   */
+  keepAccount?(token: string, account: TokenAccount): Promise<void>
+  /**
    * While this instance waits for the sign-in of another one (see
    * `acquireLock`), it looks at the stage of the window of the sign-in in
    * the storage from time to time. When the stage is not the one this
@@ -450,6 +475,20 @@ export class TokenManager {
    */
   held(): string | undefined {
     return this.state?.token ?? (this.inflight === undefined ? undefined : this.standing)
+  }
+
+  /**
+   * The account of the token was found: the subscriptions named the folder
+   * (`src/index.ts` asks them). From now it belongs to the token: the host
+   * keeps it where every copy of the plugin finds it, and a token that only
+   * replaces this one without the browser keeps it. The token may have
+   * changed while the subscriptions were answering: the account is kept for
+   * the token it was found with, and is the account of this manager only
+   * while that is still its token.
+   */
+  async foundAccount(token: string, account: TokenAccount): Promise<void> {
+    if (this.state?.token === token) this.state = { ...this.state, account }
+    await this.host.keepAccount?.(token, account)
   }
 
   /**
@@ -938,7 +977,13 @@ export class TokenManager {
           })
         },
       })
-      this.state = { token, expiresAt: Date.now() + this.tokenTtlMs }
+      // A token that only replaces another one — not through the browser
+      // and not by the command of the user — is of the same account: what
+      // was found for it stays with it. Through the browser the person may
+      // choose another account, and the command may follow a change of the
+      // account outside of OpenCode.
+      const account = skipStorage || this.browserOpen ? undefined : this.state?.account
+      this.state = { token, expiresAt: Date.now() + this.tokenTtlMs, ...(account !== undefined ? { account } : {}) }
       await this.host.save(this.state)
       this.lastError = undefined
       this.stopped = undefined
