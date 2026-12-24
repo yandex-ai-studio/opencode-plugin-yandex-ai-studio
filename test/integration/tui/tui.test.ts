@@ -88,6 +88,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     size: Size = {},
     /** The answers the fake Resource Manager gives before its fixtures (see `startFakeStudio`). */
     script: Record<string, ScriptedAnswer[]> = {},
+    /** Keys of the configuration of OpenCode itself, on top of the one the sandbox writes (see `sandbox`). */
+    config: Record<string, unknown> = {},
   ) {
     if (usage !== undefined || Object.keys(script).length > 0) {
       studio.close()
@@ -95,11 +97,9 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     }
     // Yandex Cloud is the fake server as well: an opening of `/yc-debug` asks it for the names of the folder and of its cloud.
     box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...pluginOptions })
-    tui = startTui(
-      box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }),
-      box.dir,
-      size,
-    )
+    const env = box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") })
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}"), ...config })
+    tui = startTui(env, box.dir, size)
     // The home screen with its status line means the interface is up.
     await tui.waitFor("ctrl+p commands")
     return tui
@@ -147,6 +147,29 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
 
     await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
+
+  test("/yc-usage shows the quota the first time after OpenCode unloaded the server part of the directory", async () => {
+    // OpenCode unloads the server part of a directory that saw no session
+    // activity for an hour, and the window of the directory stays open. The
+    // first request after that loads the server part again, but is answered
+    // before it is there: so `/yc-usage` showed "RPC is unavailable" once.
+    // Here a directory is unloaded after a second without activity, and
+    // OpenCode looks for such directories once a minute: the wait is up to
+    // about a minute.
+    const screen = await openTui(undefined, {}, {}, {}, { experimental: { location_idle_timeout: "1 second" } })
+    await screen.waitFor("YC[29%/35%]")
+    const log = join(box.dir, "data", "opencode", "log", "opencode.log")
+    const serverSays = async (text: string) => (await Bun.file(log).text().catch(() => "")).includes(text)
+    const limit = Date.now() + 90_000
+    while (Date.now() < limit && !(await serverSays("location services evicted"))) await Bun.sleep(500)
+    expect(await serverSays("location services evicted")).toBe(true)
+
+    await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
+    await screen.waitFor("Yandex AI Studio: usage")
+    // The quota, not the refusal: the window waited for the server part.
+    await screen.waitFor("5h window")
+    expect(screen.rows().some((line) => /RPC is unavailable|Could not get the usage data/.test(line))).toBe(false)
+  }, 150_000)
 
   test("/yc-debug opens a window with the options, the subscription with its quota, the token and the models; Esc closes it", async () => {
     const screen = await openTui()

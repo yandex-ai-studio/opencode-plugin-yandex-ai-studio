@@ -1,8 +1,9 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal } from "solid-js"
-import { YandexAuth, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
+import { serverOf } from "./rpc.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
@@ -12,7 +13,6 @@ import {
   authWaitingMessage,
   footerFeedback,
   footerText,
-  askUntil,
   limitReachedMessage,
   NO_SIGN_IN,
   type NoSignIn,
@@ -45,7 +45,9 @@ import {
 export default Plugin.define({
   id: "yandex-ai-studio.tui",
   setup(context) {
-    const auth = context.client.rpc(YandexAuth)
+    // The server part is spoken to through this alone: a call waits while the
+    // server part of this directory is not there yet (see `src/tui/rpc.ts`).
+    const server = serverOf(context)
     /**
      * The stage of the window of the sign-in (see `src/signin-stage.ts`):
      * the same in every window of OpenCode, for the server part keeps it in
@@ -69,10 +71,8 @@ export default Plugin.define({
      * no toast: the copy of the plugin that answers reports what happened.
      */
     const refreshStatus = (quiet = false) =>
-      askUntil(() => auth.status({}) as Promise<{ state: string; method?: "yc" | "oauth" }>, {
-        alive: () => alive,
-      }).then((status) => {
-        if (status && alive) applyState(status.state, status, quiet)
+      server.call<{ state: string; method?: "yc" | "oauth" }>("status", {}, { alive: () => alive }).then((attempt) => {
+        if (attempt.ok && attempt.value && alive) applyState(attempt.value.state, attempt.value, quiet)
       })
 
     // ---- the window of the sign-in ----
@@ -113,8 +113,8 @@ export default Plugin.define({
     }
     /** The user closed the window in this window of OpenCode. */
     const closeWindow = () =>
-      askUntil(() => auth.close({}) as Promise<SignInStage | null>, { alive: () => alive }).then((answer) => {
-        if (answer && alive) applyStage(answer)
+      server.call<SignInStage | null>("close", {}, { alive: () => alive }).then((attempt) => {
+        if (attempt.ok && attempt.value && alive) applyStage(attempt.value)
       })
     const applyStage = (next: SignInStage) => {
       setStage(next)
@@ -123,8 +123,8 @@ export default Plugin.define({
     }
     /** The stage as the server part keeps it now. */
     const refreshStage = () =>
-      askUntil(() => auth.stage({}) as Promise<SignInStage | null>, { alive: () => alive }).then((answer) => {
-        if (answer && alive) applyStage(answer)
+      server.call<SignInStage | null>("stage", {}, { alive: () => alive }).then((attempt) => {
+        if (attempt.ok && attempt.value && alive) applyStage(attempt.value)
       })
 
     // The advice to run `/yc-auth` stays in the status line all the time the
@@ -169,7 +169,7 @@ export default Plugin.define({
     // any directory: the window here follows it. The browser opened for the
     // sign-in: it is told once, as the event comes (a window that starts
     // later shows the window alone).
-    const stopStage = auth.events.on("auth.stage", (event) => {
+    const stopStage = server.events.on("auth.stage", (event) => {
       const next = event.data as SignInStage
       if (next.stage === "browser" && stage()?.stage !== "browser") {
         context.ui.toast.show({
@@ -187,7 +187,7 @@ export default Plugin.define({
 
     // The window closes by the event `auth.stage` that comes first; the
     // success itself is told here.
-    const stopSucceeded = auth.events.on("auth.succeeded", (event) => {
+    const stopSucceeded = server.events.on("auth.succeeded", (event) => {
       const data = event.data as { expiresAt: number; method?: "yc" | "oauth" }
       context.ui.toast.show({
         title: "Yandex AI Studio",
@@ -198,7 +198,7 @@ export default Plugin.define({
       void refreshStatus()
     })
 
-    const stopFailed = auth.events.on("auth.failed", (event) => {
+    const stopFailed = server.events.on("auth.failed", (event) => {
       const data = event.data as { reason: string; timedOut: boolean; cancelled: boolean; method?: "yc" | "oauth" }
       toldByEvents++
       // The user stopped the sign-in (the window of the sign-in was closed in
@@ -239,7 +239,7 @@ export default Plugin.define({
     // indicator is updated as usual.
     let usageWindowOpen = false
     let limitTold = false
-    const stopUsage = auth.events.on("usage.updated", (event) => {
+    const stopUsage = server.events.on("usage.updated", (event) => {
       const data = event.data as {
         primaryPercent: number
         secondaryPercent: number
@@ -261,7 +261,7 @@ export default Plugin.define({
 
     // The result of /yc-auth: a toast, not a synthetic session message,
     // so the report never becomes a prompt the agent answers to.
-    const stopReport = auth.events.on("usage.report", (event) => {
+    const stopReport = server.events.on("usage.report", (event) => {
       const data = event.data as { text: string; variant: "info" | "success" | "warning" | "error" }
       context.ui.toast.show({
         title: "Yandex AI Studio",
@@ -279,22 +279,26 @@ export default Plugin.define({
     // The footer learns the usage from the event `usage.updated`, and an event
     // is not repeated: when this part starts after the server part has sent it
     // (a new window, a reload of the plugin), the indicator would stay empty
-    // until the next fetch. So the current snapshot is asked for as well, calmly.
-    // The state of the sign-in is asked for the same way, and so is the
-    // stage of the window of the sign-in: a window that starts while the
-    // browser is open, or while the reason of a failure is shown, shows the
-    // same window.
+    // until the next fetch. So the current snapshot is asked for as well, and
+    // waited for: the server part may still be loading, and the quota may not
+    // be fetched yet. The state of the sign-in and the stage of the window of
+    // the sign-in are asked for at the start for the same reason: a window
+    // that starts while the browser is open, or while the reason of a failure
+    // is shown, shows the same window.
     /** The quota as the server part knows it now; without a snapshot (there is no sign-in) the indicator shows none. */
     const refreshUsage = () =>
-      askUntil(() => auth.usage({}) as Promise<UsagePercentages | null>, { alive: () => alive }).then((snapshot) => {
-        if (alive) setUsage(snapshot ? { primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent } : undefined)
-      })
+      server
+        .call<UsagePercentages | null>("usage", {}, { alive: () => alive, until: (snapshot) => snapshot !== null })
+        .then((attempt) => {
+          const snapshot = attempt.ok ? attempt.value : null
+          if (alive) setUsage(snapshot ? { primaryPercent: snapshot.primaryPercent, secondaryPercent: snapshot.secondaryPercent } : undefined)
+        })
 
     // A copy of the plugin in another directory changed the shared sign-in:
     // another account signed in, or the sign-out. The state and the quota are
     // asked for anew, without a toast: the copy that changed the sign-in
     // reports to the window it was asked from.
-    const stopChanged = auth.events.on("yandex-auth.changed", () => {
+    const stopChanged = server.events.on("yandex-auth.changed", () => {
       void refreshStatus(true)
       void refreshUsage()
     })
@@ -385,7 +389,7 @@ export default Plugin.define({
           slash: { name: "yc-debug" },
           palette: true,
           run() {
-            context.ui.dialog.show(() => <DebugDialog context={context} load={() => auth.debug({}) as Promise<DebugReport>} />)
+            context.ui.dialog.show(() => <DebugDialog context={context} load={(options) => server.call<DebugReport>("debug", {}, options)} />)
             // The window is in the middle of the screen, and its body keeps to
             // the screen at any size of the terminal (see `Window`).
             context.ui.dialog.set({ size: "xlarge", centered: true })
@@ -402,7 +406,7 @@ export default Plugin.define({
             usageWindowOpen = true
             // The host calls the second argument when the dialog is closed.
             context.ui.dialog.show(
-              () => <UsageDialog context={context} load={() => auth.refreshUsage({}) as Promise<UsageRefresh>} />,
+              () => <UsageDialog context={context} load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)} />,
               () => {
                 usageWindowOpen = false
               },

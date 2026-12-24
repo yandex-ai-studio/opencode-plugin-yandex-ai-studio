@@ -543,6 +543,47 @@ describe("the interface part of the plugin", () => {
     ])
   })
 
+  describe("the server part of the directory is not there yet", () => {
+    /**
+     * The refusal as the client gives it while the server part of the
+     * directory is not loaded (seen live in the interface on 2.5.1): a plain
+     * object, not an `Error`. OpenCode unloads the server part of a directory
+     * that saw no session activity for an hour and answers the first call
+     * made after that this way; the next call is answered. A call of the
+     * interface part waits for it (`src/tui/rpc.ts`); the windows of
+     * `/yc-usage` and `/yc-debug` wait the same way and are checked in the
+     * real interface (`test/integration/tui`): their frame is not drawn here.
+     */
+    const unavailable = () => ({ type: "rpc.unavailable", message: "RPC is unavailable: yandex-ai-studio" })
+    const reading = { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false }
+
+    test("the quota in the footer is asked for again until the server part is there", async () => {
+      let calls = 0
+      await restart({
+        // Refused twice while the server part loads: the client throws.
+        usage: () => {
+          if (++calls < 3) throw unavailable()
+          return reading
+        },
+      })
+      await footerBecomes("YC[29%/35%]")
+      expect(calls).toBe(3)
+    })
+
+    test("the state of the sign-in is asked for again as well", async () => {
+      let calls = 0
+      await restart({
+        // Refused once; here the client answers with a rejected promise.
+        status: async () => {
+          if (++calls < 2) throw unavailable()
+          return { state: "signed-out", method: "yc" }
+        },
+      })
+      await footerBecomes("YC[SIGN IN]")
+      expect(calls).toBe(2)
+    })
+  })
+
   describe("the windows", () => {
     test("/yc-debug and /yc-usage open a window each, here and in the command palette", async () => {
       expect(fake.commands.map((command) => [command.id, command.slash?.name])).toEqual([
