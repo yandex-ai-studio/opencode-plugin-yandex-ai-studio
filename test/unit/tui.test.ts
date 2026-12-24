@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import tui from "../../src/tui/index.js"
-import { QUOTA_WARN_PERCENT } from "../../src/rpc.js"
+import { DEFAULT_PROVIDER_ID, QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
 import { authSucceededMessage, authWaitingMessage, limitReachedMessage, NO_SIGN_IN } from "../../src/tui/text.js"
 import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
 
@@ -13,6 +13,21 @@ const TITLE = "Yandex AI Studio"
 /** Unix seconds; a fixed moment, so the message of success can be compared. */
 const EXPIRES_AT = Date.UTC(2026, 11, 11, 14, 30) / 1000
 const fiveMinutes = 5 * 60_000
+/** A model of the provider of the plugin, as the prompt tells the selected model. */
+const OUR_MODEL = { providerID: DEFAULT_PROVIDER_ID, modelID: "gpt://b1gfolder000000000/aliceai-llm-flash/latest" }
+/** A model of another provider of OpenCode. */
+const OTHER_MODEL = { providerID: "opencode", modelID: "big-pickle" }
+/** The route of a session. */
+const SESSION = { type: "session", sessionID: "ses_123" }
+/** A report of the `debug` method with the common values, for the window of `/yc-debug`. */
+const debugReport = (): DebugReport => ({
+  options: { profile: "sandbox" },
+  subscription: { folder: { id: "b1gfolder000000000", source: "option" } },
+  token: { state: "valid", refreshing: false, preview: "t0ken-…(31)", browserSignIns: 0 },
+  models: { total: 13, configured: 2, remote: 11, fromSavedList: false },
+  usage: { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
+  log: { file: "/tmp/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
+})
 
 describe("the interface part of the plugin", () => {
   let fake: FakeTuiContext
@@ -33,11 +48,18 @@ describe("the interface part of the plugin", () => {
     fake.emit("usage.updated", { planType: "pro", primaryPercent, secondaryPercent: 35, limitReached: false, ...changes })
 
   /** Starts the part again, with the given answers of the server part. */
-  const restart = async (answers: Record<string, () => unknown>, options: { drawDialogs?: boolean } = {}) => {
+  const restart = async (answers: Record<string, () => unknown>, options: { drawDialogs?: boolean; rows?: number } = {}) => {
     stop()
     fake = fakeTuiContext(options)
     Object.assign(fake.answers, answers)
     stop = await startInterfacePart(fake, tui)
+  }
+
+  /** Puts a session on the screen, on the given model — the model of the plugin unless another is given. */
+  const session = (model: { providerID: string; modelID: string } = OUR_MODEL) => {
+    fake.screen.route(SESSION)
+    fake.screen.models([OTHER_MODEL, OUR_MODEL])
+    fake.screen.select(model)
   }
 
   /** Waits until the indicator in the footer shows the text. */
@@ -48,6 +70,12 @@ describe("the interface part of the plugin", () => {
       await Bun.sleep(20)
     }
     throw new Error(`the footer did not show "${expected}" within ${limitMs} ms`)
+  }
+
+  /** Waits until the row under the prompt input shows the indicator of a state without a sign-in. */
+  const indicatorShown = async () => {
+    for (let i = 0; i < 200 && !(await fake.promptFooter()).startsWith("YC["); i++) await Bun.sleep(20)
+    return fake.promptFooter()
   }
 
   test("nothing is shown before the server part says anything", async () => {
@@ -478,11 +506,6 @@ describe("the interface part of the plugin", () => {
       const answers = { status: () => ({ state: current }) }
       return { answers, change: (next: string) => (current = next) }
     }
-    /** Waits until the row under the prompt input shows the indicator. */
-    const indicatorShown = async () => {
-      for (let i = 0; i < 200 && !(await fake.promptFooter()).startsWith("YC["); i++) await Bun.sleep(20)
-      return fake.promptFooter()
-    }
 
     test("signed out: the red indicator instead of the quota; one toast with the whole sentence", async () => {
       const { answers } = withStatus("signed-out")
@@ -498,6 +521,8 @@ describe("the interface part of the plugin", () => {
     test("the advice takes the room each place has", async () => {
       const { answers, change } = withStatus("signed-out")
       await restart(answers)
+      // A session on a model of the plugin: the session where the line above the prompt input is shown.
+      session()
       await indicatorShown()
 
       // The indicator has one place only: the footer of the home screen is not claimed,
@@ -591,6 +616,144 @@ describe("the interface part of the plugin", () => {
     })
   })
 
+  describe("where the indicators are shown", () => {
+    /** The answer of the server part: the user is signed out. */
+    const signedOut = { status: () => ({ state: "signed-out" }) }
+    /** Waits until the state without a sign-in has arrived: it is told by its toast, wherever the screen is. */
+    const stateArrived = async () => {
+      for (let i = 0; i < 100 && !fake.toasts.some((toast) => toast.variant === "error"); i++) await Bun.sleep(10)
+      expect(fake.toasts).toHaveLength(1)
+    }
+
+    test("on the home screen the indicators are shown whatever model is selected for a new session", async () => {
+      await restart({ ...signedOut, usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
+      // The new session is on a model of another provider.
+      fake.screen.select(OTHER_MODEL)
+      fake.screen.models([OTHER_MODEL])
+
+      expect(await indicatorShown()).toBe("YC[SIGN IN]")
+      expect(await fake.slotText("home.footer")).toMatch(/^ +Yandex AI Studio is not signed in\. Run \/yc-auth to sign in\. *$/)
+    })
+
+    test("in a session on a model of the plugin the indicator is under the prompt input, and the advice is the line above it", async () => {
+      await restart(signedOut)
+      session()
+
+      expect(await indicatorShown()).toBe("YC[SIGN IN]")
+      expect(await fake.slotText("session.composer.top")).toBe(
+        "   YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.",
+      )
+    })
+
+    test("in a session on a model of another provider the indicator and the advice are not shown", async () => {
+      await restart(signedOut)
+      session(OTHER_MODEL)
+      await stateArrived()
+
+      expect(await fake.promptFooter()).toBe("")
+      expect(await fake.slotText("session.composer.top")).toBe("")
+    })
+
+    test("the quota is an indicator too: in a session on a model of another provider it is not shown", async () => {
+      await restart({ status: () => ({ state: "valid" }), usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }) })
+      // The quota arrives on the home screen.
+      await footerBecomes("YC[29%/35%]")
+
+      // A session on a model of another provider does not show it...
+      session(OTHER_MODEL)
+      expect(await fake.promptFooter()).toBe("")
+      // ... and a session on a model of the plugin does.
+      session()
+      expect(await fake.promptFooter()).toBe("YC[29%/35%]")
+    })
+
+    test("a message is not an indicator: the exhausted limit is still reported in a session on a model of another provider", async () => {
+      session(OTHER_MODEL)
+      quota(100, { limitReached: true })
+
+      expect(fake.toasts).toEqual([{ title: TITLE, message: limitReachedMessage({ primaryPercent: 100, secondaryPercent: 35 }), variant: "error" }])
+      expect(await fake.promptFooter()).toBe("")
+    })
+
+    test("a slot that stays on the screen follows the selected model without being drawn anew, as the host keeps it", async () => {
+      quota(29, { secondaryPercent: 35 })
+      // A session on a model of another provider.
+      session(OTHER_MODEL)
+      const footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("")
+        // A model of the plugin is selected in the prompt: the quota appears in the same drawing.
+        fake.screen.select(OUR_MODEL)
+        expect(await footer.text()).toBe("YC[29%/35%]")
+        // And with another model it is gone again.
+        fake.screen.select(OTHER_MODEL)
+        expect(await footer.text()).toBe("")
+        // The home screen shows it whatever is selected.
+        fake.screen.route({ type: "home" })
+        expect(await footer.text()).toBe("YC[29%/35%]")
+      } finally {
+        await footer.dispose()
+      }
+    })
+
+    test("the line of advice stays on the screen and follows the screen the same way", async () => {
+      await restart(signedOut)
+      session()
+      await stateArrived()
+      const line = await fake.mountSlot("session.composer.top")
+      try {
+        expect(await line.text()).toBe("   YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+        fake.screen.select(OTHER_MODEL)
+        expect(await line.text()).toBe("")
+        fake.screen.select(OUR_MODEL)
+        expect(await line.text()).toContain("Run /yc-auth to sign in.")
+      } finally {
+        await line.dispose()
+      }
+    })
+
+    test("when OpenCode has no models, the indicators are shown in a session too: a sign-in to the plugin is the way to get any", async () => {
+      await restart(signedOut)
+      fake.screen.route(SESSION)
+      fake.screen.models([])
+      fake.screen.select(undefined)
+
+      expect(await indicatorShown()).toBe("YC[SIGN IN]")
+      expect(await fake.slotText("session.composer.top")).toContain("Run /yc-auth to sign in.")
+    })
+
+    test("until OpenCode has told its models, a session with no model of the plugin selected shows nothing", async () => {
+      await restart(signedOut)
+      fake.screen.route(SESSION)
+      fake.screen.models(undefined)
+      await stateArrived()
+
+      expect(await fake.promptFooter()).toBe("")
+      expect(await fake.slotText("session.composer.top")).toBe("")
+    })
+
+    test("on the page of a plugin nothing is shown, even with a model of the plugin selected", async () => {
+      await restart(signedOut)
+      session()
+      fake.screen.route({ type: "plugin", id: "story", name: "Storybook" })
+      await stateArrived()
+
+      expect(await fake.promptFooter()).toBe("")
+      expect(await fake.slotText("session.composer.top")).toBe("")
+    })
+
+    test("the models of the plugin are told by the option providerID", async () => {
+      fake.screen.options.providerID = "my-studio"
+      quota(29, { secondaryPercent: 35 })
+      session({ providerID: "my-studio", modelID: OUR_MODEL.modelID })
+      expect(await fake.promptFooter()).toBe("YC[29%/35%]")
+
+      // The same model under the default id belongs to another provider now.
+      fake.screen.select(OUR_MODEL)
+      expect(await fake.promptFooter()).toBe("")
+    })
+  })
+
   test("the result of /yc-auth is shown as a message that stays for ten seconds", () => {
     fake.emit("usage.report", { text: "IAM token refreshed (valid until 14:30:00)", variant: "success" })
 
@@ -661,6 +824,29 @@ describe("the interface part of the plugin", () => {
       await fake.runCommand("yandex-ai-studio.debug")
       expect(fake.dialogSize()).toBe("xlarge")
       expect(fake.dialogCentered()).toBe(true)
+    })
+
+    /**
+     * Opens the window of `/yc-debug` over a terminal tall enough to show it
+     * whole, on the screen `onScreen` puts there.
+     */
+    const debugWindow = async (onScreen: () => void) => {
+      await restart({ debug: debugReport }, { drawDialogs: true, rows: 40 })
+      onScreen()
+      await fake.runCommand("yandex-ai-studio.debug")
+      return (await fake.dialogText()).join("\n")
+    }
+
+    test("/yc-debug says whether the indicators are shown on the screen that is on, and why", async () => {
+      // A session on a model of the plugin. (The window is drawn 80 columns wide, so a long line is wrapped.)
+      expect(await debugWindow(session)).toMatch(/Indicators\s+shown: a model of this provider is selected in the\s+prompt/)
+      // A session on a model of another provider.
+      expect(await debugWindow(() => session(OTHER_MODEL))).toMatch(/Indicators\s+hidden: a model of another provider is selected/)
+    })
+
+    test("/yc-debug names the screen as the reason on the home screen", async () => {
+      // The home screen, whatever model is selected for a new session.
+      expect(await debugWindow(() => fake.screen.select(OTHER_MODEL))).toMatch(/Indicators\s+shown: the home screen/)
     })
 
     test("while the window of /yc-usage is open the quota brings no toast, and the exhausted limit is told once the window is closed", async () => {

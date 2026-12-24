@@ -161,11 +161,19 @@ export function sandbox() {
   const home = join(dir, "home")
   const env = cleanEnv()
   let options: Record<string, unknown> = {}
+  let config: Record<string, unknown> = {}
   const context = {
     dir,
     /** Plugin options: the fake API and the fake `yc`, plus whatever the test adds. */
     setOptions(extra: Record<string, unknown>) {
       options = { ycBin: FAKE_YC, ...extra }
+    },
+    /**
+     * Settings of OpenCode itself for the test, next to the plugin: for
+     * example `model`, the model new sessions start on.
+     */
+    setConfig(extra: Record<string, unknown>) {
+      config = { ...config, ...extra }
     },
     /** Environment variables for the `opencode` child process. */
     env(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -180,7 +188,7 @@ export function sandbox() {
         XDG_DATA_HOME: join(dir, "data"),
         XDG_STATE_HOME: join(dir, "state"),
         XDG_CACHE_HOME: join(dir, "cache"),
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: [{ package: REPO, options }] }),
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [{ package: REPO, options }] }),
         ...extra,
       }
     },

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { QUOTA_WARN_PERCENT, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
+import type { Visibility } from "../../src/tui/visibility.js"
 import {
   ADVICE_MARGIN_BOTTOM,
   agoText,
@@ -460,6 +461,31 @@ describe("the /yc-debug window", () => {
     expect(debugText(report({ token: { browserSignIns: 2 } }), NOW)).toMatch(
       /Token: t0ken-…\(31\)\s+Browser sign-ins: 2 of 3 in a row ended without a sign-in\s+Models/,
     )
+  })
+
+  test("the row Indicators says whether the indicators of the plugin are shown on the screen that is on, and why", () => {
+    /** The labels of the window in order; `Indicators` is left out without the decision of the interface part. */
+    const labels = (visibility?: Visibility) =>
+      debugLines(report(), NOW, visibility).map((line) => (line.kind === "heading" ? `# ${line.text}` : line.label))
+    const text = (visibility: Visibility) =>
+      debugLines(report(), NOW, visibility).find((line) => line.label === "Indicators")?.text
+
+    // The row stands with the models: whether the indicators are shown follows the model selected in the prompt.
+    const window = labels({ shown: true, because: "model of the plugin" })
+    expect(window.slice(window.indexOf("# Models"), window.indexOf("# Log"))).toEqual(["# Models", "Total", "List", "Indicators"])
+    expect(text({ shown: true, because: "model of the plugin" })).toBe("shown: a model of this provider is selected in the prompt")
+    expect(text({ shown: true, because: "home screen" })).toBe("shown: the home screen")
+    expect(text({ shown: true, because: "no models" })).toBe("shown: OpenCode has no models")
+    expect(text({ shown: false, because: "model of another provider" })).toBe("hidden: a model of another provider is selected in the prompt")
+    expect(text({ shown: false, because: "models not known yet" })).toBe("hidden: OpenCode has not told its models yet")
+    expect(text({ shown: false, because: "no model selected" })).toBe("hidden: no model is selected in the prompt")
+    expect(text({ shown: false, because: "another screen" })).toBe("hidden: this is neither the home screen nor a session")
+    // The row is in the text `c` hands over.
+    expect(debugText(report(), NOW, { shown: false, because: "model of another provider" })).toContain(
+      "  Indicators: hidden: a model of another provider is selected in the prompt",
+    )
+    // Without the decision of the interface part — the report alone — the row is left out.
+    expect(labels()).not.toContain("Indicators")
   })
 })
 

@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { CLOUD, FAKE_BROWSER, FOLDER, sandbox, startFakeStudio, TOKEN, type ScriptedAnswer } from "../opencode-run/helpers.js"
+import { CLOUD, FAKE_BROWSER, FOLDER, MODEL, PROVIDER, sandbox, startFakeStudio, TOKEN, type ScriptedAnswer } from "../opencode-run/helpers.js"
 import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 import { CAN_RUN, startTui, type Size, type Tui } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
@@ -19,7 +19,7 @@ const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
 const DEBUG_TITLE = "Yandex AI Studio: debug"
 /**
  * Options that make the window of `/yc-debug` as long as on a real setup: with
- * the lines of the fixtures its body is twenty-eight rows or more (the path of
+ * the lines of the fixtures its body is twenty-nine rows or more (the path of
  * the fake `yc` wraps on some of them). Every value is the default of the
  * plugin, so nothing but the length of the window changes.
  */
@@ -73,6 +73,113 @@ async function showsRows(screen: Tui, first: number, last: number): Promise<numb
   throw new Error(`the footer does not say that rows ${first}–${last} are on view:\n${screen.rows().join("\n")}`)
 }
 
+/** The model of the plugin as the prompt names it: the name, then the provider. */
+const OUR_MODEL_LABEL = "Alice AI LLM Flash Yandex AI Studio"
+/** A model of OpenCode itself as the prompt names it. */
+const OPENCODE_MODEL_LABEL = "Muse Ember 1.1 Free OpenCode"
+
+/** Waits until no line of the screen says `text` any more; a toast lives about ten seconds, so what waits for one to go gives longer. */
+async function gone(screen: Tui, text: string, timeoutMs = 10_000): Promise<void> {
+  const limit = Date.now() + timeoutMs
+  while (screen.lines().some((line) => line.includes(text))) {
+    if (Date.now() > limit) throw new Error(`"${text}" is still on the screen:\n${screen.lines().join("\n")}`)
+    await Bun.sleep(100)
+  }
+}
+
+/** Whether a line of the screen says `text` now. */
+const shown = (screen: Tui, text: string) => screen.lines().some((line) => line.includes(text))
+
+/**
+ * Waits until one of the texts is on the screen, and tells which: what is
+ * waited for may come in more than one shape, and on a slow runner the shape
+ * is not to be guessed by a pause.
+ */
+async function either(screen: Tui, texts: readonly string[], timeoutMs = 20_000): Promise<string> {
+  const limit = Date.now() + timeoutMs
+  while (Date.now() < limit) {
+    const found = texts.find((text) => shown(screen, text))
+    if (found !== undefined) return found
+    await Bun.sleep(100)
+  }
+  throw new Error(`none of ${texts.join(", ")} appeared on the screen within ${timeoutMs} ms:\n${screen.lines().join("\n")}`)
+}
+
+/**
+ * Chooses the model of the prompt through the command of OpenCode `/models`:
+ * the dialog of the models opens, `query` narrows the list down, and the
+ * first of what is left — `label` names it — is chosen. The choice holds for
+ * the screen that is on: new sessions on the home screen, this one inside a
+ * session.
+ */
+async function chooseModel(screen: Tui, query: string, label: string): Promise<void> {
+  screen.write("/models")
+  await screen.waitFor("Switch model")
+  await Bun.sleep(300)
+  // Enter on the suggestion of a command of the interface runs it at once (checked in the real interface and in the
+  // source of OpenCode), so the dialog of the models opens on the first Enter. `runCommand` presses Enter twice,
+  // and the second one would choose the highlighted model in the dialog.
+  screen.write("\r")
+  await screen.waitFor("Search models")
+  screen.write(query)
+  // The narrowed list names the model with its provider; the prompt names it the same way.
+  await screen.waitFor(label)
+  await Bun.sleep(300)
+  screen.write("\r")
+  // A model with variants asks which one right after the choice, and is
+  // chosen only after the answer; a model without variants is chosen at once,
+  // which the prompt says. Either is waited for, whichever comes first: how
+  // long the dialog takes to open is not guessed.
+  if ((await either(screen, ["Select variant", `Build · ${label}`])) === "Select variant") {
+    await Bun.sleep(300)
+    screen.write("\r")
+  }
+  await gone(screen, "Search models")
+  await gone(screen, "Select variant")
+  // The prompt of the session names the model chosen.
+  await screen.waitFor(`Build · ${label}`)
+}
+
+/**
+ * Stops a request the session keeps retrying: its model is one of OpenCode's
+ * own, which the network of the test does not reach. Esc has to be pressed
+ * twice while OpenCode asks for the second one. The message that was not
+ * answered is put back into the prompt input, and it is removed from there.
+ */
+async function interrupt(screen: Tui, message: string): Promise<void> {
+  const retrying = () => screen.lines().some((line) => /Retrying in \d+s/.test(line))
+  const limit = Date.now() + 15_000
+  while (retrying() && Date.now() < limit) {
+    screen.write("\x1b")
+    await Bun.sleep(300)
+    screen.write("\x1b")
+    await Bun.sleep(700)
+  }
+  expect(retrying()).toBe(false)
+  const inTheInput = () => screen.lines().some((line) => new RegExp(`^\\s*┃\\s+${message}(\\s|$)`).test(line))
+  if (!inTheInput()) return
+  screen.write("\x7f".repeat(message.length))
+  const cleared = Date.now() + 5_000
+  while (inTheInput() && Date.now() < cleared) await Bun.sleep(100)
+  expect(inTheInput()).toBe(false)
+}
+
+/** Starts a session from the home screen with the message `text`, and waits until the message is in the session. */
+async function startSession(screen: Tui, text = "hello"): Promise<void> {
+  screen.write(text)
+  await Bun.sleep(300)
+  screen.write("\r")
+  await Bun.sleep(300)
+  screen.write("\r")
+  // The message stands in the box of the messages of the session, with whatever OpenCode writes to the
+  // right of it on the same row. (The title of the session is not waited for: a model that answers at
+  // once gives the session the name of the answer.)
+  const inTheBox = () => screen.lines().some((line) => new RegExp(`^\\s*┃\\s+${text}(\\s|$)`).test(line))
+  const limit = Date.now() + 20_000
+  while (!inTheBox() && Date.now() < limit) await Bun.sleep(100)
+  if (!inTheBox()) throw new Error(`the message is not in a session:\n${screen.lines().join("\n")}`)
+}
+
 describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
   let studio: ReturnType<typeof startFakeStudio>
   let box: ReturnType<typeof sandbox>
@@ -88,8 +195,6 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     size: Size = {},
     /** The answers the fake Resource Manager gives before its fixtures (see `startFakeStudio`). */
     script: Record<string, ScriptedAnswer[]> = {},
-    /** Keys of the configuration of OpenCode itself, on top of the one the sandbox writes (see `sandbox`). */
-    config: Record<string, unknown> = {},
   ) {
     if (usage !== undefined || Object.keys(script).length > 0) {
       studio.close()
@@ -97,9 +202,7 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     }
     // Yandex Cloud is the fake server as well: an opening of `/yc-debug` asks it for the names of the folder and of its cloud.
     box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...pluginOptions })
-    const env = box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") })
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}"), ...config })
-    tui = startTui(env, box.dir, size)
+    tui = startTui(box.env({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }), box.dir, size)
     // The home screen with its status line means the interface is up.
     await tui.waitFor("ctrl+p commands")
     return tui
@@ -156,7 +259,8 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // Here a directory is unloaded after a second without activity, and
     // OpenCode looks for such directories once a minute: the wait is up to
     // about a minute.
-    const screen = await openTui(undefined, {}, {}, {}, { experimental: { location_idle_timeout: "1 second" } })
+    box.setConfig({ experimental: { location_idle_timeout: "1 second" } })
+    const screen = await openTui()
     await screen.waitFor("YC[29%/35%]")
     const log = join(box.dir, "data", "opencode", "log", "opencode.log")
     const serverSays = async (text: string) => (await Bun.file(log).text().catch(() => "")).includes(text)
@@ -359,13 +463,21 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     // The last row of a page is the first row of the next one: nothing is skipped.
     screen.write("\x1b[6~")
     await showsRows(screen, 12, 23)
-    // The last page ends with the last row of the body.
-    screen.write("\x1b[6~")
+    // Page after page the end of the body is reached, whatever its length,
+    // and the last page ends with the last row of the body.
+    for (let pages = 0; pages < 10 && onView(screen)?.last !== total; pages++) {
+      screen.write("\x1b[6~")
+      await Bun.sleep(300)
+    }
     await showsRows(screen, total - 11, total)
     // A page back from the end is a whole page above it.
     screen.write("\x1b[5~")
     await showsRows(screen, total - 22, total - 11)
-    screen.write("\x1b[5~")
+    // Page after page the beginning is reached, and the first page starts with the first row.
+    for (let pages = 0; pages < 10 && onView(screen)?.first !== 1; pages++) {
+      screen.write("\x1b[5~")
+      await Bun.sleep(300)
+    }
     await showsRows(screen, 1, 12)
   }, TIMEOUT)
 
@@ -506,7 +618,7 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(screen.lines().some(aboutLimit)).toBe(false)
   }, TIMEOUT)
 
-  test("without a sign-in the status line shows the indicator with the advice", async () => {
+  test("without a sign-in the home screen shows the indicator with the advice; a session on a model of another provider shows nothing", async () => {
     // The fake `yc` answers with no token: the attempt fails before any browser is asked for.
     const ycLog = join(box.dir, "yc-failed.log")
     box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
@@ -535,36 +647,47 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
     expect(tui.lines().some((text) => text.includes("YC[ERROR]"))).toBe(true)
 
-    // Inside a session: a line of its own above the prompt input, and under the input the indicator
-    // alone, next to the hints of the keys (that row has no room for more).
-    tui.write("hello")
-    await Bun.sleep(300)
-    tui.write("\r")
-    await Bun.sleep(300)
-    tui.write("\r")
-    await tui.waitFor("YC[ERROR] Yandex AI Studio could not get a token. Run /yc-auth to try again.")
-    expect(tui.lines().some((text) => /^\s*YC\[ERROR\] Yandex AI Studio could not get a token\. Run \/yc-auth to try again\./.test(text))).toBe(true)
-    expect(tui.lines().some((text) => /\bYC\[ERROR\]\s+shift\+tab agents\s+ctrl\+p commands\b/.test(text))).toBe(true)
-    await Bun.sleep(1_500)
+    // Inside a session on a model of another provider the plugin has nothing to say: OpenCode has models of
+    // its own, and the session is on one of them, so neither the indicator under the prompt input nor the
+    // advice above it is shown. (The provider of the plugin has no model here: without a sign-in its models
+    // were never known, so the session could not start on one of them.)
+    await startSession(tui)
+    await interrupt(tui, "hello")
+    await gone(tui, "YC[ERROR]")
+    // The toast that told the state when it began goes away by itself; the advice line is not here at all.
+    await gone(tui, "Yandex AI Studio could not get a token.")
+    // The window of `/yc-debug` says why.
+    await tui.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const window = await tui.waitFor("Indicators")
+    expect(window.some((line) => /Indicators\s+hidden: a model of another provider is selected in the prompt/.test(line))).toBe(true)
+  }, TIMEOUT)
 
-    // The line is indented like the messages of the session: OpenCode puts the
-    // title of the answer and its text in one box with a left padding, and the
-    // line starts in the same column as the title. (The answer itself does not
-    // come in this scenario: without a sign-in the provider has no model, and
-    // the request goes to the model of OpenCode, which the network of the test
-    // does not reach.)
-    const column = (text: string) => text.length - text.trimStart().length
-    const advice = tui.lines().find((text) => text.includes("YC[ERROR] Yandex AI Studio could not get a token"))
-    // One empty row between the line and the input: the way OpenCode keeps its own "N queued"
-    // apart from the input in the same place. The frame of the input starts on the next row. (On the
-    // right of the screen OpenCode may tell about its other models in that row; it is not looked at.)
-    const below = tui.lines()[tui.lines().indexOf(advice!) + 1] ?? ""
-    expect(below.slice(0, 60).trim()).toBe("")
-    expect(tui.lines()[tui.lines().indexOf(advice!) + 2]?.includes("┃")).toBe(true)
-    const title = tui.lines().find((text) => text.trim() === "Build · Big Pickle")
-    expect(advice).toBeDefined()
-    expect(title).toBeDefined()
-    expect(column(advice!)).toBe(column(title!))
+  test("inside a session the indicators follow the model selected in the prompt", async () => {
+    // New sessions start on a model of the plugin: it is the default model of OpenCode here.
+    box.setConfig({ model: `${PROVIDER}/${MODEL}` })
+    const screen = await openTui()
+    await screen.waitFor("YC[29%/35%]")
+    await screen.waitFor(OUR_MODEL_LABEL)
+
+    // A session on a model of the plugin: the indicator is under the prompt input.
+    await startSession(screen)
+    await screen.waitFor("pong", 40_000)
+    await screen.waitFor("YC[29%/35%]")
+    expect(screen.lines().some((text) => text.includes(`Build · ${OUR_MODEL_LABEL}`))).toBe(true)
+
+    // A model of OpenCode is selected in the prompt: the indicator goes away from the session that is open.
+    await chooseModel(screen, "muse ember", OPENCODE_MODEL_LABEL)
+    await gone(screen, "YC[29%/35%]")
+    expect(screen.lines().some((text) => /YC\[/.test(text))).toBe(false)
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    const hidden = await screen.waitFor("Indicators")
+    expect(hidden.some((line) => /Indicators\s+hidden: a model of another provider is selected in the prompt/.test(line))).toBe(true)
+    screen.write("\x1b")
+    await gone(screen, DEBUG_TITLE)
+
+    // A model of the plugin is selected again: the indicator is back, in the same session.
+    await chooseModel(screen, "alice", OUR_MODEL_LABEL)
+    await screen.waitFor("YC[29%/35%]")
   }, TIMEOUT)
 
   test("a browser sign-in that is not completed in time leaves the window with the reason; the advice to sign in follows when the window is closed", async () => {
@@ -685,6 +808,10 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
 
   test("/yc-signout revokes the tokens: the indicator asks to sign in, the window of /yc-debug shows nothing kept, and no browser opens by itself", async () => {
     // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
+    // The command is one of the server part, and OpenCode runs such a command inside a session: given on the home
+    // screen, it opens a session on the model selected for new sessions. New sessions start on a model of the plugin
+    // here, so the session that the command opens keeps the indicators of the plugin.
+    box.setConfig({ model: `${PROVIDER}/${MODEL}` })
     const screen = await open({}, { folderId: undefined })
     await screen.waitFor("YC[29%/35%]", 40_000)
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
@@ -711,5 +838,50 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
     // The plugin opens no browser by itself; `/yc-auth` would.
     await Bun.sleep(3_000)
     expect(oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
+  }, 120_000)
+
+  test("the sign-out while a session is on a model of the plugin: the quota gives way to the indicator, and the advice is the line above the prompt input", async () => {
+    // New sessions start on a model of the plugin: it is the default model of OpenCode here.
+    box.setConfig({ model: `${PROVIDER}/${MODEL}` })
+    const screen = await open()
+    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.waitFor(OUR_MODEL_LABEL)
+    // A session on a model of the plugin, with an answer from it.
+    await startSession(screen)
+    await screen.waitFor("pong", 40_000)
+    await screen.waitFor("YC[29%/35%]")
+
+    // The user signs out while the session is open. The models of the plugin stay offered, so the session
+    // keeps its model, and the session keeps the indicators: the quota gives way to the indicator that asks
+    // to sign in, and the advice is a line of its own above the prompt input.
+    await screen.runCommand("/yc-signout", SIGNOUT_DESCRIPTION)
+    await screen.waitFor("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+    // The report of the command goes away by itself, and the advice stays: the report lives about ten seconds.
+    await gone(screen, "Signed out of Yandex AI Studio", 25_000)
+    await screen.waitFor("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
+    const lines = screen.lines()
+    expect(lines.some((text) => /^\s*YC\[SIGN IN\] Yandex AI Studio is not signed in\. Run \/yc-auth to sign in\.$/.test(text))).toBe(true)
+    expect(lines.some((text) => /YC\[\d+%\/\d+%\]/.test(text))).toBe(false)
+    // Under the prompt input the indicator alone, once, in the row of the hints of the keys.
+    expect(lines.filter((text) => text.includes("YC[SIGN IN]"))).toHaveLength(2)
+    expect(lines.some((text) => /\bYC\[SIGN IN\]\s+.*ctrl\+p commands/.test(text))).toBe(true)
+
+    // The line is indented like the messages of the session: OpenCode puts the
+    // title of the answer and its text in one box with a left padding, and the
+    // line starts in the same column as the title.
+    const column = (text: string) => text.length - text.trimStart().length
+    const advice = lines.find((text) => text.includes("YC[SIGN IN] Yandex AI Studio is not signed in"))
+    const title = lines.find((text) => /^\s*Build · Alice AI LLM Flash\b/.test(text))
+    if (advice === undefined || title === undefined) throw new Error(`no advice or no title:\n${lines.join("\n")}`)
+    expect(column(advice)).toBe(column(title))
+    // One empty row between the line and the input: the way OpenCode keeps its own "N queued"
+    // apart from the input in the same place. (What OpenCode writes to the right of the screen
+    // on these rows is not looked at.)
+    const rows = screen.rows()
+    const at = rows.findIndex((text) => text.includes("YC[SIGN IN] Yandex AI Studio is not signed in"))
+    expect(rows[at + 1]?.slice(0, 60).trim()).toBe("")
+    // The frame of the input starts on the next row that has anything on the left.
+    const frame = rows.slice(at + 2).find((text) => text.slice(0, 60).trim() !== "")
+    expect(frame?.includes("┃")).toBe(true)
   }, 120_000)
 })

@@ -6,6 +6,9 @@
  * - Messages and notifications are recorded as they are asked for.
  * - The indicator in the footer is drawn by the test renderer of OpenTUI, so
  *   a test reads it as text.
+ * - What is on the screen — the route, the model selected in the prompt, the
+ *   models of OpenCode and the options of the plugin — is what a test sets
+ *   (`screen`); the home screen with nothing selected until then.
  * - Dialogs are not drawn: a dialog builds the way to the clipboard of the
  *   desktop when it starts. The fake remembers what was asked to be shown and,
  *   when the dialog is closed, calls the close callback, as the host does.
@@ -17,6 +20,7 @@
  */
 import type { Plugin } from "@opencode/plugin/tui"
 import { testRender } from "@opentui/solid"
+import { createSignal, untrack } from "solid-js"
 import { YandexAuth } from "../../../src/rpc.js"
 import { validateSchema } from "./json-schema.js"
 
@@ -28,6 +32,32 @@ type DialogOptions = Parameters<UI["dialog"]["set"]>[0]
 type EventName = keyof typeof YandexAuth.events
 /** What `testRender` gives: the test renderer with one component drawn in it. */
 type TestRenderer = Awaited<ReturnType<typeof testRender>>
+/** The model selected in the prompt, as the host tells it. */
+type SelectedModel = { readonly providerID: string; readonly modelID: string }
+
+/** A slot drawn and kept on the screen of the test renderer, as the host keeps one. */
+export interface MountedSlot {
+  /** The first row with text of the slot, read as `slotText` reads it. */
+  text(): Promise<string>
+  /** Takes the slot off the screen. */
+  dispose(): Promise<void>
+}
+
+/**
+ * What is on the screen, as the host tells the interface part. Every setter
+ * is a change the host may make while the plugin runs, and a slot that is
+ * drawn follows it, as it does in OpenCode.
+ */
+export interface FakeScreen {
+  /** Sets the route of OpenCode: `{ type: "home" }`, `{ type: "session", sessionID }`, or the page of a plugin. */
+  route(route: { readonly type: string; readonly [name: string]: unknown }): void
+  /** Sets the model selected in the prompt; `undefined`: none is selected. */
+  select(model: SelectedModel | undefined): void
+  /** Sets the models OpenCode offers; `undefined` until it has told them. */
+  models(models: readonly unknown[] | undefined): void
+  /** The options of the plugin as the host passes them to the interface part. */
+  readonly options: Record<string, unknown>
+}
 
 export interface FakeTuiContext {
   /** Every message the plugin showed, in order. */
@@ -61,11 +91,22 @@ export interface FakeTuiContext {
   dialogText(): Promise<string[]>
   /** Closes the open window, as Esc does. */
   closeDialog(): void
+  /** What is on the screen; the home screen with nothing selected until a test sets it. */
+  readonly screen: FakeScreen
   /** The row under the prompt input as text, for example "YC[29%/35%]"; empty when nothing is shown. */
   promptFooter(): Promise<string>
-  /** What a slot of the plugin shows as text: a path of a slot, for example `prompt.footer.status`. */
+  /** How the plugin claimed the path: `append`, `before`, or undefined when it did not. */
   placement(path: string): string | undefined
+  /** What a slot of the plugin shows as text, drawn anew from what is on the screen now: a path such as `prompt.footer.status`. */
   slotText(path: string): Promise<string>
+  /**
+   * Draws a slot and keeps it on the screen, the way the host keeps one: a
+   * test changes what is on the screen and reads the slot again without
+   * drawing it anew. The body of the render runs once and, as the host
+   * documents it, untracked: only what the returned elements read follows
+   * the changes.
+   */
+  mountSlot(path: string): Promise<MountedSlot>
   /** The object to pass to the interface part's `setup()`. */
   ctx(): Plugin.Context
 }
@@ -82,9 +123,20 @@ const theme = {
       info: { base: "#5588cc" },
     },
   },
+  // The colours of the scrollbar of a window whose body scrolls.
+  scrollbar: { base: "#444444" },
+  background: { base: "#000000" },
 } as const
 
-export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTuiContext {
+/**
+ * @param drawDialogs draw every window by the test renderer, so that a test
+ *   reads its text (a window registers its keys when it starts)
+ * @param rows the rows of the terminal the windows are drawn on; 12 by
+ *   default, which is enough for the window of the sign-in, and a window as
+ *   long as `/yc-debug` needs more
+ */
+export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number } = {}): FakeTuiContext {
+  const rows = options.rows ?? 12
   const toasts: ToastShown[] = []
   const notifications: NotificationShown[] = []
   const answers: Record<string, (input: never) => unknown> = {}
@@ -94,6 +146,12 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
   const placements = new Map<string, string>()
   const commands: { id?: string; slash?: { name: string }; run: (input?: string) => unknown }[] = []
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>()
+  // What is on the screen. These are signals, as the values of the host are
+  // reactive: a slot that stays drawn follows a change.
+  const [route, setRoute] = createSignal<{ readonly type: string }>({ type: "home" })
+  const [selected, setSelected] = createSignal<SelectedModel>()
+  const [models, setModels] = createSignal<readonly unknown[]>()
+  const pluginOptions: Record<string, unknown> = {}
   let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer> } | undefined
   let dialogOptions: DialogOptions | undefined
   /** Closes the window; the one drawn by the test renderer is disposed. */
@@ -125,7 +183,10 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
 
   const ctx = {
     theme,
-    renderer: { height: 40 },
+    // The renderer of the test: the windows listen to it for a change of size, which never comes here.
+    renderer: { height: rows, on: () => () => {}, off: () => {} },
+    options: pluginOptions,
+    location: { directory: "/project" },
     attention: {
       notify: (options: NotificationShown) => {
         notifications.push(options)
@@ -133,12 +194,17 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
       },
     },
     client: { rpc: () => rpc },
+    data: {
+      location: { model: { list: () => models() } },
+    },
     ui: {
       toast: {
         show: (options: ToastShown) => {
           toasts.push(options)
         },
       },
+      router: { current: () => route() },
+      model: { current: () => selected() },
       slot: (claim: { append?: string; before?: string; render: (input: never) => unknown }) => {
         // One render per path is enough for the tests: the plugin claims every
         // path once.
@@ -155,7 +221,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
           if (dialog !== undefined) shut()
           dialog = { onClose }
           if (options.drawDialogs) {
-            dialog.drawn = testRender(() => render() as never, { width: 80, height: 12 }).then((renderer) => {
+            dialog.drawn = testRender(() => render() as never, { width: 80, height: rows }).then((renderer) => {
               // The window may have been closed before the renderer was ready.
               if (dialog?.onClose !== onClose) void renderer.dispose()
               return renderer
@@ -208,31 +274,50 @@ export function fakeTuiContext(options: { drawDialogs?: boolean } = {}): FakeTui
       }
     },
     closeDialog: shut,
+    screen: {
+      route: setRoute,
+      select: setSelected,
+      models: setModels,
+      options: pluginOptions,
+    },
     async promptFooter() {
       return this.slotText("prompt.footer.status")
     },
-    /** How the plugin claimed the path: `append`, `before`, or undefined when it did not. */
     placement(path: string): string | undefined {
       return placements.get(path)
     },
-    /**
-     * What a slot of the status line shows, drawn by the test renderer. The
-     * place is three rows high: a slot may keep empty rows of its own (a
-     * margin), and the first row with text is what the slot shows.
-     */
     async slotText(path: string) {
-      const render = slots.get(path)
-      const setup = await testRender(() => (render?.({} as never) ?? null) as never, { width: 80, height: 3 })
+      const drawn = await drawSlot(slots.get(path))
       try {
-        await setup.flush()
-        // The test renderer marks an empty cell with U+0A00.
-        const rows = setup.captureCharFrame().replaceAll("\u0a00", " ").split("\n").map((row) => row.trimEnd())
-        return rows.find((row) => row.trim() !== "") ?? rows[0]
+        return await drawn.text()
       } finally {
-        await setup.dispose()
+        await drawn.dispose()
       }
     },
+    async mountSlot(path: string) {
+      return drawSlot(slots.get(path))
+    },
     ctx: () => ctx as unknown as Plugin.Context,
+  }
+}
+
+/**
+ * Draws a slot of the plugin in the test renderer, as the host draws it: the
+ * body of the render runs once, untracked (the way the host documents it),
+ * and what the returned elements read follows the changes. The place is three
+ * rows high: a slot may keep empty rows of its own (a margin), and the first
+ * row with text is what the slot shows.
+ */
+async function drawSlot(render: ((input: never) => unknown) | undefined): Promise<MountedSlot> {
+  const setup = await testRender(() => untrack(() => (render?.({} as never) ?? null)) as never, { width: 80, height: 3 })
+  return {
+    async text() {
+      await setup.flush()
+      // The test renderer marks an empty cell with U+0A00.
+      const rows = setup.captureCharFrame().replaceAll("\u0a00", " ").split("\n").map((row) => row.trimEnd())
+      return rows.find((row) => row.trim() !== "") ?? rows[0]
+    },
+    dispose: () => setup.dispose(),
   }
 }
 
