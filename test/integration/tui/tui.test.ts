@@ -185,20 +185,23 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
 
     await screen.waitFor("Folder name")
     const window = screen.rows()
-    // The names come right after the folder and where it came from.
+    // The id of each of the folder and of its cloud comes first, with its name right under it.
     const folder = window.findIndex((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))
     expect(folder).toBeGreaterThanOrEqual(0)
-    expect(window.slice(folder, folder + 4)).toEqual([
+    const cloud = new RegExp(`Cloud\\s+${CLOUD.replaceAll(".", "\\.")}\\s*$`)
+    expect(window.slice(folder, folder + 5)).toEqual([
       expect.stringMatching(/Folder\s+b1gfixtures000000000\s*$/),
-      expect.stringMatching(/Folder source\s+from the options/),
       expect.stringMatching(/Folder name\s+fixtures-folder\s*$/),
+      expect.stringMatching(/Folder source\s+from the options/),
+      expect.stringMatching(cloud),
       expect.stringMatching(/Cloud name\s+fixtures-cloud\s*$/),
     ])
-    // The names are in the copy as well.
+    // The names are in the copy as well, under their ids.
     screen.write("c")
     await screen.waitFor("✓ copied")
     expect(screen.copied().at(-1)).toContain("Folder name: fixtures-folder")
     expect(screen.copied().at(-1)).toContain("Cloud name: fixtures-cloud")
+    expect(screen.copied().at(-1)).toContain(`Cloud: ${CLOUD}`)
 
     // The plugin read the document of the endpoints (public: no token), then asked Resource Manager with the token of the account.
     const asked = studio.requests.filter((request) => request.path === "/endpoints" || request.path.startsWith("/resource-manager/"))
@@ -227,6 +230,33 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(screen.rows().some((line) => /Folder name|Cloud name/.test(line))).toBe(false)
     // The rest of the window is there.
     expect(screen.rows().some((line) => /State\s+valid/.test(line))).toBe(true)
+  }, TIMEOUT)
+
+  test("with the folder from the subscription, the folder and the cloud are two rows each, and are not repeated among the fields of the subscription", async () => {
+    // No `folderId`: the folder is the one of the first subscription of the account.
+    const screen = await openTui(undefined, { folderId: null })
+    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+    await screen.waitFor("Cloud name")
+    await Bun.sleep(300)
+
+    // Every row is a label and a value, separated by the width of the column of the labels.
+    const labelled = screen
+      .rows()
+      .map((line) => /^\s*(.+?)\s\s+(.*?)\s*$/.exec(line))
+      .filter((match) => match !== null)
+      .map((match) => `${match[1]}: ${match[2]}`)
+    const ofTheSection = labelled.filter((line) => /^(Folder|Folder name|Folder source|Cloud|Cloud name|Subscription ID|Subscription folder|Cloud ID|Organization ID): /.test(line))
+    // The ids and the names of the folder and of its cloud are four rows; the answer of the
+    // subscriptions names the same folder and the same cloud, and that is not said twice.
+    expect(ofTheSection).toEqual([
+      `Folder: ${FOLDER}`,
+      "Folder name: fixtures-folder",
+      "Folder source: from the subscription",
+      `Cloud: ${CLOUD}`,
+      "Cloud name: fixtures-cloud",
+      "Subscription ID: assfixturesubscription",
+      "Organization ID: yc.organization-manager.fixtures",
+    ])
   }, TIMEOUT)
 
   test("/yc-debug is in the middle of the screen and whole on it, with a body as long as on a real setup", async () => {
@@ -282,11 +312,14 @@ describe.skipIf(!CAN_RUN)("the plugin in the TUI", () => {
     expect(screen.lines().some((line) => /Options/.test(line))).toBe(false)
     screen.write("\x1b[A")
     await showsRows(screen, total - 16, total - 1)
-    // A page down from the start reaches the end of the body: a page is longer
-    // than what is left of it.
+    // Page after page the end of the body is reached, whatever its length:
+    // a page is one row shorter than what is on view.
     screen.write("\x1b[H")
     await showsRows(screen, 1, 16)
-    screen.write("\x1b[6~")
+    for (let pages = 0; pages < 10 && onView(screen)?.last !== total; pages++) {
+      screen.write("\x1b[6~")
+      await Bun.sleep(300)
+    }
     await showsRows(screen, total - 15, total)
 
     expect(frame(screen).title).toBe(place.title)
