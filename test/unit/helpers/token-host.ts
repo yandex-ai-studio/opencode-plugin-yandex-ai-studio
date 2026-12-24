@@ -19,6 +19,8 @@ export interface FakeHost {
    */
   readonly marks: SharedMarks
   readonly events: TokenEvent[]
+  /** The stages of the window of the sign-in the manager told the host while waiting for the sign-in of another window, in order. */
+  readonly stages: StoredSignInStage[]
   readonly logs: { level: string; message: string; data?: Record<string, unknown> }[]
 }
 
@@ -29,6 +31,7 @@ export function freshToken(token = "t0ken-fresh-0123456789"): TokenState {
 
 export function fakeHost(store = new Map<string, TokenState>(), marks: SharedMarks = {}): FakeHost {
   const events: TokenEvent[] = []
+  const stages: StoredSignInStage[] = []
   const logs: FakeHost["logs"] = []
   const host: TokenManagerHost = {
     load: async () => store.get("iam-token"),
@@ -62,6 +65,9 @@ export function fakeHost(store = new Map<string, TokenState>(), marks: SharedMar
     attemptsForgotten: async () => {
       delete marks.failedAttempt
     },
+    stageSeen: async (stage) => {
+      stages.push(stage)
+    },
     emit: async (event) => {
       events.push(event)
     },
@@ -72,5 +78,5 @@ export function fakeHost(store = new Map<string, TokenState>(), marks: SharedMar
       error: (message, data) => void logs.push({ level: "error", message, data }),
     },
   }
-  return { host, store, marks, events, logs }
+  return { host, store, marks, events, stages, logs }
 }
