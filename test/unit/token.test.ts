@@ -24,14 +24,21 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const TOKEN = "t0ken-0123456789-abcdefghijklmnop"
 
-/** A manager with a fake `yc` and short timeouts, so every scenario runs in milliseconds. */
+/**
+ * A manager with a fake `yc` and short timeouts, so every scenario runs in
+ * milliseconds. The quiet timeout is long by default: starting the fake
+ * `yc` (a program of `node`) takes longer than a few tens of milliseconds
+ * on a slow runner, and a test about the browser would end with the quiet
+ * timeout instead of the one of the browser. The tests of the quiet
+ * timeout itself pass a short one.
+ */
 function managerWith(host: TokenManagerHost, options: Partial<TokenManagerOptions> = {}) {
   const yc = fakeYc()
   const manager = new TokenManager(
     {
       lockPath: join(dir, `lock-${Math.random()}.lock`),
       spawn: yc.spawn,
-      quietTimeoutMs: 40,
+      quietTimeoutMs: 2_000,
       interactiveTimeoutMs: 200,
       tokenTtlMs: 3_600_000,
       safetyMs: 60_000,
@@ -285,7 +292,7 @@ describe("TokenManager", () => {
 
   test("a silent `yc` is killed after the quiet timeout", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, yc } = managerWith(host, { quietTimeoutMs: 40 })
     const pending = manager.ensure()
     await until(() => yc.calls.length === 1)
     const err = (await pending.catch((e: unknown) => e)) as YcTimeoutError
@@ -298,7 +305,7 @@ describe("TokenManager", () => {
 
   test("the browser login is announced and may take longer than the quiet timeout", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, yc } = managerWith(host, { quietTimeoutMs: 40 })
     const pending = manager.ensure()
     await until(() => yc.calls.length === 1)
     // 80 ms is past the 40 ms quiet timeout but well inside the 5 s default.
