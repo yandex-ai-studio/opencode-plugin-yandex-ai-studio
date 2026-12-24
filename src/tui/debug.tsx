@@ -1,25 +1,32 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, onCleanup } from "solid-js"
-import { debugLines, debugText, withRetries, type WindowLine } from "./text.js"
+import { debugLines, debugText, type WindowLine } from "./text.js"
 import type { DebugReport } from "../rpc.js"
+import type { Attempt, WaitOptions } from "./rpc.js"
 import { Window } from "./window.js"
 
 /**
  * The window of `/yc-debug`: what the plugin received and what it made of it.
  * The lines come from `debugLines`, so they can be checked without the TUI
  * runtime; the frame around them is `Window`.
+ *
+ * `load` asks the server part for the report and waits while the server part
+ * is not there yet (`src/tui/rpc.ts`); the window passes on what it alone
+ * knows, whether it is still open. "Collecting debug info…" stays until the
+ * last attempt.
  */
-export function DebugDialog(props: { context: Plugin.Context; load: () => Promise<DebugReport> }) {
+export function DebugDialog(props: {
+  context: Plugin.Context
+  load: (options: WaitOptions<DebugReport>) => Promise<Attempt<DebugReport>>
+}) {
   const [report, setReport] = createSignal<DebugReport>()
   const [failure, setFailure] = createSignal<string>()
 
-  // The server part may still be loading when the window is opened, so the
-  // first failure is retried; "Collecting debug info…" stays until the last attempt.
   let open = true
   onCleanup(() => {
     open = false
   })
-  void withRetries(props.load, { alive: () => open }).then((attempt) => {
+  void props.load({ alive: () => open }).then((attempt) => {
     if (!open) return
     if (attempt.ok) setReport(attempt.value)
     else setFailure(attempt.error)
