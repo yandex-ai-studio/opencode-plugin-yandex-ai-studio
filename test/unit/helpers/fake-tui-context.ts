@@ -20,7 +20,7 @@
  */
 import type { Plugin } from "@opencode/plugin/tui"
 import { testRender } from "@opentui/solid"
-import { createSignal, untrack } from "solid-js"
+import { createComputed, createRoot, createSignal, untrack } from "solid-js"
 import { YandexAuth } from "../../../src/rpc.js"
 import { validateSchema } from "./json-schema.js"
 
@@ -74,8 +74,19 @@ export interface FakeTuiContext {
   readonly contractViolations: readonly string[]
   /** Sends an event of the server part to the interface part. */
   emit(name: EventName, payload: unknown): void
-  /** The commands the plugin registered: `/yc-…` in the prompt and the command palette. */
-  readonly commands: readonly { readonly id?: string; readonly slash?: { readonly name: string } }[]
+  /**
+   * The commands the plugin registered. Every command is in the command
+   * palette; a command with `slash` is in the prompt too, and with
+   * `arguments` the prompt runs it itself wherever its name is submitted.
+   */
+  readonly commands: readonly {
+    readonly id?: string
+    readonly title?: string
+    readonly description?: string
+    readonly group?: string
+    readonly palette?: true
+    readonly slash?: { readonly name: string; readonly arguments?: true }
+  }[]
   /** Runs a command by its id. */
   runCommand(id: string): Promise<void>
   /** True while a window of the plugin is open. */
@@ -144,7 +155,15 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
   const slots = new Map<string, (input: never) => unknown>()
   /** How the plugin claimed each path: `append` or `before`. */
   const placements = new Map<string, string>()
-  const commands: { id?: string; slash?: { name: string }; run: (input?: string) => unknown }[] = []
+  const commands: {
+    id?: string
+    title?: string
+    description?: string
+    group?: string
+    palette?: true
+    slash?: { name: string; arguments?: true }
+    run: (input?: string) => unknown
+  }[] = []
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>()
   // What is on the screen. These are signals, as the values of the host are
   // reactive: a slot that stays drawn follows a change.
@@ -236,7 +255,14 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
     },
     keymap: {
       layer: (factory: () => { commands?: typeof commands }) => {
-        commands.push(...(factory().commands ?? []))
+        // As the host does it: the layer is built from what the factory
+        // reads, and built again when any of it changes.
+        createRoot(() =>
+          createComputed(() => {
+            commands.length = 0
+            commands.push(...(factory().commands ?? []))
+          }),
+        )
       },
     },
   }

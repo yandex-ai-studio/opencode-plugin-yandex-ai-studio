@@ -176,6 +176,17 @@ export interface UsageReading extends UsageSnapshot {
 export type UsageRefresh =
   | { readonly usage: UsageReading; readonly error: null }
   | { readonly usage: null; readonly error: string }
+
+/**
+ * A report to the user: what a command of the plugin came to, in a sentence
+ * that the interface part shows as a toast. A report never becomes a prompt
+ * the agent answers to.
+ */
+export interface Report {
+  readonly text: string
+  readonly variant: "info" | "success" | "warning" | "error"
+}
+
 /**
  * RPC contract of the Yandex AI Studio plugin.
  *
@@ -192,6 +203,14 @@ const USAGE_PROPERTIES = {
   resetAfterSeconds: { type: "number" },
 } as const
 const USAGE_REQUIRED = ["planType", "primaryPercent", "secondaryPercent", "limitReached"]
+
+/** The fields of a report to the user (see `Report`). */
+const REPORT_PROPERTIES = {
+  text: { type: "string" },
+  variant: { type: "string", enum: ["info", "success", "warning", "error"] },
+} as const
+const REPORT_REQUIRED = ["text", "variant"]
+const REPORT_OUTPUT = { type: "object", properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false } as const
 
 /**
  * The stage of the window of the sign-in as the contract carries it (see
@@ -257,6 +276,28 @@ export const YandexAuth = Rpc.define({
     close: {
       input: { type: "object", properties: {}, additionalProperties: false },
       output: { type: "object", properties: STAGE_PROPERTIES, required: STAGE_REQUIRED, additionalProperties: false },
+    },
+    /**
+     * Asks for a sign-in right now, the way `/yc-auth` does in the terminal.
+     * The sign-in may be waited for in another window of OpenCode: then the
+     * call waits for the end of that sign-in. The answer is the report of
+     * the command, for the window that asked; every window learns the
+     * outcome of the attempt itself, from the events `auth.succeeded` and
+     * `auth.failed`.
+     */
+    signIn: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: REPORT_OUTPUT,
+    },
+    /**
+     * Signs out, the way `/yc-signout` does in the terminal: the tokens of
+     * the OAuth sign-in are revoked and forgotten. Only the OAuth sign-in
+     * has tokens the plugin can revoke: with the sign-in of `yc` nothing
+     * changes, and the report says so.
+     */
+    signOut: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: REPORT_OUTPUT,
     },
     usage: {
       // Current subscription usage snapshot (or null before the first fetch).
@@ -427,20 +468,17 @@ export const YandexAuth = Rpc.define({
       },
     },
     /**
-     * Human-readable report requested via /yc-auth: shown by the TUI part
-     * as a toast. Unlike a synthetic session message, this never
-     * reaches the model — the agent is not asked to respond to it.
+     * A report to every window of OpenCode: shown by the TUI part as a toast.
+     * Unlike a synthetic session message, this never reaches the model — the
+     * agent is not asked to respond to it. So comes the report of a command
+     * of the server (`/yc-auth`, `/yc-signout`) and what one copy of the
+     * plugin tells every window (a sign-out in another window, a folder that
+     * is not found). The report of an action asked from the command palette
+     * does not come this way: it is the answer of `signIn` or `signOut`, to
+     * the window that asked.
      */
     "usage.report": {
-      schema: {
-        type: "object",
-        properties: {
-          text: { type: "string" },
-          variant: { type: "string", enum: ["info", "success", "warning", "error"] },
-        },
-        required: ["text", "variant"],
-        additionalProperties: false,
-      },
+      schema: { type: "object", properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false },
     },
     /**
      * The stage of the window of the sign-in changed (see `SignInStage`):

@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Show } from "solid-js"
-import { providerIdOf, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { COMMAND_GROUP, pluginCommands } from "../commands.js"
+import { providerIdOf, type DebugReport, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
 import { serverOf } from "./rpc.js"
@@ -41,10 +42,14 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
  * - the indicators are shown where the plugin is of use (`visibility.ts`):
  *   on the home screen, and inside a session only when a model of the plugin
  *   is selected there or OpenCode has no models at all
- * - `/yc-usage` (and the same command in the command palette): a window with
- *   the plan of the subscription and both quota windows
- * - `/yc-debug` (and the same command in the command palette): a window with
- *   what the plugin received, the token state, the models and the quota
+ * - the commands of the plugin are declared once (`src/commands.ts`), and
+ *   each is in the command palette (Ctrl+P); `/yc-usage` and `/yc-debug`
+ *   are commands of this part in the prompt too: wherever their name is
+ *   submitted, they open their window (`/yc-usage`: the plan of the
+ *   subscription and both quota windows; `/yc-debug`: what the plugin
+ *   received, the token state, the models and the quota). `/yc-auth` and
+ *   `/yc-signout` are commands of the server; chosen in the palette, they are
+ *   asked of the server part here, without a session
  */
 export default Plugin.define({
   id: "yandex-ai-studio.tui",
@@ -74,9 +79,22 @@ export default Plugin.define({
      * after every event of the sign-in. With `quiet` the state learned brings
      * no toast: the copy of the plugin that answers reports what happened.
      */
+    /**
+     * The way the plugin signs in, as the server part reports it (the
+     * `method` of the answer of `status`). The commands of the palette
+     * depend on it: the sign-out exists with the OAuth sign-in alone, and the
+     * description of the sign-in says what it does. The options of the plugin
+     * may not reach the interface part (checked live on 2.5.1 in the test
+     * stand: `context.options` was `{}`), so this is where the interface part
+     * learns the way — until the answer comes, the default one.
+     */
+    const [method, setMethod] = createSignal<"yc" | "oauth">("yc")
     const refreshStatus = (quiet = false) =>
       server.call<{ state: string; method?: "yc" | "oauth" }>("status", {}, { alive: () => alive }).then((attempt) => {
-        if (attempt.ok && attempt.value && alive) applyState(attempt.value.state, attempt.value, quiet)
+        if (attempt.ok && attempt.value && alive) {
+          if (attempt.value.method !== undefined) setMethod(attempt.value.method)
+          applyState(attempt.value.state, attempt.value, quiet)
+        }
       })
 
     // ---- the window of the sign-in ----
@@ -199,8 +217,16 @@ export default Plugin.define({
 
     // The window closes by the event `auth.stage` that comes first; the
     // success itself is told here.
+    /**
+     * How many outcomes of a sign-in attempt the events have told by a toast
+     * (`auth.succeeded`, `auth.failed`). An event comes to every window of
+     * OpenCode, the one that asked for the attempt included: there the report
+     * of the action is not said over it (`askAction`).
+     */
+    let outcomeTold = 0
     const stopSucceeded = server.events.on("auth.succeeded", (event) => {
       const data = event.data as { expiresAt: number; method?: "yc" | "oauth" }
+      outcomeTold++
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: authSucceededMessage(data.expiresAt, data.method ?? "yc"),
@@ -225,6 +251,7 @@ export default Plugin.define({
       // The window with the reason is open (the stage is `error`, and its
       // event comes first): the toast would say the same over it.
       if (stage()?.stage !== "error") {
+        outcomeTold++
         context.ui.toast.show({
           title: "Yandex AI Studio",
           message: data.reason,
@@ -429,50 +456,97 @@ export default Plugin.define({
       ),
     })
 
-    // The windows. Each command serves two places: `/yc-…` in the prompt
-    // and the command palette (Ctrl+P).
+    // The commands of the plugin are declared once (`src/commands.ts`), and
+    // each serves the places that are its own. The host builds the layer from
+    // what this function reads, and builds it again when that changes: the
+    // sign-out appears in the palette once the server part says the plugin
+    // signs in with OAuth.
+    // - Every command is in the command palette (Ctrl+P). A window is opened
+    //   here; an action is asked of the server part (`askAction`), so the
+    //   palette needs no session: given as a command of the server, the same
+    //   action opens a session on the home screen.
+    // - A command that opens a window has its name in the prompt too. With
+    //   `arguments` the prompt runs the command itself wherever its name is
+    //   submitted, on the home screen and in a session alike, and the name
+    //   never reaches the model. The actions are commands of the server, and
+    //   a name belongs to one part: OpenCode lists it twice otherwise.
+    const openDebug = () => {
+      context.ui.dialog.show(() => (
+        <DebugDialog context={context} load={(options) => server.call<DebugReport>("debug", {}, options)} visibility={onScreen} />
+      ))
+      // The window is in the middle of the screen, and its body keeps to
+      // the screen at any size of the terminal (see `Window`).
+      context.ui.dialog.set({ size: "xlarge", centered: true })
+    }
+    const openUsage = () => {
+      usageWindowOpen = true
+      // The host calls the second argument when the dialog is closed.
+      context.ui.dialog.show(
+        () => <UsageDialog context={context} load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)} />,
+        () => {
+          usageWindowOpen = false
+        },
+      )
+      // The small window stays where OpenCode puts its dialogs, a quarter
+      // down the screen: in the middle it would cover the prompt input and
+      // the status line of the home screen, which shows the same numbers.
+      context.ui.dialog.set({ size: "large" })
+    }
+    /**
+     * Asks the server part for an action of the commands of the server
+     * (`/yc-auth`, `/yc-signout`), for the command palette: OpenCode runs
+     * such a command inside a session, and the palette is used on the home
+     * screen too. The report of the action comes as the answer and is shown
+     * the way the report of the command is, with one exception. The outcome
+     * of a sign-in attempt is told to every window by the event of the
+     * attempt, and one toast replaces another: when that event came before
+     * the answer, the report is not shown over it (which of the two comes
+     * first is decided by OpenCode: 2.5.1 delivers the event, 2.6.7 the
+     * answer; in both the toast of the event is the one that stays). Where
+     * the event says nothing — no attempt was made, the user stopped it, or
+     * the answer did not come — the report is what is shown. The state of
+     * the sign-in is asked for again, for the action may have changed it.
+     */
+    const askAction = async (method: "signIn" | "signOut") => {
+      const toldBefore = outcomeTold
+      const answer = await server.call<Report>(method, {}, { alive: () => alive })
+      if (!alive) return
+      const saidByEvent = answer.ok && method === "signIn" && outcomeTold > toldBefore
+      if (!answer.ok) {
+        context.ui.toast.show({
+          title: "Yandex AI Studio",
+          message: `The command did not reach the plugin: ${answer.error}`,
+          variant: "error",
+          duration: 10_000,
+        })
+      } else if (!saidByEvent) {
+        context.ui.toast.show({ title: "Yandex AI Studio", message: answer.value.text, variant: answer.value.variant, duration: 10_000 })
+      }
+      // What happened has been said: the toast of the state is not needed
+      // on top of it.
+      toldByEvents++
+      void refreshStatus()
+    }
     context.keymap.layer(() => ({
       mode: "global",
-      commands: [
-        {
-          id: "yandex-ai-studio.debug",
-          title: "Yandex AI Studio: debug",
-          description: "Options, token, models and quota",
-          group: "Yandex AI Studio",
-          slash: { name: "yc-debug" },
-          palette: true,
+      commands: pluginCommands(method()).flatMap((command) => {
+        const named = {
+          id: command.id,
+          title: command.title,
+          description: command.description,
+          group: COMMAND_GROUP,
+          palette: true as const,
           run() {
-            context.ui.dialog.show(() => (
-              <DebugDialog context={context} load={(options) => server.call<DebugReport>("debug", {}, options)} visibility={onScreen} />
-            ))
-            // The window is in the middle of the screen, and its body keeps to
-            // the screen at any size of the terminal (see `Window`).
-            context.ui.dialog.set({ size: "xlarge", centered: true })
+            if (command.run.kind === "window") {
+              if (command.run.window === "debug") openDebug()
+              else openUsage()
+              return
+            }
+            void askAction(command.run.method)
           },
-        },
-        {
-          id: "yandex-ai-studio.usage",
-          title: "Yandex AI Studio: usage",
-          description: "Show Yandex AI Studio subscription usage and rate limits",
-          group: "Yandex AI Studio",
-          slash: { name: "yc-usage" },
-          palette: true,
-          run() {
-            usageWindowOpen = true
-            // The host calls the second argument when the dialog is closed.
-            context.ui.dialog.show(
-              () => <UsageDialog context={context} load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)} />,
-              () => {
-                usageWindowOpen = false
-              },
-            )
-            // The small window stays where OpenCode puts its dialogs, a quarter
-            // down the screen: in the middle it would cover the prompt input and
-            // the status line of the home screen, which shows the same numbers.
-            context.ui.dialog.set({ size: "large" })
-          },
-        },
-      ],
+        }
+        return command.run.kind === "window" ? [{ ...named, slash: { name: command.name, arguments: true as const } }] : [named]
+      }),
     }))
 
     return () => {

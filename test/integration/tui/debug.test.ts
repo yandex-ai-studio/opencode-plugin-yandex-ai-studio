@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { FOLDER, TOKEN } from "../opencode-run/helpers.js"
-import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, fixture } from "./helpers.js"
+import { CAN_RUN, TEST_TIMEOUT, fixture, openDebug } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
@@ -19,9 +19,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
 
   test("/yc-debug opens a window with the options, the subscription with its quota, the token and the models; Esc closes it", async () => {
     const screen = await fx.openTui()
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-
-    const window = await screen.waitFor("Yandex AI Studio: debug")
+    const window = await openDebug(screen)
     expect(window.some((line) => line.includes("Options"))).toBe(true)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
     expect(window.some((line) => /Subscription Info/.test(line))).toBe(true)
@@ -50,9 +48,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
 
   test("a key of the config that is not an option of this version is named as ignored, not listed as an option", async () => {
     const screen = await fx.openTui(undefined, { modelsEndpoint: null })
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-
-    const window = await screen.waitFor("Yandex AI Studio: debug")
+    const window = await openDebug(screen)
     expect(window.some((line) => /Ignored\s+options this version does not read: modelsEndpoint\s*$/.test(line))).toBe(true)
     expect(window.some((line) => /modelsEndpoint\s+null\s*$/.test(line))).toBe(false)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
@@ -82,8 +78,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
 
   test("c hands the window as text to the terminal and says so", async () => {
     const screen = await fx.openTui()
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-    await screen.waitFor("State")
+    await openDebug(screen)
 
     // The test interface has no display, so the clipboard of the system is out of
     // reach and only the terminal is left. The window must say which of the two it was.

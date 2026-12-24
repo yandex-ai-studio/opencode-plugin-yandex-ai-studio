@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { MODEL, PROVIDER } from "../opencode-run/helpers.js"
-import { CAN_RUN, DEBUG_DESCRIPTION, OUR_MODEL_LABEL, SIGNOUT_DESCRIPTION, TEST_TIMEOUT, fixture, gone, startSession } from "./helpers.js"
+import { CAN_RUN, OUR_MODEL_LABEL, SIGNOUT_DESCRIPTION, TEST_TIMEOUT, fixture, gone, openDebug, startSession } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
@@ -25,8 +25,7 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
     const screen = await fx.open({}, { folderId: undefined })
     await screen.waitFor("YC[29%/35%]", 40_000)
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-    const signedIn = await screen.waitFor("Yandex AI Studio: debug")
+    const signedIn = await openDebug(screen)
     expect(signedIn.some((text) => /Folder source\s+from the subscription/.test(text))).toBe(true)
     screen.write("\x1b")
     const closingBy = Date.now() + 20_000
@@ -39,8 +38,7 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     expect(fx.oauth.requests.filter((request) => request.path === "/iam/v1/refreshTokens:revoke")).toHaveLength(1)
     expect(fx.oauth.requests.some((request) => request.path === "/iam/v1/tokens:revoke")).toBe(true)
 
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-    const window = await screen.waitFor("Yandex AI Studio: debug")
+    const window = await openDebug(screen)
     expect(window.some((text) => /Sign-in key\s+not created yet/.test(text))).toBe(true)
     expect(window.some((text) => /Refresh token\s+none/.test(text))).toBe(true)
     // What was found for the account went with it: no folder, and the subscription itself is not shown any more.

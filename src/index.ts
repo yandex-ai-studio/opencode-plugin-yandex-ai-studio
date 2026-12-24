@@ -1,9 +1,10 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { chooseAuthMethod } from "./auth-method.js"
+import { pluginCommands } from "./commands.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
-import { providerIdOf, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import { nextStage, readSignInStage, sameSignInStage, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -459,6 +460,15 @@ export default Plugin.define({
        * sign-in: the method may be answered by any copy of the plugin.
        */
       close: async () => applyStep({ kind: "closed", method: effectiveAuthMethod }),
+      /**
+       * The actions of the commands of the server (`/yc-auth`, `/yc-signout`)
+       * for the command palette of the terminal: the interface part asks for
+       * them, and no session is opened. The answer is the report of the
+       * command, for the window that asked. The events of the attempt reach
+       * every window alike.
+       */
+      signIn: () => signInNow((text) => void report(text, "info")),
+      signOut: () => signOutNow(),
       usage: async () => usage.snapshot ?? null,
       /** Asks the API for the quota right now, for the window of `/yc-usage`. */
       refreshUsage: async (): Promise<UsageRefresh> => {
@@ -1346,69 +1356,86 @@ export default Plugin.define({
       }
     })
 
-    // ---- /yc-auth command: manual forced refresh ----
+    // ---- the actions behind the commands ----
+    // Each action is done in one place, whoever asks for it: the command of
+    // the server, which every client of the server has (`opencode run`, the
+    // web application, and the terminal, where OpenCode runs such a command
+    // inside a session), or the command palette of the terminal, where the
+    // interface part asks for it by the methods `signIn` and `signOut` of the
+    // contract. The action ends with its report; what is to be said on the
+    // way is told at once (`tell`).
+    const signInNow = async (tell: (text: string) => void): Promise<Report> => {
+      log.info("a new token is asked for")
+      const forced = manager.force()
+      // The sign-in may be waited for in another window of OpenCode: the
+      // lock of the refresh is held there, and this action waits for the
+      // end of that sign-in. It is said at once: otherwise the command
+      // looks like one that does nothing.
+      await Promise.race([forced.catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 500))])
+      if (manager.isWaitingForAnother()) {
+        tell("Yandex AI Studio: another window of OpenCode is signing in. Finish the sign-in in the browser, if it is open there.")
+      }
+      try {
+        const state = await forced
+        followTheAccount()
+        await ctx.provider.reload()
+        return {
+          text:
+            oauth === undefined
+              ? `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`
+              : `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
+          variant: "success",
+        }
+      } catch (err) {
+        // A reason of the OAuth sign-in starts with the name of the service, and the sentence names it already.
+        const reason = (err as Error).message.replace(/^Yandex AI Studio: /, "")
+        return {
+          text:
+            oauth === undefined
+              ? `Could not refresh the IAM token: ${(err as Error).message}`
+              : `Could not sign in to Yandex AI Studio: ${reason}`,
+          variant: "error",
+        }
+      }
+    }
+    const signOutNow = async (): Promise<Report> => {
+      log.info("a sign-out is asked for")
+      try {
+        const result = await manager.signOut()
+        forgetAccount()
+        await ctx.provider.reload()
+        const again = "To sign in again run /yc-auth."
+        if (result.problems.length === 0) {
+          return { text: `Signed out of Yandex AI Studio: its tokens are revoked. ${again}`, variant: "success" }
+        }
+        // What the server did not revoke is no secret of the report: the log has the reasons.
+        return {
+          text: `Signed out of Yandex AI Studio, but its tokens could not all be revoked: they end by themselves. ${again}`,
+          variant: "warning",
+        }
+      } catch (err) {
+        return { text: `Could not sign out of Yandex AI Studio: ${(err as Error).message}`, variant: "error" }
+      }
+    }
+    const actions: Record<"signIn" | "signOut", (tell: (text: string) => void) => Promise<Report>> = {
+      signIn: signInNow,
+      signOut: signOutNow,
+    }
+
+    // ---- the commands of the server ----
+    // They are the actions of the table (`src/commands.ts`). The windows of
+    // the plugin (`/yc-debug`, `/yc-usage`) are commands of the interface part
+    // alone: a name belongs to one part, or OpenCode lists it twice.
     await ctx.command.transform((editor) => {
-      editor.add({
-        name: "yc-auth",
-        description: oauth === undefined ? "Refresh the Yandex Cloud IAM token (yc iam create-token)" : "Sign in to Yandex AI Studio again (the browser)",
-        execute: async () => {
-          log.info("the /yc-auth command asked for a new token")
-          const forced = manager.force()
-          // The sign-in may be waited for in another window of OpenCode: the
-          // lock of the refresh is held there, and this command waits for the
-          // end of that sign-in. It is said at once: otherwise the command
-          // looks like one that does nothing.
-          await Promise.race([forced.catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 500))])
-          if (manager.isWaitingForAnother()) {
-            void report(
-              "Yandex AI Studio: another window of OpenCode is signing in. Finish the sign-in in the browser, if it is open there.",
-              "info",
-            )
-          }
-          try {
-            const state = await forced
-            followTheAccount()
-            await ctx.provider.reload()
-            await report(
-              oauth === undefined
-                ? `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`
-                : `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
-              "success",
-            )
-          } catch (err) {
-            // A reason of the OAuth sign-in starts with the name of the service, and the sentence names it already.
-            const reason = (err as Error).message.replace(/^Yandex AI Studio: /, "")
-            await report(
-              oauth === undefined
-                ? `Could not refresh the IAM token: ${(err as Error).message}`
-                : `Could not sign in to Yandex AI Studio: ${reason}`,
-              "error",
-            )
-          }
-        },
-      })
-      // Only with the OAuth sign-in: its tokens are the ones the plugin can
-      // revoke. The sign-in of `yc` belongs to `yc`.
-      if (oauth !== undefined) {
+      for (const command of pluginCommands(effectiveAuthMethod)) {
+        if (command.run.kind !== "action") continue
+        const action = actions[command.run.method]
         editor.add({
-          name: "yc-signout",
-          description: "Sign out of Yandex AI Studio: revoke its tokens",
+          name: command.name,
+          description: command.description,
           execute: async () => {
-            log.info("the /yc-signout command asked to sign out")
-            try {
-              const result = await manager.signOut()
-              forgetAccount()
-              await ctx.provider.reload()
-              const again = "To sign in again run /yc-auth."
-              if (result.problems.length === 0) {
-                await report(`Signed out of Yandex AI Studio: its tokens are revoked. ${again}`, "success")
-              } else {
-                // What the server did not revoke is no secret of the report: the log has the reasons.
-                await report(`Signed out of Yandex AI Studio, but its tokens could not all be revoked: they end by themselves. ${again}`, "warning")
-              }
-            } catch (err) {
-              await report(`Could not sign out of Yandex AI Studio: ${(err as Error).message}`, "error")
-            }
+            const told = await action((text) => void report(text, "info"))
+            await report(told.text, told.variant)
           },
         })
       }

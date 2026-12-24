@@ -5,7 +5,7 @@
  * side; the README next to this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, fixture } from "./helpers.js"
+import { CAN_RUN, TEST_TIMEOUT, fixture, openDebug } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
@@ -20,8 +20,8 @@ describe.skipIf(!CAN_RUN)("the OAuth sign-in in the TUI", () => {
   test("the sign-in through the browser ends by itself: the quota is in the status line, and /yc-debug names what is kept", async () => {
     const screen = await fx.open()
     await screen.waitFor("YC[29%/35%]", 40_000)
-    await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-    const window = await screen.waitFor("Yandex AI Studio: debug")
+    await openDebug(screen)
+    const window = screen.lines()
     expect(window.some((text) => /Refresh token\s+present/.test(text))).toBe(true)
     expect(window.some((text) => /Last refresh\s+(just now|\d+ \S+ ago)/.test(text))).toBe(true)
     expect(window.some((text) => /Sign-in key\s+present/.test(text))).toBe(true)

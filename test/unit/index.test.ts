@@ -6,7 +6,7 @@ import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
-import { type DebugReport, type UsageRefresh } from "../../src/rpc.js"
+import { type DebugReport, type Report, type UsageRefresh } from "../../src/rpc.js"
 import {
   fakeContext,
   pluginLog,
@@ -733,6 +733,64 @@ describe("/yc-auth", () => {
     const failed = reports(context, "error").filter((text) => text.startsWith("Could not sign in to Yandex AI Studio: "))
     expect(failed).toHaveLength(1)
     expect(reports(context, "success")).toEqual([])
+  })
+})
+
+/**
+ * The methods of the contract do what the commands of the server do: the
+ * interface part asks for them when `/yc-auth` or `/yc-signout` is chosen in
+ * the command palette, where no session is opened for a command of the server.
+ */
+describe("the signIn and signOut methods", () => {
+  test.skipIf(!POSIX)("signIn does what /yc-auth does and answers with the report of the command; the report is not sent as an event", async () => {
+    const fresh = "t0ken-fresh-0123456789-abcdef"
+    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    process.env.FAKE_YC_TOKEN = fresh
+
+    const answer = (await context.handlers.signIn(undefined as never)) as Report
+    expect(answer).toEqual({ text: expect.stringMatching(/^IAM token refreshed, valid until /), variant: "success" })
+    // The report goes to the window that asked, as the answer. Sent as an event as well, it would be shown twice.
+    expect(reports(context)).toEqual([])
+    // The token is new, and the event of the sign-in reaches every window as before.
+    expect(settings(context).apiKey).toBe(fresh)
+    expect(context.emitted.filter((event) => event.name === "auth.succeeded")).toHaveLength(1)
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("signOut does what /yc-signout does and answers with the report of the command; the report is not sent as an event", async () => {
+    const fake = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
+    cleanups.push(() => fake.close())
+    passthrough = fake.issuer
+    process.env.BROWSER = FAKE_BROWSER
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ...oauthOptions(fake) })
+    await until("the sign-in", () => signedInByOAuth(context))
+    await settle(context)
+
+    const answer = (await context.handlers.signOut(undefined as never)) as Report
+    expect(answer).toEqual({
+      text: "Signed out of Yandex AI Studio: its tokens are revoked. To sign in again run /yc-auth.",
+      variant: "success",
+    })
+    expect(reports(context)).toEqual([])
+    // The tokens are revoked, as the command does it.
+    expect(signedInByOAuth(context)).toBe(false)
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "signed-out", method: "oauth" })
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("a failed action answers with the report of the failure, and the attempt is told by its events as before", async () => {
+    // No `yc` here: the action cannot make a token.
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+
+    const answer = (await context.handlers.signIn(undefined as never)) as Report
+    expect(answer.variant).toBe("error")
+    expect(answer.text).toMatch(/^Could not refresh the IAM token: /)
+    expect(reports(context)).toEqual([])
+    expect(context.emitted.some((event) => event.name === "auth.failed")).toBe(true)
+    expect(context.contractViolations).toEqual([])
   })
 })
 
