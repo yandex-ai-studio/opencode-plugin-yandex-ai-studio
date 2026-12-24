@@ -139,7 +139,7 @@ function report(changes: Changes = {}): DebugReport {
       models: ["gpt://a/latest"],
     },
     subscription: { folder: { id: "b1gfolder00000000000", source: "option" } },
-    token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)" },
+    token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)", browserSignIns: 0 },
     models: { total: 13, configured: 2, remote: 11, fromSavedList: false, remoteCheckedAt: NOW - 5 * MINUTE },
     usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
     log: { file: LOG_FILE, level: "INFO" },
@@ -426,11 +426,40 @@ describe("the /yc-debug window", () => {
     )
   })
 
-  test("says when the usage has not been fetched yet", () => {
+  test("says when the usage has not been fetched yet, and why there is none when the plugin knows it", () => {
     const lines = rows(report({ usage: null }))
     expect(lines.Quota).toBe("not fetched yet")
     expect(lines).not.toHaveProperty("Windows")
     expect(lines).not.toHaveProperty("Plan")
+    // Nothing went wrong: the quota simply was not asked for yet, and the row has no colour of its own.
+    expect(Object.keys(colours(report({ usage: null })))).not.toContain("Quota")
+
+    // The request failed, the endpoint is switched off, or there is no token to ask with: the reason is named.
+    const reason = (usageError: string) => rows(report({ usage: null, usageError })).Quota
+    expect(reason("HTTP 500: boom")).toBe("not fetched: HTTP 500: boom")
+    expect(reason("the usage endpoint is switched off")).toBe("not fetched: the usage endpoint is switched off")
+    expect(reason("there is no token to ask with; sign in with the /yc-auth command")).toBe(
+      "not fetched: there is no token to ask with; sign in with the /yc-auth command",
+    )
+    // The reason is no failure of the quota itself: it is said in the colours of the state of the token.
+    expect(Object.keys(colours(report({ usage: null, usageError: "HTTP 500: boom" })))).not.toContain("Quota")
+    // The quota is there: no row of a missing quota, whatever the report says about a reason.
+    expect(rows(report({ usageError: "HTTP 500: boom" }))).not.toHaveProperty("Quota")
+  })
+
+  test("the count of the browser sign-ins stands against the limit: a warning from the first one, an error at the limit", () => {
+    const signIns = (browserSignIns: number) => report({ token: { browserSignIns } })
+    expect(rows(signIns(0))["Browser sign-ins"]).toBe("0 of 3 in a row ended without a sign-in")
+    expect(Object.keys(colours(signIns(0)))).not.toContain("Browser sign-ins")
+    expect(colours(signIns(1))["Browser sign-ins"]).toBe("warning")
+    expect(colours(signIns(2))["Browser sign-ins"]).toBe("warning")
+    // At the limit the plugin asks by itself no more: only `/yc-auth` does.
+    expect(rows(signIns(3))["Browser sign-ins"]).toBe("3 of 3 in a row ended without a sign-in: the plugin will not ask by itself")
+    expect(colours(signIns(3))["Browser sign-ins"]).toBe("error")
+    // The row closes the section of the token, after the token and what the OAuth sign-in keeps.
+    expect(debugText(report({ token: { browserSignIns: 2 } }), NOW)).toMatch(
+      /Token: t0ken-…\(31\)\s+Browser sign-ins: 2 of 3 in a row ended without a sign-in\s+Models/,
+    )
   })
 })
 
@@ -453,6 +482,7 @@ describe("debugText: the window for copy c", () => {
         "  State: valid",
         `  Valid until: ${new Date(Date.UTC(2026, 11, 10, 15, 30)).toLocaleString()}`,
         "  Token: t0ken-…(31)",
+        "  Browser sign-ins: 0 of 3 in a row ended without a sign-in",
         "",
         "Models",
         "  Total: 13: 2 from the options, 11 from the API",

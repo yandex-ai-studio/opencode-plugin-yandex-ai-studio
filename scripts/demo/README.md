@@ -43,7 +43,7 @@ scripts/demo/demo.sh old-config  # в конфиге есть ключи, кот
 - `no-folder` — подписок нет, и `folderId` не задан: `Folder: not found` жёлтым. Квота всё равно приходит, а список моделей пуст.
 - `quota-limit` — окно 5 часов использовано целиком, окно 7 дней на 92%: строка `Windows` красная.
 - `no-models` — каталог моделей отвечает ошибкой 500, поэтому остались только модели из опции `models`: `Total: 1: 1 from the options, 0 from the API`, а `List` — `empty` жёлтым. Здесь же видно, как окно показывает опцию со списком.
-- `old-config` — в конфиге есть ключи, которых плагин не читает (`modelPrefixes` и удалённая опция `modelsEndpoint`): они не смешиваются с опциями, а названы отдельной строкой `Ignored` жёлтым. Здесь же видно, как выглядит выключенная опция (`usageEndpoint: off`) и строка `Quota: not fetched yet`.
+- `old-config` — в конфиге есть ключи, которых плагин не читает (`modelPrefixes` и удалённая опция `modelsEndpoint`): они не смешиваются с опциями, а названы отдельной строкой `Ignored` жёлтым. Здесь же видно, как выглядит выключенная опция (`usageEndpoint: off`) и строка `Quota: not fetched: the usage endpoint is switched off`.
 
 ## Проверка
 

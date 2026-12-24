@@ -466,12 +466,7 @@ export default Plugin.define({
         const snapshot = usage.snapshot
         if (snapshot !== undefined) return { usage: withoutEmpty({ ...snapshot, checkedAt: usage.checkedAt }), error: null }
         // Why there is no snapshot, when the plugin knows.
-        const reason =
-          usage.error ??
-          (usageEndpoint === undefined
-            ? "the usage endpoint is switched off"
-            : "there is no token to ask with; sign in with the /yc-auth command")
-        return { usage: null, error: `Could not get the usage data: ${reason}` }
+        return { usage: null, error: `Could not get the usage data: ${usageMissing() ?? NO_TOKEN_TO_ASK_WITH}` }
       },
       debug: async () => {
         await pendingCheck
@@ -482,6 +477,10 @@ export default Plugin.define({
         const failure = manager.failure()
         // The cloud the folder is in is known without Resource Manager too: the subscription names it.
         const cloudId = names.cloudId ?? selectedSubscription?.cloud_id
+        // The count of the browser sign-ins is read from the storage here, as at every attempt: it is shared by every window of OpenCode.
+        const browserSignIns = (await readMarks()).failedAttempt?.browserSignIns ?? 0
+        // Why there is no quota, when the plugin knows it.
+        const usageError = usage.snapshot === undefined ? usageMissing() : undefined
         return {
           // The options of this version that are set. The keys that are not
           // read stand apart, so that they are not taken for working options.
@@ -509,6 +508,7 @@ export default Plugin.define({
             method: effectiveAuthMethod,
             // The stage of the window of the sign-in is read from the storage here, as at every event: it is shared by every window of OpenCode.
             window: (await readStage()).stage,
+            browserSignIns,
             // What the OAuth sign-in keeps; `yc` has nothing of the kind.
             // What the OAuth sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
             ...(oauth === undefined ? {} : withoutEmpty(await manager.details())),
@@ -521,6 +521,8 @@ export default Plugin.define({
             ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
           },
           usage: usage.snapshot ?? null,
+          // Why there is no quota, when the plugin knows it (see `usageMissing`).
+          ...(usageError !== undefined ? { usageError } : {}),
           // Where the messages of the plugin go, and how many of them were lost.
           log: { file: log.file, level: log.level, ...(log.failures() > 0 ? { failures: log.failures() } : {}) },
         }
@@ -577,6 +579,36 @@ export default Plugin.define({
       rpc.events
         .emit("yandex-auth.changed", {} as never)
         .catch((err: Error) => void log.debug("the other copies of the plugin were not told of the changed sign-in", { error: err.message }))
+    /**
+     * The marks the copies of the plugin leave each other in the storage,
+     * with the way of this plugin. The one place that reads them: the token
+     * manager through its host (`marks`), and the report of the `debug`
+     * method for the count of the browser sign-ins.
+     */
+    const readMarks = async () => {
+      const [signedOut, failed, window] = await Promise.all([
+        ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
+        ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
+        ctx.storage.get(SIGN_IN_WINDOW_KEY),
+      ])
+      const own = ownMark(failed, effectiveAuthMethod)
+      // The stage of the window of the sign-in, for the copy whose browser is open for it.
+      const stage = readSignInStage(window, effectiveAuthMethod)
+      return {
+        ...(ownMark(signedOut, effectiveAuthMethod) !== undefined ? { signedOutAt: signedOut!.at } : {}),
+        ...(own !== undefined
+          ? {
+              failedAttempt: {
+                at: own.at,
+                browser: own.browser === true,
+                ...(own.cancelled === true ? { cancelled: true } : {}),
+                ...(own.browserSignIns !== undefined ? { browserSignIns: own.browserSignIns } : {}),
+              },
+            }
+          : {}),
+        ...(stage !== undefined ? { window: stage } : {}),
+      }
+    }
     const manager = new TokenManager(
       {
         // With the OAuth sign-in the source is given and `yc` is not used.
@@ -612,30 +644,7 @@ export default Plugin.define({
           await ctx.storage.remove(FAILED_SIGN_IN_KEY)
           void announceChanged()
         },
-        marks: async () => {
-          const [signedOut, failed, window] = await Promise.all([
-            ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
-            ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
-            ctx.storage.get(SIGN_IN_WINDOW_KEY),
-          ])
-          const own = ownMark(failed, effectiveAuthMethod)
-          // The stage of the window of the sign-in, for the copy whose browser is open for it.
-          const stage = readSignInStage(window, effectiveAuthMethod)
-          return {
-            ...(ownMark(signedOut, effectiveAuthMethod) !== undefined ? { signedOutAt: signedOut!.at } : {}),
-            ...(own !== undefined
-              ? {
-                  failedAttempt: {
-                    at: own.at,
-                    browser: own.browser === true,
-                    ...(own.cancelled === true ? { cancelled: true } : {}),
-                    ...(own.browserSignIns !== undefined ? { browserSignIns: own.browserSignIns } : {}),
-                  },
-                }
-              : {}),
-            ...(stage !== undefined ? { window: stage } : {}),
-          }
-        },
+        marks: readMarks,
         attemptFailed: async (browser, cancelled) => {
           // The count is read and written in one place: the caller holds the
           // refresh lock, so no other copy writes the record meanwhile.
@@ -730,9 +739,18 @@ export default Plugin.define({
       inflight: undefined as Promise<void> | undefined,
       /** How many rounds were started; a round that is not the current one leaves the place to another. */
       round: 0,
-      /** Why the last fetch failed, when it did; for the window of `/yc-usage`. */
+      /** Why the last fetch failed, when it did; for the window of `/yc-usage` and for the report of `debug`. */
       error: undefined as string | undefined,
     }
+    const NO_TOKEN_TO_ASK_WITH = "there is no token to ask with; sign in with the /yc-auth command"
+    /**
+     * Why there is no quota, when the plugin knows it: the request failed,
+     * the endpoint is switched off, or there is no token to ask with.
+     * Undefined when nothing went wrong and the quota simply was not asked
+     * for yet.
+     */
+    const usageMissing = (): string | undefined =>
+      usage.error ?? (usageEndpoint === undefined ? "the usage endpoint is switched off" : manager.held() ? undefined : NO_TOKEN_TO_ASK_WITH)
     const refreshUsage = (force = false) => {
       if (usageEndpoint === undefined) return Promise.resolve()
       if (!force && Date.now() - usage.checkedAt < usageCacheMs) return Promise.resolve()
@@ -860,9 +878,10 @@ export default Plugin.define({
       if (folderSource === "subscriptions") adoptFolder(undefined, "subscriptions", true)
       forgetUsage()
     }
-    /** The quota of the account is not shown any more; the next round asks for the one of the token there is then. */
+    /** The quota of the account is not shown any more, nor is the failure of its request; the next round asks for the one of the token there is then. */
     const forgetUsage = () => {
       usage.snapshot = undefined
+      usage.error = undefined
       usage.checkedAt = 0
       usage.inflight = undefined
     }
