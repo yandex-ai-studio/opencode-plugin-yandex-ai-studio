@@ -271,6 +271,7 @@ describe("setup()", () => {
       state: "valid",
       method: "yc",
       expiresAt: (context.storage.get(STORAGE_KEY) as { expiresAt: number }).expiresAt,
+      providerID: "yandex-ai-studio",
     })
   })
 
@@ -302,7 +303,8 @@ describe("setup()", () => {
     await settle(context)
     expect(lastProvider(context).info).toMatchObject({ id: "my-studio", name: "My Studio" })
     // The profile is not part of the state: the window of the sign-in names it while the browser is open.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
+    // The id of the provider is: the interface part cannot read the options, and tells the models of the plugin by it.
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number), providerID: "my-studio" })
   })
 
   test("the folder is discovered from the subscriptions when it is not configured", async () => {
@@ -396,7 +398,7 @@ describe("setup()", () => {
     expect(context.contractViolations).toEqual([])
     expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
     // The attempt broke before the browser was asked for: the state is `failed`, not `missing`.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc", providerID: "yandex-ai-studio" })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
     expect(failure.timedOut).toBe(false)
     expect(failure.reason).toContain("no-yc-here")
@@ -424,7 +426,7 @@ describe("setup()", () => {
     })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     expect(calls()).toBe(1)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", method: "yc", providerID: "yandex-ai-studio" })
 
     // A request to the model is not retried: without a sign-in it would open the browser again.
     await sleep(100)
@@ -445,7 +447,7 @@ describe("setup()", () => {
     process.env.FAKE_YC_TOKEN = "t0ken-fresh-0123456789-abcdef"
     await context.commands.get("yc-auth")!()
     expect(calls()).toBe(2)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number), providerID: "yandex-ai-studio" })
     expect(reports(context, "success")).toHaveLength(1)
     expect(settings(context).apiKey).toBe("t0ken-fresh-0123456789-abcdef")
   })
@@ -487,7 +489,7 @@ describe("setup()", () => {
     // The periodic check runs every 20 ms: were the plugin still asking, there would be more calls.
     await sleep(400)
     expect(calls()).toBe(3)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc", providerID: "yandex-ai-studio" })
     const debug = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(debug.token.error).toContain("3 times in a row")
     expect(debug.token.error).toContain("/yc-auth")
@@ -508,14 +510,14 @@ describe("setup()", () => {
       { name: "auth.stage", payload: { stage: "browser", method: "yc", profile: "sandbox", timeoutMs: 60_000 } },
     ])
     // The state is for the indicator in the status line alone.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", method: "yc" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", method: "yc", providerID: "yandex-ai-studio" })
     // The window of /yc-debug names the stage of the window of the sign-in as the storage holds it.
     expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "interactive", window: "browser" } })
 
     // The user closed the window: the stage says so, and the sign-in is cancelled.
     expect(await context.handlers.close(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
     await until("the cancelled sign-in", () => context.emitted.filter((e) => e.name === "auth.failed").length > 0)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc", providerID: "yandex-ai-studio" })
     expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "signed-out", window: "closed" } })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean; cancelled: boolean }
     expect(failure).toMatchObject({ timedOut: false, cancelled: true })
@@ -568,7 +570,7 @@ describe("setup()", () => {
       cancelled: true,
       reason: expect.stringContaining("cancelled in another window of OpenCode"),
     })
-    expect(await waiter.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc" })
+    expect(await waiter.handlers.status(undefined as never)).toEqual({ state: "signed-out", method: "yc", providerID: "yandex-ai-studio" })
     expect(shared.get("failed-sign-in")).toMatchObject({ browser: true, cancelled: true, browserSignIns: 1 })
     expect(shared.get("sign-in-window")).toMatchObject({ stage: "closed", method: "yc", cancelled: true })
     expect([leader, waiter].map((c) => c.contractViolations)).toEqual([[], []])
@@ -757,7 +759,7 @@ describe("the signIn and signOut methods", () => {
     // The token is new, and the event of the sign-in reaches every window as before.
     expect(settings(context).apiKey).toBe(fresh)
     expect(context.emitted.filter((event) => event.name === "auth.succeeded")).toHaveLength(1)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number) })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number), providerID: "yandex-ai-studio" })
     expect(context.contractViolations).toEqual([])
   })
 

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Show } from "solid-js"
 import { COMMAND_GROUP, pluginCommands } from "../commands.js"
-import { providerIdOf, type DebugReport, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { DEFAULT_PROVIDER_ID, type DebugReport, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
 import { serverOf } from "./rpc.js"
@@ -84,15 +84,32 @@ export default Plugin.define({
      * `method` of the answer of `status`). The commands of the palette
      * depend on it: the sign-out exists with the OAuth sign-in alone, and the
      * description of the sign-in says what it does. The options of the plugin
-     * may not reach the interface part (checked live on 2.5.1 in the test
-     * stand: `context.options` was `{}`), so this is where the interface part
-     * learns the way — until the answer comes, the default one.
+     * do not reach the interface part (see `providerID` below), so this is
+     * where the interface part learns the way — until the answer comes, the
+     * default one.
      */
     const [method, setMethod] = createSignal<"yc" | "oauth">("yc")
+    /**
+     * The id the plugin registered its provider under, as the server part
+     * reports it (the `providerID` of the answer of `status`). It is what
+     * tells a model of the plugin from a model of another provider
+     * (`visibility.ts`).
+     *
+     * The options of the plugin never reach the interface part: OpenCode
+     * loads the interface part of a plugin that has a server part from the
+     * list of the server, without the options, whatever way the plugin is
+     * configured (checked live on 2.5.1 and 2.6.7: `context.options` was
+     * `{}`). So the id is learned from the server part, and until the answer
+     * comes it is the default one: a plugin registered under another id is
+     * taken for another provider for that moment, and the indicators of a
+     * session on its model follow the answer.
+     */
+    const [providerID, setProviderID] = createSignal<string>(DEFAULT_PROVIDER_ID)
     const refreshStatus = (quiet = false) =>
-      server.call<{ state: string; method?: "yc" | "oauth" }>("status", {}, { alive: () => alive }).then((attempt) => {
+      server.call<{ state: string; method?: "yc" | "oauth"; providerID?: string }>("status", {}, { alive: () => alive }).then((attempt) => {
         if (attempt.ok && attempt.value && alive) {
           if (attempt.value.method !== undefined) setMethod(attempt.value.method)
+          if (attempt.value.providerID !== undefined) setProviderID(attempt.value.providerID)
           applyState(attempt.value.state, attempt.value, quiet)
         }
       })
@@ -369,7 +386,7 @@ export default Plugin.define({
         // The models of the location of the prompt: there may be none, and
         // until OpenCode has told them the list is undefined.
         models: context.data.location.model.list(context.location),
-        providerID: providerIdOf(context.options),
+        providerID: providerID(),
       })
 
     // Persistent status under the prompt input: waiting for the browser

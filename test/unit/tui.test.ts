@@ -742,9 +742,13 @@ describe("the interface part of the plugin", () => {
       expect(await fake.slotText("session.composer.top")).toBe("")
     })
 
-    test("the models of the plugin are told by the option providerID", async () => {
-      fake.screen.options.providerID = "my-studio"
-      quota(29, { secondaryPercent: 35 })
+    test("the models of the plugin are told by the providerID of the answer of status, for the options do not reach this part", async () => {
+      // The options would say another id, if they reached this part at all: the answer of the server part decides.
+      fake.screen.options.providerID = "their-studio"
+      await restart({
+        status: () => ({ state: "valid", providerID: "my-studio" }),
+        usage: () => ({ planType: "pro", primaryPercent: 29, secondaryPercent: 35 }),
+      })
       session({ providerID: "my-studio", modelID: OUR_MODEL.modelID })
       expect(await fake.promptFooter()).toBe("YC[29%/35%]")
 
