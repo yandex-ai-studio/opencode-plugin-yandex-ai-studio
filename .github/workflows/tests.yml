@@ -84,13 +84,16 @@ jobs:
 
   # The plugin under the real `opencode` interface, once per OpenCode version.
   # Its own job, so a failure here does not hide the `opencode run` results.
+  # The files of the suite are shared by two jobs, a shard each: the runner
+  # has four vCPU, and a test waits more than it computes.
   opencode-tui:
-    name: opencode ${{ matrix.opencode }}.* TUI on linux
+    name: opencode ${{ matrix.opencode }}.* TUI on linux (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         opencode: ["2.5", latest]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -116,4 +119,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
           unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
-      - run: npm run test:tui
+      # Six workers on four vCPU, more than the script takes by default: with
+      # them the files of a shard all start at once.
+      - run: npm run test:tui -- --shard=${{ matrix.shard }}/2 --parallel=6
