@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createMemo, createSignal } from "solid-js"
-import { type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { createMemo, createSignal, Show } from "solid-js"
+import { providerIdOf, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
 import { serverOf } from "./rpc.js"
@@ -18,6 +18,7 @@ import {
   type NoSignIn,
   type UsagePercentages,
 } from "./text.js"
+import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibility.js"
 
 /**
  * TUI part: surfaces the plugin auth lifecycle and subscription usage.
@@ -37,6 +38,9 @@ import {
  *   prompt input inside a session, and the bottom line of the home screen;
  *   the row under the prompt input has no room for more than the indicator,
  *   so a toast says the sentence once more when the state begins
+ * - the indicators are shown where the plugin is of use (`visibility.ts`):
+ *   on the home screen, and inside a session only when a model of the plugin
+ *   is selected there or OpenCode has no models at all
  * - `/yc-usage` (and the same command in the command palette): a window with
  *   the plan of the subscription and both quota windows
  * - `/yc-debug` (and the same command in the command palette): a window with
@@ -320,12 +324,33 @@ export default Plugin.define({
     void refreshUsage()
     void refreshStage()
 
+    // ---- what the plugin shows on the screen, and where ----
+    // One decision for every indicator of the plugin: `indicatorVisibility`
+    // (see `visibility.ts`) is told what is on the screen — the route, the
+    // model selected in the prompt and the models OpenCode offers — and says
+    // whether the plugin is to be seen there. Nothing the plugin draws on
+    // the screen decides that on its own. Toasts and notifications are not
+    // indicators: they report an event of the sign-in wherever the user is.
+    // The decision is read where the interface part draws, not where this
+    // part is set up: the host may run the body of a slot once and
+    // untracked, and only what the returned elements read follows the
+    // changes (`Show` reads its condition in a computation of its own).
+    const onScreen = (): Visibility =>
+      indicatorVisibility({
+        screen: screenOfRoute(context.ui.router.current()),
+        selected: context.ui.model.current(),
+        // The models of the location of the prompt: there may be none, and
+        // until OpenCode has told them the list is undefined.
+        models: context.data.location.model.list(context.location),
+        providerID: providerIdOf(context.options),
+      })
+
     // Persistent status under the prompt input: waiting for the browser
     // login, the indicator when there is no sign-in, or the usage snapshot
     // once known (primary window % / weekly window %).
     // The colours are the theme's: `context.theme` gives the current theme,
     // and it is read on every render, so a change of theme reaches the indicator.
-    const renderStatus = () => {
+    const indicator = () => {
       const feedback = context.theme.text.feedback
       if (waiting()) return <text fg={feedback.warning.base}>YC[AUTH…]</text>
       const absent = noSignIn()
@@ -334,7 +359,18 @@ export default Plugin.define({
       if (!u) return null
       return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
     }
-    // Three places, each with the room it has:
+    /**
+     * The advice to sign in: the state without a sign-in while no browser is
+     * open for the sign-in, on a screen where the indicators of the plugin
+     * are shown. It carries the indicator and the whole sentence; undefined
+     * when there is nothing to advise.
+     */
+    const advice = createMemo(() => {
+      const absent = noSignIn()
+      return absent !== undefined && !waiting() && onScreen().shown ? NO_SIGN_IN[absent] : undefined
+    })
+    // Three places, each with the room it has. Each is shown where `onScreen`
+    // says the plugin is to be seen:
     // - the row under the prompt input (`prompt.footer.status`): the indicator
     //   alone. OpenCode draws that row on the home screen and inside a
     //   session alike, and it is shared with the location label and the hints
@@ -355,38 +391,42 @@ export default Plugin.define({
     //   messages of the session (`MESSAGE_INDENT`), with `ADVICE_MARGIN_BOTTOM`
     //   empty rows between the line and the input. It is a line of its own
     //   and goes away with the state.
-    context.ui.slot({ append: "prompt.footer.status", render: renderStatus })
+    context.ui.slot({
+      append: "prompt.footer.status",
+      // The indicator is drawn inside the condition of `Show`, in a computation
+      // of its own: it follows the screen and the state both.
+      render: () => <Show when={onScreen().shown}>{indicator()}</Show>,
+    })
     context.ui.slot({
       before: "home.footer",
-      render() {
-        const absent = noSignIn()
-        if (absent === undefined || waiting()) return null
-        // Centred like the prompt input of the home screen: the text takes
-        // the whole width of the line and is aligned to its middle, so the
-        // sentence stands on the axis of the input at any width of the
-        // terminal. (A box with `justifyContent="center"` does not do it:
-        // in this place the box gets only the width of its content.)
-        return (
-          <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
-            {NO_SIGN_IN[absent].toast}
-          </text>
-        )
-      },
+      render: () => (
+        <Show when={advice()} keyed>
+          {(current) => (
+            // Centred like the prompt input of the home screen: the text takes
+            // the whole width of the line and is aligned to its middle, so the
+            // sentence stands on the axis of the input at any width of the
+            // terminal. (A box with `justifyContent="center"` does not do it:
+            // in this place the box gets only the width of its content.)
+            <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
+              {current.toast}
+            </text>
+          )}
+        </Show>
+      ),
     })
     context.ui.slot({
       append: "session.composer.top",
-      render() {
-        const absent = noSignIn()
-        if (absent === undefined || waiting()) return null
-        const feedback = context.theme.text.feedback
-        return (
-          // One empty row between the line and the input, the way OpenCode
-          // keeps its own "N queued" apart from the input in the same place.
-          <text fg={feedback.error.base} marginBottom={ADVICE_MARGIN_BOTTOM}>
-            {adviceLine(NO_SIGN_IN[absent].indicator, NO_SIGN_IN[absent].toast)}
-          </text>
-        )
-      },
+      render: () => (
+        <Show when={advice()} keyed>
+          {(current) => (
+            // One empty row between the line and the input, the way OpenCode
+            // keeps its own "N queued" apart from the input in the same place.
+            <text fg={context.theme.text.feedback.error.base} marginBottom={ADVICE_MARGIN_BOTTOM}>
+              {adviceLine(current.indicator, current.toast)}
+            </text>
+          )}
+        </Show>
+      ),
     })
 
     // The windows. Each command serves two places: `/yc-…` in the prompt
@@ -402,7 +442,9 @@ export default Plugin.define({
           slash: { name: "yc-debug" },
           palette: true,
           run() {
-            context.ui.dialog.show(() => <DebugDialog context={context} load={(options) => server.call<DebugReport>("debug", {}, options)} />)
+            context.ui.dialog.show(() => (
+              <DebugDialog context={context} load={(options) => server.call<DebugReport>("debug", {}, options)} visibility={onScreen} />
+            ))
             // The window is in the middle of the screen, and its body keeps to
             // the screen at any size of the terminal (see `Window`).
             context.ui.dialog.set({ size: "xlarge", centered: true })

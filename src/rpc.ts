@@ -25,6 +25,22 @@ export const QUOTA_WARN_PERCENT = 80
 export const SIGN_IN_ATTEMPTS_LIMIT = 3
 
 /**
+ * The id under which the plugin registers its provider when the option
+ * `providerID` is not set.
+ */
+export const DEFAULT_PROVIDER_ID = "yandex-ai-studio"
+
+/**
+ * The id of the provider of the plugin: the option `providerID`, or the
+ * default. Both parts of the plugin go through here — the server part
+ * registers the provider under this id, the interface part tells the models
+ * of the plugin by it — so the two never disagree about it.
+ */
+export function providerIdOf(options: { providerID?: string } | undefined): string {
+  return options?.providerID ?? DEFAULT_PROVIDER_ID
+}
+
+/**
  * A copy of an object without the fields that have no value. OpenCode rejects
  * an event or an answer of a method whole when a field of the contract is
  * present as `undefined`: the contract wants a value of the named type.

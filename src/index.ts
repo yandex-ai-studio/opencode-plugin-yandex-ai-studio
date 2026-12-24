@@ -3,7 +3,7 @@ import { execFile } from "node:child_process"
 import { chooseAuthMethod } from "./auth-method.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage } from "./models.js"
-import { type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import { nextStage, readSignInStage, sameSignInStage, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -331,7 +331,7 @@ export default Plugin.define({
     // No `--profile` arg unless the option is set: yc then uses its own
     // active profile instead of a fabricated "default".
     const profile = o.profile
-    const providerID = Provider.ID.make(o.providerID ?? "yandex-ai-studio")
+    const providerID = Provider.ID.make(providerIdOf(o))
     const baseURL = o.baseURL ?? DEFAULT_BASE_URL
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
     const ycBin = o.ycBin ?? "yc"
