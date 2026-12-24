@@ -259,6 +259,22 @@ describe("the interface part of the plugin", () => {
       expect(fake.dialogOpen()).toBe(true)
     })
 
+    test("a report of a copy that waits for the window whose browser is open does not close the window", async () => {
+      await restart({ status: () => ({ state: "refreshing" }) })
+      fake.emit("auth.waiting", { method: "oauth", timeoutMs: fiveMinutes })
+      expect(fake.dialogOpen()).toBe(true)
+
+      // The state is asked for again, by an event or by a command. The copy that answers may be one
+      // that waits for the attempt of the window whose browser is open: it says `refreshing`.
+      fake.emit("yandex-auth.changed", {})
+      await Bun.sleep(50)
+      expect(fake.dialogOpen()).toBe(true)
+
+      // The attempt is over: the window goes.
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT, method: "oauth" })
+      expect(fake.dialogOpen()).toBe(false)
+    })
+
     test("once the part is stopped, the window is closed and nothing is cancelled", () => {
       const asked = cancels()
       fake.emit("auth.waiting", { timeoutMs: fiveMinutes })

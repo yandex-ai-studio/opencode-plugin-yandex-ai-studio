@@ -117,8 +117,10 @@ export default Plugin.define({
     const applyState = (state: string, status: { method?: "yc" | "oauth"; profile?: string; timeoutMs?: number } = {}, quiet = false) => {
       // A browser that was opened before this part was running is known by the state alone.
       if (state === "interactive") beginWaiting(status.profile, status.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS, status.method ?? "yc")
-      // The browser is no longer open, if it was: the attempt has ended.
-      else endWaiting()
+      // The attempt is over: the browser is closed, if it was. An attempt that goes on (`refreshing`)
+      // says nothing of a browser: the state is answered by the copy of the directory the server was
+      // started from, and it may be a copy that waits for the attempt of the window whose browser is open.
+      else if (state !== "refreshing") endWaiting()
       const next = state === "signed-out" || state === "failed" ? state : undefined
       setNoSignIn(next)
       if (next === undefined) {
