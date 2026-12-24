@@ -94,10 +94,10 @@ describe("the interface part of the plugin", () => {
       expect(fake.dialogOpen()).toBe(true)
     })
 
-    test("a change of the shared sign-in in another copy of the plugin asks the state and the quota anew, without a toast", async () => {
+    test("a change of the shared sign-in in another copy of the plugin asks the state, the quota and the stage of the window anew, without a toast", async () => {
       let state = "valid"
       let quota: unknown = { planType: "pro", primaryPercent: 40, secondaryPercent: 10 }
-      const asked = { status: 0, usage: 0 }
+      const asked = { status: 0, usage: 0, stage: 0 }
       await restart({
         status: () => {
           asked.status++
@@ -106,6 +106,10 @@ describe("the interface part of the plugin", () => {
         usage: () => {
           asked.usage++
           return quota
+        },
+        stage: () => {
+          asked.stage++
+          return { stage: "closed", method: "yc" }
         },
       })
       await footerBecomes("YC[40%/10%]")
@@ -118,6 +122,8 @@ describe("the interface part of the plugin", () => {
       await footerBecomes("YC[SIGN IN]")
       expect(asked.status).toBeGreaterThan(before.status)
       expect(asked.usage).toBeGreaterThan(before.usage)
+      // The stage of the window of the sign-in is asked for anew as well.
+      expect(asked.stage).toBeGreaterThan(before.stage)
       // The copy that changed the sign-in reports to its own window: no toast here.
       expect(fake.toasts).toEqual([])
     })
@@ -217,6 +223,56 @@ describe("the interface part of the plugin", () => {
       }
       return () => asked
     }
+    /** Waits until the window of the sign-in is open or closed, as asked. */
+    const dialogBecomes = async (open: boolean, limitMs = 3_000) => {
+      const limit = Date.now() + limitMs
+      while (Date.now() < limit) {
+        if (fake.dialogOpen() === open) return
+        await Bun.sleep(20)
+      }
+      throw new Error(`the window of the sign-in did not become ${open ? "open" : "closed"} within ${limitMs} ms`)
+    }
+
+    test("the end of an attempt asks the stage anew: a window closed in a window of another server of OpenCode is closed here too, and the indicator follows", async () => {
+      // The stage is shared by every server of OpenCode through the storage,
+      // but the event `auth.stage` travels within one server: this window
+      // gets none for a stage another server wrote.
+      let stage: Record<string, unknown> = { stage: "browser", method: "yc", timeoutMs: fiveMinutes }
+      let state: Record<string, unknown> = { state: "interactive" }
+      const asked = { stage: 0 }
+      fake.answers.stage = () => {
+        asked.stage++
+        return stage
+      }
+      fake.answers.status = () => state
+      browser()
+      expect(fake.dialogOpen()).toBe(true)
+      await footerBecomes("YC[AUTH…]")
+
+      // The user closed the window in a window of another server of
+      // OpenCode. The copy of this server reports that the sign-in was
+      // stopped there.
+      stage = { stage: "closed", method: "yc", cancelled: true }
+      state = { state: "signed-out" }
+      fake.emit("auth.failed", { reason: "The sign-in was cancelled in another window of OpenCode", timedOut: false, cancelled: true })
+      await dialogBecomes(false)
+      expect(asked.stage).toBe(1)
+      // The indicator no longer says that a browser is open.
+      await footerBecomes("YC[SIGN IN]")
+      expect(fake.toasts).toHaveLength(1)
+    })
+
+    test("a sign-in that succeeded asks the stage anew too", async () => {
+      let stage: Record<string, unknown> = { stage: "browser", method: "yc", timeoutMs: fiveMinutes }
+      fake.answers.stage = () => stage
+      browser()
+      expect(fake.dialogOpen()).toBe(true)
+
+      // The stage of the closed window was written by another server; the copy of this one reports the sign-in.
+      stage = { stage: "closed", method: "yc" }
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      await dialogBecomes(false)
+    })
 
     test("the event about the browser opens the window, and the end of the attempt closes it; the server part is not asked to close it", async () => {
       const asked = closes()

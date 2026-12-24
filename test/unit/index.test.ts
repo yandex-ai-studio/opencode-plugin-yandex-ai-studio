@@ -538,18 +538,21 @@ describe("setup()", () => {
     const shared = new Map<string, unknown>()
     const first = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 }, shared)
     const second = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, interactiveTimeoutMs: 60_000 }, shared)
-    // One copy leads the sign-in (its `yc` holds the browser), the other waits for it under the refresh lock.
-    await until("the browser in one window", () => [first, second].filter((c) => c.emitted.some((e) => e.name === "auth.stage")).length === 1)
-    const leader = first.emitted.some((e) => e.name === "auth.stage") ? first : second
+    // One copy leads the sign-in (its `yc` holds the browser, so its state is `interactive`), the other waits for it under the refresh lock.
+    // Both tell their windows the stage: the leading copy wrote it, the waiting one read it in the storage.
+    await until("the browser in both windows", () => [first, second].every((c) => c.emitted.some((e) => e.name === "auth.stage")))
+    const leader = (await first.handlers.status(undefined as never) as { state: string }).state === "interactive" ? first : second
     const waiter = leader === first ? second : first
     expect(leader.emitted.find((e) => e.name === "auth.stage")!.payload).toEqual({ stage: "browser", method: "yc", timeoutMs: 60_000 })
+    // The copy that does not lead read the stage in the storage and told it to its own windows: no event between the copies is needed for that.
+    expect(waiter.emitted.find((e) => e.name === "auth.stage")!.payload).toEqual({ stage: "browser", method: "yc", timeoutMs: 60_000 })
     // The stage is asked from the copy that does not lead: the answer is the same.
     expect(await waiter.handlers.stage(undefined as never)).toEqual({ stage: "browser", method: "yc", timeoutMs: 60_000 })
 
     // The user closes the window in the window that only waits: any copy of the plugin may answer the method.
     expect(await waiter.handlers.close(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
     expect(await leader.handlers.stage(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
-    expect(waiter.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)).toEqual(["closed"])
+    expect(waiter.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)).toEqual(["browser", "closed"])
     // The event of the bus of OpenCode reaches the copy that leads the sign-in: it cancels its `yc`.
     leader.send("rpc.yandex-ai-studio.auth.stage", { type: "rpc.yandex-ai-studio.auth.stage", data: { stage: "closed", method: "yc", cancelled: true } })
     await until("the cancelled sign-in", () => leader.emitted.some((e) => e.name === "auth.failed"))

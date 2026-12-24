@@ -416,18 +416,31 @@ export default Plugin.define({
      * storage holds now, and a change is told to every window of OpenCode
      * by the event `auth.stage`. The answer is the stage afterwards.
      */
+    /** What the log says of a stage of the window of the sign-in. */
+    const stageFields = (stage: SignInStage) => ({
+      stage: stage.stage,
+      method: stage.method,
+      ...(stage.stage === "browser" ? { timeoutMs: stage.timeoutMs } : {}),
+      ...(stage.stage === "closed" && stage.cancelled === true ? { cancelled: true } : {}),
+    })
+    /**
+     * The stage of the window of the sign-in as the storage holds it now is
+     * told to the windows of this server. For a stage that another server of
+     * OpenCode wrote: its event does not travel beyond that server, and a
+     * copy that waits for its sign-in reads the stage (see `stageSeen` below).
+     */
+    const announceStage = async (message: string) => {
+      const stage = await readStage()
+      log.info(message, stageFields(stage))
+      await rpc.events.emit("auth.stage", withoutTime(stage) as never)
+    }
     const applyStep = async (step: SignInStep): Promise<SignInStage> => {
       const current = await readStage()
       const next = nextStage(current, step) ?? current
       // The answer of a method carries no moment of writing (see `withoutTime`).
       if (sameSignInStage(current, next)) return withoutTime(current)
       await ctx.storage.set(SIGN_IN_WINDOW_KEY, { ...next, at: Date.now() } as unknown as Parameters<typeof ctx.storage.set>[1])
-      log.info("the window of the sign-in changed its stage", {
-        stage: next.stage,
-        method: next.method,
-        ...(next.stage === "browser" ? { timeoutMs: next.timeoutMs } : {}),
-        ...(next.stage === "closed" && next.cancelled === true ? { cancelled: true } : {}),
-      })
+      log.info("the window of the sign-in changed its stage", stageFields(next))
       await rpc.events.emit("auth.stage", withoutTime(next) as never)
       return next
     }
@@ -643,6 +656,7 @@ export default Plugin.define({
           await ctx.storage.remove(FAILED_SIGN_IN_KEY)
           void announceChanged()
         },
+        stageSeen: () => announceStage("the window of the sign-in changed its stage in another server of OpenCode"),
         emit: async (event) => {
           try {
             // Public auth.stage / auth.succeeded / auth.failed events.

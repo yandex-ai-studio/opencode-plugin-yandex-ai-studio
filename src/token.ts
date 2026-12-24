@@ -3,7 +3,7 @@ import { open, readFile, stat, unlink } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Logger } from "./log.js"
-import type { StoredSignInStage } from "./signin-stage.js"
+import { sameSignInStage, type StoredSignInStage } from "./signin-stage.js"
 import { createYcTokenSource } from "./token-yc.js"
 import { TokenSourceError, type SignOutResult, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 
@@ -291,6 +291,16 @@ export interface TokenManagerHost {
    * sign-ins in a row starts again, in every window of OpenCode.
    */
   attemptsForgotten?(): Promise<void>
+  /**
+   * While this instance waits for the sign-in of another one (see
+   * `acquireLock`), it looks at the stage of the window of the sign-in in
+   * the storage from time to time. When the stage is not the one this
+   * instance saw last, it is said here: the stage is shared by every server
+   * of OpenCode through the storage, while the event that announces it
+   * travels within one server, so the host tells the stage to the windows of
+   * this one.
+   */
+  stageSeen?(stage: StoredSignInStage): Promise<void>
   /** Emit a lifecycle event (RPC events, logs, ...). */
   emit(event: TokenEvent): Promise<void> | void
   /**
@@ -368,6 +378,13 @@ export class TokenManager {
   private waitedForAnother = false
   /** The wait for another instance is to end at once (the sign-out of this window). */
   private stopWaiting = false
+  /**
+   * The stage of the window of the sign-in as this instance saw it last
+   * while waiting for another instance. It lives in memory for that wait
+   * alone: it is what was told to the windows of this server, so that the
+   * same stage is not told twice.
+   */
+  private stageSeen: StoredSignInStage | undefined
   /**
    * A browser sign-in was asked for in another window and was not completed
    * while this window waited for it. From then this window asks for no
@@ -1038,6 +1055,8 @@ export class TokenManager {
    * storage: the lock holder publishes a fresh token there, so the waiters
    * reuse it instead of opening yet another browser tab. The wait ends with
    * the time limit of the sign-in: the holder cannot be signing in for longer.
+   * The stage of the window of the sign-in is looked at as well, and the
+   * host is told when it is not the one seen last (`stageSeen`).
    */
   private async acquireLock(
     lock: string,
@@ -1068,6 +1087,14 @@ export class TokenManager {
       // Held by another instance of the plugin.
       this.waitingElsewhere = true
       this.waitedForAnother = true
+      // The stage of the window of the sign-in is shared by every server of
+      // OpenCode through the storage, while its event travels within one
+      // server: the windows of this server learn of the stage from here.
+      const stage = (await this.host.marks?.().catch(() => undefined))?.window
+      if (stage !== undefined && !sameSignInStage(stage, this.stageSeen)) {
+        this.stageSeen = stage
+        await this.host.stageSeen?.(stage).catch(() => {})
+      }
       const info = await stat(lock).catch(() => undefined)
       if (info === undefined) continue
       const holder = await readLockHolder(lock)

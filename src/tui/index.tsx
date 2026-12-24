@@ -121,7 +121,15 @@ export default Plugin.define({
       if (windowOpen(next)) showWindow()
       else hideWindow()
     }
-    /** The stage as the server part keeps it now. */
+    /**
+     * The stage as the server part keeps it now. Asked at the start, and
+     * again whenever the server part reports the end of an attempt
+     * (`auth.succeeded`, `auth.failed`) or a change of the shared sign-in:
+     * the stage is shared by every server of OpenCode through the storage,
+     * while the event `auth.stage` travels within one server. A window of
+     * the sign-in that was closed in a window of another server is closed
+     * here then, and the indicator follows.
+     */
     const refreshStage = () =>
       server.call<SignInStage | null>("stage", {}, { alive: () => alive }).then((attempt) => {
         if (attempt.ok && attempt.value && alive) applyStage(attempt.value)
@@ -196,11 +204,14 @@ export default Plugin.define({
         duration: 3000,
       })
       void refreshStatus()
+      void refreshStage()
     })
 
     const stopFailed = server.events.on("auth.failed", (event) => {
       const data = event.data as { reason: string; timedOut: boolean; cancelled: boolean; method?: "yc" | "oauth" }
       toldByEvents++
+      // The attempt is over: the stage of the window is asked for anew (see `refreshStage`).
+      void refreshStage()
       // The user stopped the sign-in (the window of the sign-in was closed in
       // some window, or the user signed out): there is nothing to report.
       if (data.cancelled) {
@@ -297,10 +308,12 @@ export default Plugin.define({
     // A copy of the plugin in another directory changed the shared sign-in:
     // another account signed in, or the sign-out. The state and the quota are
     // asked for anew, without a toast: the copy that changed the sign-in
-    // reports to the window it was asked from.
+    // reports to the window it was asked from. The stage of the window of
+    // the sign-in is asked for anew as well.
     const stopChanged = server.events.on("yandex-auth.changed", () => {
       void refreshStatus(true)
       void refreshUsage()
+      void refreshStage()
     })
 
     void refreshStatus()
