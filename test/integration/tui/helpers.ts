@@ -228,6 +228,26 @@ export async function gone(screen: Tui, text: string, timeoutMs = 10_000): Promi
 export const shown = (screen: Tui, text: string) => screen.lines().some((line) => line.includes(text))
 
 /**
+ * Opens the window of `/yc-debug` from the prompt and resolves with the lines
+ * of the screen once the window has its body. The title is drawn as soon as
+ * the window opens, and the body — when the server part has answered. The
+ * command is one of the interface part, and it runs on the second Enter, so
+ * right after `runCommand` returns the window may be on the screen with no
+ * body yet (seen as a failure in a parallel run on four cores). The row
+ * `State` is in the body whatever the state of the sign-in.
+ */
+export async function openDebug(screen: Tui): Promise<string[]> {
+  await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
+  const limit = Date.now() + 40_000
+  while (Date.now() < limit) {
+    const lines = screen.lines()
+    if (lines.some((line) => /\bState\s{2,}\S/.test(line))) return lines
+    await Bun.sleep(100)
+  }
+  throw new Error(`the window of /yc-debug did not show its body:\n${screen.lines().join("\n")}`)
+}
+
+/**
  * Waits until one of the texts is on the screen, and tells which: what is
  * waited for may come in more than one shape, and on a slow runner the shape
  * is not to be guessed by a pause.
