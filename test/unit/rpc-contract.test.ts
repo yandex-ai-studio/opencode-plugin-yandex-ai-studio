@@ -37,7 +37,7 @@ async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][numbe
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "stage", "close", "usage", "refreshUsage", "debug"])
+    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "usage", "refreshUsage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
@@ -94,6 +94,18 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(schema, { usage: { ...snapshot, checkedAt: 1 } })).not.toEqual([])
     expect(validateSchema(schema, { usage: null })).not.toEqual([])
     expect(validateSchema(schema, { error: "no token" })).not.toEqual([])
+  })
+
+  test("signIn and signOut answer a report: the shape of the event usage.report", () => {
+    for (const name of ["signIn", "signOut"] as const) {
+      const schema = method(name).output as Schema
+      expect(schema).toEqual(eventSchema("usage.report"))
+      expect(validateSchema(schema, { text: "Signed in to Yandex AI Studio", variant: "success" })).toEqual([])
+      expect(validateSchema(schema, { text: "Could not sign in", variant: "error" })).toEqual([])
+      expect(validateSchema(schema, { text: "Signed in to Yandex AI Studio" })).not.toEqual([])
+      expect(validateSchema(schema, { text: "Could not sign in", variant: "fatal" })).not.toEqual([])
+      expect(validateSchema(schema, { text: 1, variant: "error" })).not.toEqual([])
+    }
   })
 
   test("the debug report takes what the window shows and no token", () => {

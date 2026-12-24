@@ -46,11 +46,13 @@ export interface Tui {
   /** Resolves with the lines of the screen once one of them contains `text`. */
   waitFor(text: string, timeoutMs?: number): Promise<string[]>
   /**
-   * Types a slash command and submits it: the first Enter runs a command of
-   * the interface part (`/yc-usage`) and only completes the name of a command
-   * of the server part (`/yc-signout`), which the second Enter submits (seen
-   * live in OpenCode 2.5.1). What `beforeSubmit` does is done once the name
-   * is typed and the autocomplete shows the command, before the first Enter.
+   * Types a slash command and submits it. The first Enter completes the name
+   * of every command of the plugin: `/yc-usage` and `/yc-debug` keep their
+   * name in the prompt, and a command of the server part (such as
+   * `/yc-signout`) is only completed too. The second Enter submits it, and
+   * the command runs (seen live in OpenCode 2.5.1). What `beforeSubmit` does
+   * is done once the name is typed and the autocomplete shows the command,
+   * before the first Enter.
    */
   runCommand(name: string, description: string, beforeSubmit?: () => Promise<void>): Promise<void>
   /** Quits the interface with Ctrl+C, then makes sure the process is gone. */

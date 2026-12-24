@@ -803,13 +803,84 @@ describe("the interface part of the plugin", () => {
     })
   })
 
-  describe("the windows", () => {
-    test("/yc-debug and /yc-usage open a window each, here and in the command palette", async () => {
-      expect(fake.commands.map((command) => [command.id, command.slash?.name])).toEqual([
-        ["yandex-ai-studio.debug", "yc-debug"],
-        ["yandex-ai-studio.usage", "yc-usage"],
+  describe("the commands", () => {
+    test("every command is in the command palette; the ones that open a window are commands of the prompt too", async () => {
+      /** What the plugin registered: the id, the title, the slash command of the prompt and whether the prompt runs it itself. */
+      const registered = () => fake.commands.map((command) => [command.id, command.title, command.slash?.name, command.slash?.arguments])
+      // The id is what a keybind names: the name of the command without `yc-`.
+      // `/yc-auth` is a command of the server, which owns its name in the prompt; the palette asks the server part for it.
+      expect(registered()).toEqual([
+        ["yandex-ai-studio.auth", "Yandex AI Studio: sign in", undefined, undefined],
+        ["yandex-ai-studio.debug", "Yandex AI Studio: debug", "yc-debug", true],
+        ["yandex-ai-studio.usage", "Yandex AI Studio: usage", "yc-usage", true],
       ])
+      for (const command of fake.commands) expect([command.palette, command.group], command.id).toEqual([true, TITLE])
 
+      // The sign-out is a command with the OAuth sign-in alone, and the way the plugin signs in is learned from the server part:
+      // the options of the plugin do not reach the interface part. Once the answer of `status` comes, the palette changes.
+      await restart({ status: () => ({ state: "valid", method: "oauth" }) })
+      for (let i = 0; i < 150 && fake.commands.length < 4; i++) await Bun.sleep(20)
+      expect(registered()).toEqual([
+        ["yandex-ai-studio.auth", "Yandex AI Studio: sign in", undefined, undefined],
+        ["yandex-ai-studio.signout", "Yandex AI Studio: sign out", undefined, undefined],
+        ["yandex-ai-studio.debug", "Yandex AI Studio: debug", "yc-debug", true],
+        ["yandex-ai-studio.usage", "Yandex AI Studio: usage", "yc-usage", true],
+      ])
+      // The sign-in says what it does with that way.
+      expect(fake.commands[0]?.description).toBe("Sign in to Yandex AI Studio again (the browser)")
+    })
+
+    test("/yc-auth and /yc-signout chosen in the palette are asked of the server part, and the answer is shown as a toast", async () => {
+      const asked: string[] = []
+      let statusCalls = 0
+      await restart({
+        signIn: () => {
+          asked.push("signIn")
+          return { text: "IAM token refreshed, valid until 14:30:00", variant: "success" }
+        },
+        signOut: () => {
+          asked.push("signOut")
+          return {
+            text: "Signed out of Yandex AI Studio, but its tokens could not all be revoked: they end by themselves. To sign in again run /yc-auth.",
+            variant: "warning",
+          }
+        },
+        status: () => {
+          statusCalls++
+          return { state: "valid", method: "oauth" }
+        },
+      })
+      for (let i = 0; i < 150 && fake.commands.length < 4; i++) await Bun.sleep(20)
+      const statusesBefore = statusCalls
+
+      await fake.runCommand("yandex-ai-studio.auth")
+      await fake.runCommand("yandex-ai-studio.signout")
+      expect(asked).toEqual(["signIn", "signOut"])
+      // The report of the action is shown the way the report of the command is.
+      expect(fake.toasts).toEqual([
+        { title: TITLE, message: "IAM token refreshed, valid until 14:30:00", variant: "success", duration: 10_000 },
+        {
+          title: TITLE,
+          message: "Signed out of Yandex AI Studio, but its tokens could not all be revoked: they end by themselves. To sign in again run /yc-auth.",
+          variant: "warning",
+          duration: 10_000,
+        },
+      ])
+      // The action may have changed the state of the sign-in: it is asked for again, once per action.
+      expect(statusCalls).toBe(statusesBefore + 2)
+      // The palette is used on the home screen too: the action opens nothing here.
+      expect(fake.dialogOpen()).toBe(false)
+    })
+
+    test("an action the server part did not answer is said so", async () => {
+      // A method that failed is a final answer (`rpc.internal`): it is not asked for again.
+      await restart({ signIn: () => { throw { type: "rpc.internal", message: "the token manager is busy" } } })
+
+      await fake.runCommand("yandex-ai-studio.auth")
+      expect(fake.toasts).toEqual([{ title: TITLE, message: "The command did not reach the plugin: the token manager is busy", variant: "error", duration: 10_000 }])
+    })
+
+    test("/yc-debug and /yc-usage open a window each", async () => {
       await fake.runCommand("yandex-ai-studio.usage")
       expect(fake.dialogOpen()).toBe(true)
       expect(fake.dialogSize()).toBe("large")
