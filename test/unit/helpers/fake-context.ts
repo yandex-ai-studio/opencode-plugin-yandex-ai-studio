@@ -296,6 +296,20 @@ export async function pluginLog(): Promise<PluginLog> {
   return byLevel(await readFile(pluginLogFile(), "utf8").catch(() => ""))
 }
 
+/**
+ * Waits for a line of the log of the plugin. The outcome of a sign-in attempt
+ * is logged when the round that asked for the token takes the refusal of the
+ * attempt, which is later than the event `auth.failed` of the same attempt:
+ * a test that reads such a line waits here first, not for the event alone.
+ */
+export async function untilPluginLog(level: keyof PluginLog, text: string): Promise<void> {
+  for (let i = 0; i < 1_000; i++) {
+    if ((await pluginLog())[level].some((line) => line.includes(text))) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`the log of the plugin has no line of the level ${level} with "${text}"`)
+}
+
 function byLevel(text: string): PluginLog {
   const log: Record<(typeof LEVELS)[number], string[]> = { debug: [], info: [], warn: [], error: [] }
   for (const line of text.split("\n")) {
