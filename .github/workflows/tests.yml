@@ -84,16 +84,13 @@ jobs:
 
   # The plugin under the real `opencode` interface, once per OpenCode version.
   # Its own job, so a failure here does not hide the `opencode run` results.
-  # The files of the suite are shared by two jobs, a shard each: the runner
-  # has four vCPU, and a test waits more than it computes.
   opencode-tui:
-    name: opencode ${{ matrix.opencode }}.* TUI on linux (${{ matrix.shard }}/2)
+    name: opencode ${{ matrix.opencode }}.* TUI on linux
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         opencode: ["2.5", latest]
-        shard: [1, 2]
         # What a cell installs: the newest release of its line, or the newest release.
         include:
           - opencode: "2.5"
@@ -134,6 +131,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || echo "no such sysctl on this image"
           unshare --map-root-user --net true && echo "network namespaces: ok"
       - run: opencode --version
-      # Six workers on four vCPU, more than the script takes by default: with
-      # them the files of a shard all start at once.
-      - run: npm run test:tui -- --shard=${{ matrix.shard }}/2 --parallel=6
+      # Six workers on four vCPU, more than the script takes by default, and the
+      # recorded durations of the files, which the script passes to `bun test`:
+      # the workers start with the slowest files, so a long file does not start
+      # last and hold up the run.
+      - run: npm run test:tui -- --parallel=6
