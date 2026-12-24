@@ -11,6 +11,7 @@ import {
   fakeContext,
   pluginLog,
   startPlugin,
+  untilPluginLog,
   untilReloads,
   type FakeContext,
   type FakeSession,
@@ -522,6 +523,8 @@ describe("setup()", () => {
     expect(context.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)).toEqual(["browser", "closed"])
     expect(context.contractViolations).toEqual([])
     // A sign-in the user stopped is no failure in the log: the reason is named, once, as information.
+    // The line is written when the round that asked for the token takes the refusal of the attempt, which is later than `auth.failed`.
+    await untilPluginLog("info", "the sign-in was stopped by the user; there is no token")
     const log = await pluginLog()
     expect(log.info.filter((line) => line.includes("the sign-in was stopped by the user; there is no token"))).toHaveLength(1)
     expect(log.error.filter((line) => line.includes("token refresh failed"))).toEqual([])
