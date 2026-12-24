@@ -880,6 +880,41 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toEqual([{ title: TITLE, message: "The command did not reach the plugin: the token manager is busy", variant: "error", duration: 10_000 }])
     })
 
+    test("the sign-in asked for in the palette is said once: its event has told the outcome to every window, and the report is not shown over it", async () => {
+      const report = { text: "IAM token refreshed, valid until 14:30:00", variant: "success" }
+      // OpenCode 2.5.1 delivers the event of the attempt before the answer.
+      await restart({
+        signIn: () => {
+          fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+          return report
+        },
+      })
+      await fake.runCommand("yandex-ai-studio.auth")
+      expect(fake.toasts).toEqual([{ title: TITLE, message: authSucceededMessage(EXPIRES_AT), variant: "success", duration: 3_000 }])
+
+      // OpenCode 2.6.7 delivers the answer first: the report is shown, and the toast of the event replaces it.
+      await restart({ signIn: () => report })
+      await fake.runCommand("yandex-ai-studio.auth")
+      expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
+
+      // A refusal without an attempt has no event: the report is what is shown.
+      const refusal = { text: "Yandex AI Studio: the browser sign-ins of every window of OpenCode ended without a sign-in", variant: "error" }
+      await restart({ signIn: () => refusal })
+      await fake.runCommand("yandex-ai-studio.auth")
+      expect(fake.toasts).toEqual([{ title: TITLE, message: refusal.text, variant: "error", duration: 10_000 }])
+
+      // The user stopped the sign-in: the event says nothing, and the report does.
+      const stopped = { text: "Could not refresh the IAM token: The sign-in was cancelled", variant: "error" }
+      await restart({
+        signIn: () => {
+          fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false, cancelled: true })
+          return stopped
+        },
+      })
+      await fake.runCommand("yandex-ai-studio.auth")
+      expect(fake.toasts).toEqual([{ title: TITLE, message: stopped.text, variant: "error", duration: 10_000 }])
+    })
+
     test("/yc-debug and /yc-usage open a window each", async () => {
       await fake.runCommand("yandex-ai-studio.usage")
       expect(fake.dialogOpen()).toBe(true)

@@ -217,8 +217,16 @@ export default Plugin.define({
 
     // The window closes by the event `auth.stage` that comes first; the
     // success itself is told here.
+    /**
+     * How many outcomes of a sign-in attempt the events have told by a toast
+     * (`auth.succeeded`, `auth.failed`). An event comes to every window of
+     * OpenCode, the one that asked for the attempt included: there the report
+     * of the action is not said over it (`askAction`).
+     */
+    let outcomeTold = 0
     const stopSucceeded = server.events.on("auth.succeeded", (event) => {
       const data = event.data as { expiresAt: number; method?: "yc" | "oauth" }
+      outcomeTold++
       context.ui.toast.show({
         title: "Yandex AI Studio",
         message: authSucceededMessage(data.expiresAt, data.method ?? "yc"),
@@ -243,6 +251,7 @@ export default Plugin.define({
       // The window with the reason is open (the stage is `error`, and its
       // event comes first): the toast would say the same over it.
       if (stage()?.stage !== "error") {
+        outcomeTold++
         context.ui.toast.show({
           title: "Yandex AI Studio",
           message: data.reason,
@@ -488,24 +497,33 @@ export default Plugin.define({
      * (`/yc-auth`, `/yc-signout`), for the command palette: OpenCode runs
      * such a command inside a session, and the palette is used on the home
      * screen too. The report of the action comes as the answer and is shown
-     * the way the report of the command is; the state of the sign-in is
-     * asked for again, for the action may have changed it.
+     * the way the report of the command is, with one exception. The outcome
+     * of a sign-in attempt is told to every window by the event of the
+     * attempt, and one toast replaces another: when that event came before
+     * the answer, the report is not shown over it (which of the two comes
+     * first is decided by OpenCode: 2.5.1 delivers the event, 2.6.7 the
+     * answer; in both the toast of the event is the one that stays). Where
+     * the event says nothing — no attempt was made, the user stopped it, or
+     * the answer did not come — the report is what is shown. The state of
+     * the sign-in is asked for again, for the action may have changed it.
      */
     const askAction = async (method: "signIn" | "signOut") => {
+      const toldBefore = outcomeTold
       const answer = await server.call<Report>(method, {}, { alive: () => alive })
       if (!alive) return
-      if (answer.ok) {
-        context.ui.toast.show({ title: "Yandex AI Studio", message: answer.value.text, variant: answer.value.variant, duration: 10_000 })
-      } else {
+      const saidByEvent = answer.ok && method === "signIn" && outcomeTold > toldBefore
+      if (!answer.ok) {
         context.ui.toast.show({
           title: "Yandex AI Studio",
           message: `The command did not reach the plugin: ${answer.error}`,
           variant: "error",
           duration: 10_000,
         })
+      } else if (!saidByEvent) {
+        context.ui.toast.show({ title: "Yandex AI Studio", message: answer.value.text, variant: answer.value.variant, duration: 10_000 })
       }
-      // The report has just said what happened: the toast of the state is
-      // not needed on top of it.
+      // What happened has been said: the toast of the state is not needed
+      // on top of it.
       toldByEvents++
       void refreshStatus()
     }
