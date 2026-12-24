@@ -192,7 +192,8 @@ describe("YandexAuth contract", () => {
   })
 
   test("token events conform once the lifecycle discriminator is removed; the browser opened is told by the stage", async () => {
-    const waiting: TokenEvent[] = await tokenEvents((child) => child.interactiveLogin("t0ken-0123456789", 5_000))
+    // A browser that waits: the quiet timeout does not matter here, and starting the fake `yc` may be slow on a loaded runner.
+    const waiting: TokenEvent[] = await tokenEvents((child) => child.interactiveLogin("t0ken-0123456789", 5_000), { quietTimeoutMs: 5_000 })
     const succeeded: TokenEvent[] = await tokenEvents((child) => child.succeed("t0ken-0123456789"))
     const failed: TokenEvent[] = await tokenEvents((child) => child.closeAfter(1))
     const events = [...waiting, ...succeeded, ...failed]
