@@ -428,7 +428,7 @@ describe("setup()", () => {
 
   test("a disabled listing leaves only the configured models and no requests are made", async () => {
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, usageEndpoint: null, subscriptionsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, usageEndpoint: null },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
@@ -467,7 +467,6 @@ describe("setup()", () => {
       folderId: FOLDER,
       ycBin: FAKE_YC,
       refreshIntervalMs: 20,
-      subscriptionsEndpoint: null,
       autologin: false,
     })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
@@ -505,7 +504,7 @@ describe("setup()", () => {
     const ycLog = join(temp, "yc-again.log")
     process.env.FAKE_YC_LOG = ycLog
     const calls = () => (readFileSync(ycLog, "utf8").match(/"iam"/g) ?? []).length
-    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, refreshIntervalMs: 20, subscriptionsEndpoint: null })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ycBin: FAKE_YC, refreshIntervalMs: 20 })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     await sleep(150)
     expect(calls()).toBeGreaterThan(1)
@@ -524,7 +523,6 @@ describe("setup()", () => {
       folderId: FOLDER,
       ycBin: FAKE_YC,
       refreshIntervalMs: 20,
-      subscriptionsEndpoint: null,
       // Long enough for `yc` to start and open the "browser" whatever the
       // load is: an attempt that has no time for that fails before the
       // browser, is not counted, and the limit is never reached.
@@ -675,7 +673,7 @@ describe("setup()", () => {
   test.skipIf(!POSIX)("the folder id is taken from the yc profile", async () => {
     process.env.FAKE_YC_FOLDER = `${FOLDER}\n`
     try {
-      const context = await start({ baseURL: BASE, ycBin: FAKE_YC, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState() })
+      const context = await start({ baseURL: BASE, ycBin: FAKE_YC }, { [STORAGE_KEY]: storedState() })
       await settle(context)
       expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
       expect(http.calls.some((c) => c.url.endsWith("/models-codex"))).toBe(true)
@@ -1758,8 +1756,8 @@ describe("the debug method", () => {
 
     test("without a folder there is nothing to name", async () => {
       cloudAnswers()
-      // A token without an account, and nothing that could name a folder: the yc profile names none, and the subscriptions are switched off.
-      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState(STORED, "yc", undefined) })
+      // A token without an account, and nothing that could name a folder: the yc profile names none, and `yc` gives no token to ask the subscriptions with.
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState(STORED, "yc", undefined) })
       // The record is not taken, and there is no `yc` to sign in with: no folder comes.
       await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
 
@@ -2146,7 +2144,7 @@ describe("the saved model list", () => {
     // `yc` is slow to tell the folder, so the first round has not started yet.
     process.env.FAKE_YC_CONFIG_DELAY_MS = "600"
     const context = await start(
-      { baseURL: BASE, ycBin: FAKE_YC, codexModelsEndpoint: null, models: ["m1"], subscriptionsEndpoint: null },
+      { baseURL: BASE, ycBin: FAKE_YC, codexModelsEndpoint: null, models: ["m1"] },
       { [STORAGE_KEY]: storedState() },
     )
 
@@ -2170,7 +2168,7 @@ describe("the saved model list", () => {
     process.env.FAKE_YC_CONFIG_DELAY_MS = "600"
     process.env.FAKE_YC_FOLDER = FOLDER
     const ids = savedList(await storageWithSavedList()).models.map((m) => m.id)
-    const context = await start({ baseURL: BASE, ycBin: FAKE_YC, subscriptionsEndpoint: null }, await storageWithSavedList())
+    const context = await start({ baseURL: BASE, ycBin: FAKE_YC }, await storageWithSavedList())
     // The first registration: the saved models, and no folder yet.
     expect(context.providerAdds[0].models.map((m) => String(m.id))).toEqual(ids)
     expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()

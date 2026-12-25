@@ -91,7 +91,6 @@ opencode models             # yandex-ai-studio/... — модель из кат�
 | `baseURL` | `https://apps.ai.api.cloud.yandex.net/v1` | база для всех endpoint'ов (apps-вход AI Studio); чат идёт в `{baseURL}/chat/completions` с folder в `OpenAI-Project` |
 | `codexModelsEndpoint` | `{baseURL}/models-codex` | ручка кураторского каталога (`x-folder-id`; `null` — отключить) |
 | `usageEndpoint` | `{baseURL}/api/codex/usage` | ручка квот подписки (`x-folder-id`; кэш 60 с) |
-| `subscriptionsEndpoint` | `{baseURL}/subscriptions` | подписки пользователя (Bearer, без folder-хедера): вход берёт из них папку аккаунта; `null` — отключить, тогда без `folderId` и без папки в профиле `yc` вход не найдёт папку |
 | `yandexCloudEndpoint` | `https://api.cloud.yandex.net` | точка входа API Yandex Cloud: из документа `{endpoint}/endpoints` плагин узнаёт адреса сервисов. Сейчас нужен только для имён folder и его облака в окне `/yc-debug` (Resource Manager); `null` — отключить, строк `Folder name` и `Cloud name` в окне не будет |
 | `modelsCacheMs` | `600000` | срок жизни инвентаря моделей |
 | `providerID` | `"yandex-ai-studio"` | id провайдера в OpenCode |

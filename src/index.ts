@@ -49,13 +49,6 @@ export interface Options {
   /** Subscription usage/rate-limit endpoint (`GET /api/codex/usage`). `null` disables quota tracking. */
   usageEndpoint?: string | null
   /**
-   * User subscriptions endpoint (`GET /v1/subscriptions`, Bearer IAM token).
-   * Used to auto-discover the folder when `folderId` is not configured:
-   * the first active subscription wins (same as the Codex client).
-   * `null` disables the discovery.
-   */
-  subscriptionsEndpoint?: string | null
-  /**
    * Entry point of the API of Yandex Cloud (default `https://api.cloud.yandex.net`).
    * The plugin reads `{endpoint}/endpoints` to find the address of a service
    * (today: Resource Manager, for the names of the folder and of its cloud in
@@ -153,7 +146,6 @@ export const OPTION_NAMES = [
   "codexModelsEndpoint",
   "modelsCacheMs",
   "usageEndpoint",
-  "subscriptionsEndpoint",
   "yandexCloudEndpoint",
   "models",
   "refreshIntervalMs",
@@ -362,10 +354,7 @@ export default Plugin.define({
     let profileFolder: string | undefined
     if (folderFromYc !== undefined) void folderFromYc.then((folder) => (profileFolder = folder), () => {})
 
-    const subscriptionsEndpoint =
-      o.subscriptionsEndpoint === null
-        ? undefined
-        : o.subscriptionsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/subscriptions`
+    const subscriptionsEndpoint = `${baseURL.replace(/\/+$/, "")}/subscriptions`
     // Yandex Cloud is asked for the names of the folder and of its cloud; only the window of `/yc-debug` shows them.
     const yandexCloud =
       o.yandexCloudEndpoint === null
@@ -753,7 +742,6 @@ export default Plugin.define({
             }
           }
           const final = (detail: string) => new TokenSourceError(`Yandex AI Studio: ${detail}. ${NO_FOLDER_ADVICE}`, false, detail)
-          if (subscriptionsEndpoint === undefined) throw final("No folder is set, and the subscriptions are switched off (subscriptionsEndpoint: null), so there is none to work with")
           let subs: readonly UserSubscription[]
           try {
             subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log, signal })
