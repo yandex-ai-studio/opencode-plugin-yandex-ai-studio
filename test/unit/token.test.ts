@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { rmSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { existsSync, rmSync } from "node:fs"
 import { unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
@@ -125,6 +127,46 @@ describe("TokenManager", () => {
     store.set("iam-token", freshToken(OTHER))
     expect((await forced).token).toBe(OTHER)
     expect(yc.calls).toHaveLength(0)
+  })
+
+  describe("a job under the lock of the refresh that is free", () => {
+    const lockOf = () => join(dir, `lock-${Math.random()}.lock`)
+
+    test("runs when no attempt holds the lock, and the lock is free again afterwards", async () => {
+      const lockPath = lockOf()
+      const { manager } = managerWith(fakeHost().host, { lockPath })
+      const ran: string[] = []
+      expect(await manager.underFreeLock(async () => void ran.push("job"))).toBe(true)
+      expect(ran).toEqual(["job"])
+      expect(existsSync(lockPath)).toBe(false)
+    })
+
+    test("does not run while a process that is alive holds the lock: an attempt may be running there", async () => {
+      const lockPath = lockOf()
+      const { manager } = managerWith(fakeHost().host, { lockPath })
+      // Another process of OpenCode holds the lock with its sign-in; this process stands for it.
+      await writeFile(lockPath, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+      expect(await manager.underFreeLock(async () => { throw new Error("the job must not run") })).toBe(false)
+      expect(existsSync(lockPath)).toBe(true)
+    })
+
+    test("the lock of a process that is gone is broken, and the job runs", async () => {
+      const lockPath = lockOf()
+      const { manager } = managerWith(fakeHost().host, { lockPath })
+      // A process of OpenCode that was signing in and is gone now.
+      const gone = spawn(process.execPath, ["-e", ""])
+      await once(gone, "exit")
+      await writeFile(lockPath, JSON.stringify({ pid: gone.pid, startedAt: Date.now() }))
+      expect(await manager.underFreeLock(async () => {})).toBe(true)
+      expect(existsSync(lockPath)).toBe(false)
+    })
+
+    test("the lock is free again when the job fails", async () => {
+      const lockPath = lockOf()
+      const { manager } = managerWith(fakeHost().host, { lockPath })
+      await expect(manager.underFreeLock(async () => { throw new Error("the job failed") })).rejects.toThrow("the job failed")
+      expect(existsSync(lockPath)).toBe(false)
+    })
   })
 
   test("a valid stored token is used without calling yc", async () => {

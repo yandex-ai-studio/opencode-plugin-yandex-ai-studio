@@ -1375,4 +1375,46 @@ export class TokenManager {
   private lockGraceMs(): number {
     return Math.min(30_000, this.interactiveTimeoutMs / 10)
   }
+
+  /**
+   * Runs `job` under the lock of the refresh when no attempt holds it, and
+   * answers whether it ran. The lock is taken once, without waiting: an
+   * attempt that is running — in this or in another process of OpenCode —
+   * keeps the lock, and the job is not run. The lock of a process that is
+   * gone is broken, as an attempt waiting for the lock breaks it. While the
+   * job runs no attempt can begin or change what it waits for: every
+   * attempt takes the lock first and keeps it as long as it runs.
+   */
+  async underFreeLock(job: () => Promise<void>): Promise<boolean> {
+    const lock = this.lockPath ?? refreshLockPath()
+    for (let tries = 0; tries < 2; tries++) {
+      const startedAt = Date.now()
+      try {
+        const handle = await open(lock, "wx")
+        try {
+          await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt }))
+        } finally {
+          await handle.close()
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err
+        const holder = await readLockHolder(lock)
+        const modified = (await stat(lock).catch(() => undefined))?.mtimeMs
+        // A holder that is alive keeps the lock. So does a file made a
+        // moment ago and not written into yet: its holder may be doing so now.
+        if ((holder?.pid !== undefined && isProcessAlive(holder.pid)) || (holder === undefined && modified !== undefined && Date.now() - modified <= 5_000)) {
+          return false
+        }
+        await unlink(lock).catch(() => {})
+        continue
+      }
+      try {
+        await job()
+      } finally {
+        await this.releaseLock(lock, startedAt)
+      }
+      return true
+    }
+    return false
+  }
 }

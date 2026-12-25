@@ -5,7 +5,7 @@ import { pluginCommands } from "./commands.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
 import { providerIdOf, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
-import { nextStage, readSignInStage, sameSignInStage, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
+import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
@@ -456,6 +456,31 @@ export default Plugin.define({
       await rpc.events.emit("auth.stage", withoutTime(next) as never)
       return next
     }
+    /**
+     * The window of the sign-in that an attempt of a process that is gone
+     * left open — OpenCode was closed while the window said that something
+     * was waited for — is closed at the start of this copy: no attempt is
+     * behind it, and nobody is left to close it. The check is made under
+     * the lock of the refresh, which every attempt holds as long as it
+     * waits: a window that an attempt of another process of OpenCode is
+     * behind now stays open. The window with the reason of a failure is not
+     * touched: it stays until the user closes it. The method `stage` waits
+     * for the end of this, so that no window is opened for a sign-in that
+     * is over.
+     */
+    let abandoned: Promise<boolean> | undefined
+    const closeAbandonedWindow = () =>
+      (abandoned ??= manager
+        .underFreeLock(async () => {
+          const stage = await readStage()
+          if (!waitedFor(stage)) return
+          log.info("the window of the sign-in was left open by a sign-in that is over: the window is closed", stageFields(stage))
+          await applyStep({ kind: "closed", method: effectiveAuthMethod })
+        })
+        .catch((err: Error) => {
+          log.warn("the window of the sign-in left open by a sign-in that is over was not closed", { error: err.message })
+          return false
+        }))
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
         await pendingCheck
@@ -463,8 +488,11 @@ export default Plugin.define({
         // The id of the provider goes with the state: the interface part is not told the options of the plugin.
         return withoutEmpty({ state: manager.phase(), method: effectiveAuthMethod, expiresAt: s.expiresAt, providerID })
       },
-      /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. */
-      stage: async () => withoutTime(await readStage()),
+      /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. A window left open by a sign-in that is over is closed first. */
+      stage: async () => {
+        await closeAbandonedWindow()
+        return withoutTime(await readStage())
+      },
       /**
        * The user closed the window of the sign-in in some window of OpenCode.
        * The stage is shared, so the window closes everywhere, and the copy
@@ -814,6 +842,10 @@ export default Plugin.define({
         log,
       },
     )
+
+    // The window that a sign-in of a process that is gone left open is closed now. setup() waits for the check: it
+    // never waits for the lock, and the first attempt of this copy does not meet the lock of the check of its own.
+    await closeAbandonedWindow()
 
     // ---- provider registration ----
 
