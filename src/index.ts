@@ -1,6 +1,4 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { execFile } from "node:child_process"
-import { chooseAuthMethod } from "./auth-method.js"
 import { pluginCommands } from "./commands.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
@@ -22,14 +20,11 @@ import { createResourceManager } from "./resource-manager.js"
 import { TokenSourceError, type TokenSource, type TokenSourceDetails } from "./token-source.js"
 import { createYandexCloud, DEFAULT_YANDEX_CLOUD_ENDPOINT } from "./yandex-cloud.js"
 import { createOAuthTokenSource, dpopKeyFile, type OAuthSaved, openInBrowser, unusableOAuthSource } from "./token-oauth.js"
-import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS } from "./token-yc.js"
 
 /**
  * Plugin options (object form in opencode.jsonc `plugins` array).
  */
 export interface Options {
-  /** `yc` config profile used by `yc iam create-token --profile <name>`. */
-  profile?: string
   /** Base URL of the OpenAI-compatible API. */
   baseURL?: string
   /** Provider id and display name inside OpenCode. */
@@ -37,8 +32,6 @@ export interface Options {
   providerName?: string
   /** Yandex Cloud folder id; sent as `OpenAI-Project` header (required for user IAM tokens). */
   folderId?: string
-  /** Path to the `yc` binary (default: `yc` from PATH). */
-  ycBin?: string
   /**
    * Model catalog endpoint (`GET /v1/models-codex`, folder via `x-folder-id`).
    * `null` disables the listing; the `models` option is then used as-is.
@@ -59,7 +52,6 @@ export interface Options {
   models?: (string | { id: string; name?: string; context?: number })[]
   /** Refresh tick; the token is refreshed only when close to expiry. */
   refreshIntervalMs?: number
-  quietTimeoutMs?: number
   interactiveTimeoutMs?: number
   tokenTtlMs?: number
   safetyMs?: number
@@ -71,16 +63,11 @@ export interface Options {
    */
   autologin?: boolean
   /**
-   * How the plugin gets its token (default: `yc`): `yc` asks the Yandex
-   * Cloud CLI, `oauth` signs in through the browser.
-   */
-  authMethod?: "yc" | "oauth"
-  /**
-   * Address of the sign-in server for `authMethod: "oauth"`. Without it the
-   * real server is used; tests and the demonstration copy name a fake one.
+   * Address of the sign-in server. Without it the real server is used;
+   * tests and the demonstration copy name a fake one.
    */
   oauthBaseURL?: string
-  /** Address of the API of IAM for `authMethod: "oauth"`. Without it the real one is used. */
+  /** Address of the API of IAM. Without it the real one is used. */
   iamBaseURL?: string
   /**
    * Port of the listener that waits for the browser after the OAuth sign-in
@@ -103,10 +90,9 @@ const STORAGE_KEY = "iam-token"
 /** What the previous version kept apart from the token: what the subscriptions answered. Nothing reads it any more; it is removed at the start. */
 const OLD_ACCOUNT_KEY = "token-account"
 /**
- * The marks that the windows of OpenCode leave each other, in ms and with
- * the way of signing in they were made in. A window takes a mark into
- * account only when it was running at the time: one that started later (a
- * new start of OpenCode) signs in by itself again.
+ * The marks that the windows of OpenCode leave each other, in ms. A window
+ * takes a mark into account only when it was running at the time: one that
+ * started later (a new start of OpenCode) signs in by itself again.
  */
 const SIGN_OUT_KEY = "signed-out"
 /**
@@ -124,10 +110,18 @@ const FAILED_SIGN_IN_KEY = "failed-sign-in"
  * plugin keeps the stage here.
  */
 const SIGN_IN_WINDOW_KEY = "sign-in-window"
-type Mark = { at: number; method: "yc" | "oauth" }
+type Mark = { at: number }
 type FailedSignInMark = Mark & { browser: boolean; cancelled?: boolean; browserSignIns?: number; step?: "account"; pid?: number }
-/** Reads a mark of the storage; one made in another way of signing in is not this plugin's business. */
-const ownMark = <T extends Mark>(mark: T | undefined, method: "yc" | "oauth"): T | undefined => (mark?.method === method ? mark : undefined)
+/**
+ * A record of the storage as the version that signed in through `yc` may
+ * have left it: that version named its way in the record (`method`). This
+ * version writes no way, and what that one left is not taken — the account
+ * of the token decides the folder, the models and the quota, and they
+ * must not be mixed with a sign-in of another way.
+ */
+type StoredWay = { method?: string }
+/** The record when it is this sign-in's; the one made by the version that signed in through `yc` is not taken. */
+const notOfYc = <T extends StoredWay>(record: T | undefined): T | undefined => (record?.method === "yc" ? undefined : record)
 
 /**
  * The name of every option the plugin reads. The window of `/yc-debug` uses
@@ -137,24 +131,20 @@ const ownMark = <T extends Mark>(mark: T | undefined, method: "yc" | "oauth"): T
  * being named here, or is named here without being an option.
  */
 export const OPTION_NAMES = [
-  "profile",
   "baseURL",
   "providerID",
   "providerName",
   "folderId",
-  "ycBin",
   "codexModelsEndpoint",
   "modelsCacheMs",
   "usageEndpoint",
   "yandexCloudEndpoint",
   "models",
   "refreshIntervalMs",
-  "quietTimeoutMs",
   "interactiveTimeoutMs",
   "tokenTtlMs",
   "safetyMs",
   "autologin",
-  "authMethod",
   "oauthBaseURL",
   "iamBaseURL",
   "oauthCallbackPort",
@@ -189,9 +179,9 @@ interface InventoryRecord {
  * old or damaged, or it was built for another base URL, provider or folder.
  *
  * Model ids carry the folder, so a list of another folder is of no use. The
- * folder may still be unknown at startup (`yc` and the subscriptions are asked
- * in the background): then the list is used and dropped later if the folder
- * turns out to be another one.
+ * folder may still be unknown at startup (without the option `folderId`
+ * the sign-in finds it): then the list is used and dropped later if the
+ * folder turns out to be another one.
  */
 async function loadInventory(
   storage: Plugin.Context["storage"],
@@ -219,43 +209,12 @@ async function saveInventory(log: Logger, storage: Plugin.Context["storage"], re
   }
 }
 
-/**
- * folderId precedence: plugin option → `yc config get folder-id --profile`.
- * The OpenAI-compatible API requires it (OpenAI-Project header) for user IAM
- * tokens; warns when neither source provides one.
- */
-async function resolveFolderId(log: Logger, o: Options, profile: string | undefined, ycBin: string): Promise<string | undefined> {
-  if (o.folderId) return o.folderId
-  const args = profile === undefined ? ["config", "get", "folder-id"] : ["config", "get", "folder-id", "--profile", profile]
-  log.debug("asking yc for the folder", { command: `${ycBin} ${args.join(" ")}` })
-  try {
-    const out = await new Promise<string>((resolve, reject) => {
-      execFile(
-        ycBin,
-        args,
-        { timeout: 5_000, env: cleanYcEnv(process.env) },
-        (err, stdout) => (err ? reject(err) : resolve(stdout)),
-      )
-    })
-    const folderId = out.trim()
-    if (folderId) {
-      log.info("folder-id taken from the yc profile", { profile: profile ?? "(active)" })
-      return folderId
-    }
-  } catch (err) {
-    // Profiles without folder-id (pure federation auth) are normal; the
-    // subscriptions API may still discover the folder once a token exists.
-    log.debug("yc did not tell the folder", { command: `${ycBin} ${args.join(" ")}`, error: (err as Error).message })
-  }
-  return undefined
-}
-
 /** The key of the storage of the plugin under which the OAuth sign-in keeps its refresh token. */
 const OAUTH_KEY = "oauth-sign-in"
 
 /**
- * The source of tokens of the OAuth sign-in, made from the options and the
- * storage of the plugin. When an option of the sign-in cannot be used, or
+ * The source of tokens, made from the options and the storage of the
+ * plugin: the OAuth sign-in. When an option of the sign-in cannot be used, or
  * the key of the sign-in cannot be read, the result is a source that says
  * so on every attempt and asks the user for nothing until it is fixed.
  */
@@ -316,12 +275,6 @@ export default Plugin.define({
       .map(([name]) => name)
       .sort()
     if (unknownOptions.length > 0) log.warn("options this version does not read", { options: unknownOptions.join(", ") })
-    // The way to sign in. A value this version does not know is not taken:
-    // the plugin signs in with yc, and the log says why.
-    const auth = chooseAuthMethod(o.authMethod)
-    if (auth.problem !== undefined) log.warn("the option authMethod is not understood; signing in with yc", { error: auth.problem })
-    const effectiveAuthMethod = auth.method
-    log.info("the way to sign in is chosen", { method: effectiveAuthMethod })
     // A new start of OpenCode begins the count of the browser sign-ins
     // again. The record of the count keeps the process that made it: one of
     // another process belongs to a start that is over.
@@ -329,30 +282,18 @@ export default Plugin.define({
     if (failedSignIn !== undefined && failedSignIn.pid !== process.pid) await ctx.storage.remove(FAILED_SIGN_IN_KEY)
     // The previous version kept what the subscriptions answered apart from the token; it is part of the record of the token now.
     await ctx.storage.remove(OLD_ACCOUNT_KEY).catch(() => {})
-    // No `--profile` arg unless the option is set: yc then uses its own
-    // active profile instead of a fabricated "default".
-    const profile = o.profile
     const providerID = Provider.ID.make(providerIdOf(o))
     const baseURL = o.baseURL ?? DEFAULT_BASE_URL
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
-    const ycBin = o.ycBin ?? "yc"
-    // The source of tokens of the OAuth sign-in is made only when the option
-    // asks for it: the key of the sign-in is not made otherwise.
-    const oauth = effectiveAuthMethod === "oauth" ? await oauthSourceFromOptions(o, ctx.storage, log) : undefined
 
-    // The folder comes from the option, the `yc` profile or the subscriptions
-    // API. `yc` may take seconds, and the provider must not wait for it: the
-    // provider is registered now and re-registered once `yc` has answered.
+    // The folder comes from the option or from the subscriptions API. The
+    // provider is registered without waiting for the sign-in that finds
+    // the folder, and re-registered once the round has it.
     let folderId = o.folderId
     /** Where the folder came from, for the `/yc-debug` window. */
-    let folderSource: "option" | "yc" | "subscriptions" | undefined = o.folderId ? "option" : undefined
+    let folderSource: "option" | "subscriptions" | undefined = o.folderId ? "option" : undefined
     /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
     let selectedSubscription: Readonly<Record<string, string>> | undefined
-    // With the OAuth sign-in `yc` is not asked: the folder comes from an option or from the subscriptions.
-    const folderFromYc = o.folderId || oauth !== undefined ? undefined : resolveFolderId(log, o, profile, ycBin)
-    /** What the profile of `yc` named, once it answered: the folder is known without the account of the token then. */
-    let profileFolder: string | undefined
-    if (folderFromYc !== undefined) void folderFromYc.then((folder) => (profileFolder = folder), () => {})
 
     const subscriptionsEndpoint = `${baseURL.replace(/\/+$/, "")}/subscriptions`
     // Yandex Cloud is asked for the names of the folder and of its cloud; only the window of `/yc-debug` shows them.
@@ -363,9 +304,9 @@ export default Plugin.define({
     const resourceManager = yandexCloud === undefined ? undefined : createResourceManager(yandexCloud, log)
 
     // ---- RPC contract: auth events for the TUI part ----
-    /** True once the first round is over: the folder is looked for in the
-     * profile of `yc` and then in the subscriptions, so before that "no
-     * folder" does not mean "not found". */
+    /** True once the first round is over: the folder is found by it (the
+     * sign-in takes it from the subscriptions), so before that "no folder"
+     * does not mean "not found". */
     let firstRoundDone = false
     /**
      * The check of the shared sign-in that runs now, up to the state of the
@@ -407,11 +348,10 @@ export default Plugin.define({
     }
     /**
      * The stage of the window of the sign-in as the storage holds it (see
-     * `src/signin-stage.ts`). A record of another way of signing in belongs
-     * to another plugin, and no record is the closed window.
+     * `src/signin-stage.ts`). A record of the version that signed in through
+     * `yc` is not this sign-in's, and no record is the closed window.
      */
-    const readStage = async (): Promise<SignInStage> =>
-      readSignInStage(await ctx.storage.get(SIGN_IN_WINDOW_KEY), effectiveAuthMethod) ?? { stage: "closed", method: effectiveAuthMethod }
+    const readStage = async (): Promise<SignInStage> => readSignInStage(await ctx.storage.get(SIGN_IN_WINDOW_KEY)) ?? { stage: "closed" }
     /**
      * What happened to the sign-in (`step`) is applied to the stage the
      * storage holds now, and a change is told to every window of OpenCode
@@ -420,7 +360,6 @@ export default Plugin.define({
     /** What the log says of a stage of the window of the sign-in. */
     const stageFields = (stage: SignInStage) => ({
       stage: stage.stage,
-      method: stage.method,
       ...(stage.stage === "browser" ? { timeoutMs: stage.timeoutMs } : {}),
       ...(stage.stage === "closed" && stage.cancelled === true ? { cancelled: true } : {}),
     })
@@ -464,7 +403,7 @@ export default Plugin.define({
           const stage = await readStage()
           if (!waitedFor(stage)) return
           log.info("the window of the sign-in was left open by a sign-in that is over: the window is closed", stageFields(stage))
-          await applyStep({ kind: "closed", method: effectiveAuthMethod })
+          await applyStep({ kind: "closed" })
         })
         .catch((err: Error) => {
           log.warn("the window of the sign-in left open by a sign-in that is over was not closed", { error: err.message })
@@ -475,7 +414,7 @@ export default Plugin.define({
         await pendingCheck
         const s = manager.status()
         // The id of the provider goes with the state: the interface part is not told the options of the plugin.
-        return withoutEmpty({ state: manager.phase(), method: effectiveAuthMethod, expiresAt: s.expiresAt, providerID })
+        return withoutEmpty({ state: manager.phase(), expiresAt: s.expiresAt, providerID })
       },
       /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. A window left open by a sign-in that is over is closed first. */
       stage: async () => {
@@ -488,7 +427,7 @@ export default Plugin.define({
        * whose browser is open for the sign-in learns of it and cancels the
        * sign-in: the method may be answered by any copy of the plugin.
        */
-      close: async () => applyStep({ kind: "closed", method: effectiveAuthMethod }),
+      close: async () => applyStep({ kind: "closed" }),
       /**
        * The actions of the commands of the server (`/yc-auth`, `/yc-signout`)
        * for the command palette of the terminal: the interface part asks for
@@ -526,7 +465,7 @@ export default Plugin.define({
           options: Object.fromEntries(Object.entries(o).filter(([name, value]) => value !== undefined && OPTION_NAMES.includes(name as never))),
           ...(unknownOptions.length > 0 ? { unknownOptions } : {}),
           // The folder is the one thing here that is not an option: the plugin
-          // finds it in the profile of `yc` or in the subscriptions.
+          // finds it in the subscriptions.
           subscription: {
             folder:
               folderId === undefined || folderSource === undefined
@@ -534,6 +473,7 @@ export default Plugin.define({
                 : { id: folderId, source: folderSource, ...(names.folderName !== undefined ? { name: names.folderName } : {}) },
             ...(cloudId !== undefined ? { cloudId } : {}),
             ...(names.cloudName !== undefined ? { cloudName: names.cloudName } : {}),
+            // Before the first round is over the folder may still be found by it: the sign-in takes it from the subscriptions.
             ...(folderId === undefined && !firstRoundDone ? { folderPending: true } : {}),
             ...(selectedSubscription !== undefined ? { selected: selectedSubscription } : {}),
           },
@@ -544,13 +484,11 @@ export default Plugin.define({
             ...(token !== undefined ? { preview: redact(token) } : {}),
             // Why there is no sign-in: the reason of the last attempt that failed.
             ...(failure !== undefined ? { error: failure.reason } : {}),
-            method: effectiveAuthMethod,
             // The stage of the window of the sign-in is read from the storage here, as at every event: it is shared by every window of OpenCode.
             window: (await readStage()).stage,
             browserSignIns,
-            // What the OAuth sign-in keeps; `yc` has nothing of the kind.
-            // What the OAuth sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
-            ...(oauth === undefined ? {} : withoutEmpty(await manager.details())),
+            // What the sign-in keeps is read from the storage here, as at every attempt: the source keeps no memory of it.
+            ...withoutEmpty(await manager.details()),
           },
           models: {
             total: configured.length + inventory.models.length,
@@ -578,57 +516,47 @@ export default Plugin.define({
         .catch((err: unknown) => void log.error("report emit failed", { error: String(err) }))
     }
 
-    // Resolves as soon as `yc` opens the browser: waiting for a login is not
-    // the application's business (see the wait for the first listing below).
+    // Resolves as soon as the browser opens for the sign-in: waiting for a
+    // login is not the application's business (see the wait for the first
+    // listing below).
     let announceLogin: (() => void) | undefined
     const browserLogin = new Promise<void>((resolve) => {
       announceLogin = resolve
     })
 
-    // ---- token manager: single-flight refresh around `yc iam create-token` ----
+    // ---- token manager: single-flight refresh of the token ----
     // The transform is replayed synchronously on every reload(); it must read
     // the *current* token from the manager, so after a successful refresh we
     // call ctx.provider.reload() to re-register with the fresh apiKey.
     /**
-     * The token of the storage, when it was made the way this plugin signs
-     * in. A token of `yc` is not a token of the OAuth sign-in, whatever
-     * account made it: the account of the token decides the folder, the
-     * models and the quota, and they must not be mixed. A record without the
-     * way is one of an older version of the plugin, and is not taken either.
-     */
-    const ofThisWay = (state: TokenState | undefined): TokenState | undefined =>
-      state !== undefined && state.method === effectiveAuthMethod ? state : undefined
-    /**
      * Whether the account of the token is what names the folder: no option
-     * `folderId`, and no folder in the profile of `yc` (with the OAuth
-     * sign-in `yc` is not asked). Until the profile has answered it is
-     * assumed: a record is taken only when it is complete for sure. The
-     * option is asked as everywhere in the plugin — by its truth: `null`
-     * and an empty string are a value that is not set.
+     * `folderId`. The option is asked as everywhere in the plugin — by its
+     * truth: `null` and an empty string are a value that is not set.
      */
-    const accountNeeded = () => !o.folderId && profileFolder === undefined
-    const stored = (await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined
-    if (stored !== undefined && ofThisWay(stored) === undefined) {
-      log.info("the saved token was made another way and is not taken", { saved: stored.method ?? "unknown", method: effectiveAuthMethod })
-    }
+    const accountNeeded = !o.folderId
     /**
-     * The record of the token as the storage holds it now, with the way of
-     * this plugin. A sign-in is a token and its account: a record without
-     * the account, from where the account is what names the folder, is the
+     * The record of the token as the storage holds it, when it is one to
+     * work with. A sign-in is a token and its account: a record without the
+     * account, from where the account is what names the folder, is the
      * record of an older version, and is not taken — the plugin signs in
-     * anew, quietly while `yc` has a session. The plugin keeps no memory of
-     * the record: the token in memory is the one of the manager (`held()`),
-     * which reads the storage at every attempt and at every `sync()`.
+     * anew. The plugin keeps no memory of the record: the token in memory is
+     * the one of the manager (`held()`), which reads the storage at every
+     * attempt and at every `sync()`.
      */
-    const incomplete = (state: TokenState) => state.account === undefined && accountNeeded()
-    const readStored = async () => {
-      const state = ofThisWay((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)
-      if (state !== undefined && incomplete(state)) {
+    const usable = (saved: (TokenState & StoredWay) | undefined): TokenState | undefined => {
+      const state: TokenState | undefined = notOfYc(saved)
+      if (state === undefined) return undefined
+      if (state.account === undefined && accountNeeded) {
         log.info("the saved token has no account of its own and is not taken: the sign-in is made anew")
         return undefined
       }
       return state
     }
+    const savedToken = (await ctx.storage.get(STORAGE_KEY)) as (TokenState & StoredWay) | undefined
+    if (savedToken?.method === "yc") log.info("the saved token was made by the version that signed in through yc, and is not taken")
+    const stored = usable(savedToken)
+    /** The record of the token as the storage holds it now. */
+    const readStored = async () => usable((await ctx.storage.get(STORAGE_KEY)) as (TokenState & StoredWay) | undefined)
     /**
      * Tells the other copies of the plugin that the shared sign-in changed;
      * each of them reads the storage by itself. The copies that did not get
@@ -639,22 +567,23 @@ export default Plugin.define({
         .emit("yandex-auth.changed", {} as never)
         .catch((err: Error) => void log.debug("the other copies of the plugin were not told of the changed sign-in", { error: err.message }))
     /**
-     * The marks the copies of the plugin leave each other in the storage,
-     * with the way of this plugin. The one place that reads them: the token
-     * manager through its host (`marks`), and the report of the `debug`
-     * method for the count of the browser sign-ins.
+     * The marks the copies of the plugin leave each other in the storage.
+     * The one place that reads them: the token manager through its host
+     * (`marks`), and the report of the `debug` method for the count of the
+     * browser sign-ins.
      */
     const readMarks = async () => {
-      const [signedOut, failed, window] = await Promise.all([
-        ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
-        ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
+      const [savedOut, savedFailed, window] = await Promise.all([
+        ctx.storage.get(SIGN_OUT_KEY) as Promise<(Mark & StoredWay) | undefined>,
+        ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<(FailedSignInMark & StoredWay) | undefined>,
         ctx.storage.get(SIGN_IN_WINDOW_KEY),
       ])
-      const own = ownMark(failed, effectiveAuthMethod)
+      const signedOut = notOfYc(savedOut)
+      const own = notOfYc(savedFailed)
       // The stage of the window of the sign-in, for the copy whose browser is open for it.
-      const stage = readSignInStage(window, effectiveAuthMethod)
+      const stage = readSignInStage(window)
       return {
-        ...(ownMark(signedOut, effectiveAuthMethod) !== undefined ? { signedOutAt: signedOut!.at } : {}),
+        ...(signedOut !== undefined ? { signedOutAt: signedOut.at } : {}),
         ...(own !== undefined
           ? {
               failedAttempt: {
@@ -671,26 +600,23 @@ export default Plugin.define({
     }
     const manager = new TokenManager(
       {
-        // With the OAuth sign-in the source is given and `yc` is not used.
-        ...(oauth === undefined ? { profile, ycBin, quietTimeoutMs: o.quietTimeoutMs } : { source: oauth }),
+        source: await oauthSourceFromOptions(o, ctx.storage, log),
         interactiveTimeoutMs: o.interactiveTimeoutMs,
         tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
         safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
         // The manager knows the saved token from the start, not from the first
         // refresh: the state of the token must be right meanwhile. Whether
         // the record is one to work with — it has the account of the token
-        // where the account names the folder — is for the first refresh to
-        // say: it reads the storage once the profile of `yc` has answered
-        // (`readStored`), and signs in anew when the record is incomplete.
-        initial: ofThisWay(stored),
+        // the account names the folder — is known from the start (`stored`),
+        // and the first refresh signs in anew when the record is not one.
+        initial: stored,
         autologin: o.autologin,
       },
       {
         load: readStored,
         save: async (state) => {
           // One record for the sign-in: the token and the account of it, written together under the lock of the refresh, or not at all.
-          const record: TokenState = { ...state, method: effectiveAuthMethod }
-          await ctx.storage.set(STORAGE_KEY, record as unknown as Parameters<typeof ctx.storage.set>[1])
+          await ctx.storage.set(STORAGE_KEY, state as unknown as Parameters<typeof ctx.storage.set>[1])
           // A sign-in ends the sign-out, and the sign-ins that ended without
           // one before it are of no use to the other windows any more.
           await ctx.storage.remove(SIGN_OUT_KEY)
@@ -702,7 +628,7 @@ export default Plugin.define({
           // before the token is forgotten: a window that reads the storage in
           // between sees the mark, and never a storage without a token and
           // without the mark, in which it would ask for a sign-in.
-          await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now(), method: effectiveAuthMethod } as unknown as Parameters<typeof ctx.storage.set>[1])
+          await ctx.storage.set(SIGN_OUT_KEY, { at: Date.now() } satisfies Mark as unknown as Parameters<typeof ctx.storage.set>[1])
           await ctx.storage.remove(STORAGE_KEY)
           // The sign-out begins the count of the browser sign-ins again, like a sign-in does.
           await ctx.storage.remove(FAILED_SIGN_IN_KEY)
@@ -712,7 +638,7 @@ export default Plugin.define({
         attemptFailed: async (browser, cancelled, step) => {
           // The count is read and written in one place: the caller holds the
           // refresh lock, so no other copy writes the record meanwhile.
-          const own = ownMark((await ctx.storage.get(FAILED_SIGN_IN_KEY)) as FailedSignInMark | undefined, effectiveAuthMethod)
+          const own = notOfYc((await ctx.storage.get(FAILED_SIGN_IN_KEY)) as (FailedSignInMark & StoredWay) | undefined)
           const browserSignIns = (own?.browserSignIns ?? 0) + (browser ? 1 : 0)
           await ctx.storage.set(FAILED_SIGN_IN_KEY, {
             at: Date.now(),
@@ -721,8 +647,7 @@ export default Plugin.define({
             ...(step !== undefined ? { step } : {}),
             browserSignIns,
             pid: process.pid,
-            method: effectiveAuthMethod,
-          } as unknown as Parameters<typeof ctx.storage.set>[1])
+          } satisfies FailedSignInMark as unknown as Parameters<typeof ctx.storage.set>[1])
           void announceChanged()
           return browserSignIns
         },
@@ -732,15 +657,8 @@ export default Plugin.define({
         },
         stageSeen: () => announceStage("the window of the sign-in changed its stage in another server of OpenCode"),
         account: async (token, signal) => {
-          // The folder is known without the account: the option, or the profile of `yc` once it has answered.
+          // The folder is known without the account: the option names it.
           if (o.folderId) return undefined
-          if (folderFromYc !== undefined) {
-            const fromYc = await folderFromYc
-            if (fromYc !== undefined) {
-              if (folderId !== fromYc) adoptFolder(fromYc, "yc")
-              return undefined
-            }
-          }
           const final = (detail: string) => new TokenSourceError(`Yandex AI Studio: ${detail}. ${NO_FOLDER_ADVICE}`, false, detail)
           let subs: readonly UserSubscription[]
           try {
@@ -774,15 +692,12 @@ export default Plugin.define({
             // Public auth.stage / auth.succeeded / auth.failed events.
             // The contract (`additionalProperties: false`) allows only the
             // event's own fields, so the lifecycle discriminator is not sent.
-            // A field without a value is not sent either: without the option
-            // `profile` it is `undefined`, and the contract wants a string.
-            // OpenCode rejects such an event whole, and the interface part
-            // would never learn that the browser is waiting or that the
-            // sign-in failed.
+            // A field without a value is not sent either: OpenCode rejects
+            // such an event whole, and the interface part would never learn
+            // that the browser is waiting or that the sign-in failed.
             log.debug("event emitted to the interface part", { event: event.type })
             const { type: name, ...rest } = event
             const payload = withoutEmpty(rest)
-            const method = effectiveAuthMethod
             // The window of the sign-in follows the stage in the storage
             // (see `src/signin-stage.ts`): the stage is written before the
             // event that tells of the same moment, so every window shows
@@ -790,33 +705,28 @@ export default Plugin.define({
             if (name === "auth.waiting") {
               announceLogin?.()
               // Not an event of the contract: the window of the sign-in follows the stage, which is announced instead.
-              await applyStep({
-                kind: "browser",
-                method,
-                timeoutMs: event.timeoutMs,
-                ...(event.profile !== undefined ? { profile: event.profile } : {}),
-              })
+              await applyStep({ kind: "browser", timeoutMs: event.timeoutMs })
               return
             }
             if (name === "account.waiting") {
-              await applyStep({ kind: "account", method })
+              await applyStep({ kind: "account" })
               return
             }
             if (name === "account.retry") {
               // The window opens with the reason where it was closed: the request is asked again until the user closes it.
-              await applyStep({ kind: "retry", method, reason: event.reason })
+              await applyStep({ kind: "retry", reason: event.reason })
               return
             }
             if (name === "auth.succeeded") {
-              await applyStep({ kind: "done", method })
+              await applyStep({ kind: "done" })
             } else if (name === "auth.failed") {
               // A failure that leaves a token that can be used (a quiet
               // refresh that failed) is no failure for the window: there is
               // a sign-in.
               await applyStep(
                 event.cancelled || manager.isValid()
-                  ? { kind: "done", method }
-                  : { kind: "failed", method, reason: event.reason, timedOut: event.timedOut, cancelled: false },
+                  ? { kind: "done" }
+                  : { kind: "failed", reason: event.reason, timedOut: event.timedOut, cancelled: false },
               )
             }
             await rpc.events.emit(
@@ -957,7 +867,7 @@ export default Plugin.define({
      * for another folder has ids of that folder and is dropped, unless it is
      * kept for a while (`listKept`).
      */
-    const adoptFolder = (next: string | undefined, source: "yc" | "subscriptions" = "yc", keepList = false) => {
+    const adoptFolder = (next: string | undefined, keepList = false) => {
       if (folderId === next) return
       // The sessions go after the folder when the models were of another
       // folder: the working one, or the one of the saved list (a copy that
@@ -965,7 +875,7 @@ export default Plugin.define({
       const before = folderId ?? inventory.folder
       if (before !== undefined && next !== undefined && before !== next) sessionsFollow = true
       folderId = next
-      folderSource = next === undefined ? undefined : source
+      folderSource = next === undefined ? undefined : "subscriptions"
       listKept = keepList && next === undefined
       if (!listKept && inventory.folder !== undefined && inventory.folder !== next) dropInventory()
     }
@@ -974,12 +884,11 @@ export default Plugin.define({
      * forgotten — the folder of the subscriptions and the quota. The list of
      * the models of that folder stays offered until the next sign-in (see
      * `listKept`): without a token it cannot be used. The folder of an
-     * option or of the profile of `yc` stays: that is the choice of the
-     * user, not of the account.
+     * option stays: that is the choice of the user, not of the account.
      */
     const forgetAccount = () => {
       selectedSubscription = undefined
-      if (folderSource === "subscriptions") adoptFolder(undefined, "subscriptions", true)
+      if (folderSource === "subscriptions") adoptFolder(undefined, true)
       forgetUsage()
     }
     /**
@@ -993,7 +902,7 @@ export default Plugin.define({
       const account = manager.account()
       if (account === undefined || o.folderId) return
       selectedSubscription = account.subscription
-      if (folderId !== account.folderId || folderSource !== "subscriptions") adoptFolder(account.folderId, "subscriptions")
+      if (folderId !== account.folderId || folderSource !== "subscriptions") adoptFolder(account.folderId)
     }
     /** The quota of the account is not shown any more, nor is the failure of its request; the next round asks for the one of the token there is then. */
     const forgetUsage = () => {
@@ -1168,8 +1077,8 @@ export default Plugin.define({
         .then(async () => {
           // The sign-in is the token and its account: the folder of the
           // subscriptions is part of the record of the token, and the round
-          // that has the token has the folder. An option `folderId` or the
-          // profile of `yc` names the folder without the account.
+          // that has the token has the folder. An option `folderId` names
+          // the folder without the account.
           takeTheAccount()
           // The usage is asked for first and is not waited for: the indicator
           // must not depend on how fast the model catalog answers.
@@ -1206,32 +1115,13 @@ export default Plugin.define({
       forgetUsage()
       void kickRefresh()
     }
-    // `yc` gives the folder in the background: the provider is already
-    // registered, and a reload adds the folder to its settings as soon as it is
-    // known. The first round starts after that: the listing needs the folder.
     /**
      * The first round. The manager knows the saved token from the start
-     * (`initial`), so its state is right before the round; a record that
-     * turns out incomplete is not worked with (`readStored`): its token is
-     * given up first, and the round signs in anew. By now the profile of `yc`
-     * has said whether it names a folder.
+     * (`initial`), so its state is right before the round; a record that is
+     * not one to work with (`usable`) was not given to it, and the round
+     * signs in anew.
      */
-    const firstRound = () => {
-      const state = ofThisWay(stored)
-      if (state === undefined || !incomplete(state)) return kickRefresh()
-      manager.forget(state.token)
-      // The provider is told at once that there is no token to work with; the sign-in that follows brings its own.
-      return ctx.provider.reload().then(kickRefresh)
-    }
-    const firstRefresh = folderFromYc
-      ? folderFromYc
-          .then((fromYc) => {
-            const wasKnown = folderId !== undefined
-            adoptFolder(fromYc)
-            return wasKnown || fromYc === undefined ? undefined : ctx.provider.reload()
-          })
-          .then(firstRound)
-      : firstRound()
+    const firstRefresh = kickRefresh()
     const firstRoundOver = () => {
       firstRoundDone = true
     }
@@ -1427,10 +1317,7 @@ export default Plugin.define({
         followTheAccount()
         await ctx.provider.reload()
         return {
-          text:
-            oauth === undefined
-              ? `IAM token refreshed, valid until ${new Date(state.expiresAt).toLocaleString()}`
-              : `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
+          text: `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
           variant: "success",
         }
       } catch (err) {
@@ -1442,13 +1329,7 @@ export default Plugin.define({
         }
         // A reason of the OAuth sign-in starts with the name of the service, and the sentence names it already.
         const reason = (err as Error).message.replace(/^Yandex AI Studio: /, "")
-        return {
-          text:
-            oauth === undefined
-              ? `Could not refresh the IAM token: ${(err as Error).message}`
-              : `Could not sign in to Yandex AI Studio: ${reason}`,
-          variant: "error",
-        }
+        return { text: `Could not sign in to Yandex AI Studio: ${reason}`, variant: "error" }
       }
     }
     const signOutNow = async (): Promise<Report> => {
@@ -1480,7 +1361,7 @@ export default Plugin.define({
     // the plugin (`/yc-debug`, `/yc-usage`) are commands of the interface part
     // alone: a name belongs to one part, or OpenCode lists it twice.
     await ctx.command.transform((editor) => {
-      for (const command of pluginCommands(effectiveAuthMethod)) {
+      for (const command of pluginCommands()) {
         if (command.run.kind !== "action") continue
         const action = actions[command.run.method]
         editor.add({

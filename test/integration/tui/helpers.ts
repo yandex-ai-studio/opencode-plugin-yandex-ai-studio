@@ -16,8 +16,7 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
-import { FAKE_BROWSER, FOLDER, TOKEN, sandbox, startFakeStudio, type ScriptedAnswer } from "../opencode-run/helpers.js"
-import { startFakeOAuth } from "../../helpers/fake-oauth.js"
+import { FOLDER, sandbox, startFakeStudio, type ScriptedAnswer } from "../opencode-run/helpers.js"
 
 export const COLS = 140
 export const ROWS = 40
@@ -169,21 +168,22 @@ const USAGE = "/v1/api/codex/usage"
 export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
 export const DEBUG_DESCRIPTION = "Options, token, models and quota"
 export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
-/** The description of `/yc-auth` with the sign-in through `yc`. */
-export const AUTH_DESCRIPTION = "Refresh the Yandex Cloud IAM token (yc iam create-token)"
+/** The description of `/yc-auth`. */
+export const AUTH_DESCRIPTION = "Sign in to Yandex AI Studio again (the browser)"
 export const DEBUG_TITLE = "Yandex AI Studio: debug"
 /**
- * Options that make the window of `/yc-debug` as long as on a real setup: with
- * the lines of the fixtures its body is twenty-nine rows or more (the path of
- * the fake `yc` wraps on some of them). Every value is the default of the
- * plugin, so nothing but the length of the window changes.
+ * Options that make the window of `/yc-debug` as long as on a real setup:
+ * every option of the plugin set to its default, next to the addresses of
+ * the fake sign-in server the sandbox sets (the lines of the fixtures are
+ * long as well: some of them wrap). Nothing but the length of the window
+ * changes.
  */
 export const MANY_OPTIONS = {
   providerID: "yandex-ai-studio",
   providerName: "Yandex AI Studio",
   modelsCacheMs: 10 * 60 * 1000,
   refreshIntervalMs: 30 * 60 * 1000,
-  quietTimeoutMs: 10_000,
+  interactiveTimeoutMs: 300_000,
   tokenTtlMs: 12 * 60 * 60 * 1000,
   safetyMs: 60 * 60 * 1000,
   autologin: true,
@@ -390,26 +390,26 @@ export async function startSession(screen: Tui, text = "hello"): Promise<void> {
 // ---- the fixture ----
 
 type FakeStudio = ReturnType<typeof startFakeStudio>
-type FakeOAuth = ReturnType<typeof startFakeOAuth>
 type Sandbox = ReturnType<typeof sandbox>
 
 /**
  * What a file of the TUI tests has for each of its tests. A file makes one
  * for its `describe` and gives `prepare` and `close` to its hooks.
  *
- * Every test gets a fake AI Studio, a fake sign-in server of OAuth and a
- * sandbox of its own, and nothing is shared between tests, be they in one
- * file or in files running side by side: the configuration, the data and the
- * home directory of OpenCode, its temporary directory with the lock file of
- * the token refresh, the ports of the fakes and the environment variables
- * are the test's own. The interface a test started is closed by `close`,
- * whatever way it was started.
+ * Every test gets a fake AI Studio and a sandbox of its own (with the fake
+ * sign-in server and the stand-in for the browser that the sandbox starts),
+ * and nothing is shared between tests, be they in one file or in files
+ * running side by side: the configuration, the data and the home directory
+ * of OpenCode, its temporary directory with the lock file of the token
+ * refresh, the ports of the fakes and the environment variables are the
+ * test's own. The interface a test started is closed by `close`, whatever
+ * way it was started.
  */
 export interface Fixture {
   /** The fake AI Studio of the current test; `requests` are those the plugin made. */
   readonly studio: FakeStudio
-  /** The fake sign-in server of OAuth of the current test; `requests` are those the plugin made. */
-  readonly oauth: FakeOAuth
+  /** The fake sign-in server of the current test, started by its sandbox; `requests` are those the plugin made. */
+  readonly oauth: Sandbox["signIn"]
   /** The sandbox of the current test: the configuration and the data of OpenCode of this test alone. */
   readonly box: Sandbox
   /** For `beforeEach`: the fakes and the sandbox of the next test. */
@@ -417,11 +417,12 @@ export interface Fixture {
   /** For `afterEach`: closes the interface the test started, then the fakes and the sandbox. */
   close(): Promise<void>
   /**
-   * Starts the interface with the plugin signed in through the fake `yc` and
-   * waits for the home screen. `usage` replaces the answer about the quota,
-   * `pluginOptions` and `size` go to the plugin and to the terminal, and
-   * `script` holds the answers the fake Resource Manager gives before its
-   * fixtures (see `startFakeStudio`).
+   * Starts the interface with the plugin signed in and waits for the home
+   * screen: the browser is the stand-in of the sandbox, and it signs in at
+   * once. `usage` replaces the answer about the quota, `pluginOptions` and
+   * `size` go to the plugin and to the terminal, and `script` holds the
+   * answers the fake Resource Manager gives before its fixtures (see
+   * `startFakeStudio`).
    */
   openTui(
     usage?: Record<string, unknown>,
@@ -430,10 +431,10 @@ export interface Fixture {
     script?: Record<string, ScriptedAnswer[]>,
   ): Promise<Tui>
   /**
-   * Starts the interface with the OAuth sign-in and waits for the home
-   * screen: the fake sign-in server and the API of IAM are a fake on
-   * 127.0.0.1, and the browser is the stand-in started through `BROWSER`.
-   * `browser` says what the stand-in does, `options` are options of the plugin.
+   * Starts the interface with the sign-in pointed at the fake sign-in
+   * server of the sandbox and waits for the home screen: the browser is the
+   * stand-in started through `BROWSER`. `browser` says what the stand-in
+   * does, `options` are options of the plugin.
    */
   open(browser?: Record<string, string>, options?: Record<string, unknown>): Promise<Tui>
   /**
@@ -444,9 +445,18 @@ export interface Fixture {
   start(env: Record<string, string | undefined>, size?: Size): Tui
 }
 
+/**
+ * The token the plugin of the test signed in with: the one its requests to
+ * AI Studio carry. Throws when no request with a token was made yet.
+ */
+export function accessToken(fx: Fixture): string {
+  const authorization = fx.studio.requests.find((request) => request.headers.authorization !== undefined)?.headers.authorization
+  if (authorization === undefined) throw new Error("the plugin made no request with a token yet")
+  return authorization.replace(/^Bearer /, "")
+}
+
 export function fixture(): Fixture {
   let studio: FakeStudio
-  let oauth: FakeOAuth
   let box: Sandbox
   let tui: Tui | undefined
   /** Starts the interface and waits for the home screen: the home screen with its status line means the interface is up. */
@@ -455,25 +465,26 @@ export function fixture(): Fixture {
     await tui.waitFor("ctrl+p commands")
     return tui
   }
+  /** The options of the plugin of a test: the fake AI Studio, the fake Yandex Cloud and the fake sign-in server of the sandbox. */
+  const pointedAtFakes = (options: Record<string, unknown>) =>
+    box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...options })
   return {
     get studio() {
       return studio
     },
     get oauth() {
-      return oauth
+      return box.signIn
     },
     get box() {
       return box
     },
     prepare: () => {
       studio = startFakeStudio()
-      oauth = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"] })
       box = sandbox()
     },
     close: async () => {
       await tui?.close()
       tui = undefined
-      oauth.close()
       studio.close()
       box.cleanup()
     },
@@ -482,24 +493,13 @@ export function fixture(): Fixture {
         studio.close()
         studio = startFakeStudio(script, usage === undefined ? {} : { [USAGE]: () => Response.json(usage) })
       }
-      // Yandex Cloud is the fake server as well: an opening of `/yc-debug` asks it for the names of the folder and of its cloud.
-      box.setOptions({ baseURL: studio.baseURL, yandexCloudEndpoint: studio.cloudEndpoint, folderId: FOLDER, ...pluginOptions })
-      return startAtHome({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(box.dir, "yc.log") }, size)
+      pointedAtFakes(pluginOptions)
+      return startAtHome({}, size)
     },
     open: async (browser = {}, options = {}) => {
-      box.setOptions({
-        baseURL: studio.baseURL,
-        // The names of the folder and of its cloud are asked of the fake Yandex Cloud, with the token of this sign-in.
-        yandexCloudEndpoint: studio.cloudEndpoint,
-        folderId: FOLDER,
-        authMethod: "oauth",
-        oauthBaseURL: oauth.issuer,
-        iamBaseURL: oauth.iamBaseURL,
-        // The system chooses a port: the real one (1455) may be taken on the machine that runs the tests.
-        oauthCallbackPort: 0,
-        ...options,
-      })
-      return startAtHome({ BROWSER: FAKE_BROWSER, ...browser })
+      // The names of the folder and of its cloud are asked of the fake Yandex Cloud, with the token of this sign-in.
+      pointedAtFakes(options)
+      return startAtHome(browser)
     },
     start: (env, size = {}) => {
       tui = startTui(box.env(env), box.dir, size)

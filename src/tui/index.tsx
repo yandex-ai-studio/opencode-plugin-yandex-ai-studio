@@ -24,7 +24,8 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
 /**
  * TUI part: surfaces the plugin auth lifecycle and subscription usage.
  *
- * - OS notification when `yc` opens the browser (you might be in another window)
+ * - OS notification when the browser opens for the sign-in (you might be in
+ *   another window)
  * - the window of the sign-in (`signin.tsx`): it follows the stage the server
  *   part keeps in the storage of the plugin, so it is the same in every
  *   window of OpenCode. While the browser is open it says what is waited for,
@@ -80,16 +81,6 @@ export default Plugin.define({
      * no toast: the copy of the plugin that answers reports what happened.
      */
     /**
-     * The way the plugin signs in, as the server part reports it (the
-     * `method` of the answer of `status`). The commands of the palette
-     * depend on it: the sign-out exists with the OAuth sign-in alone, and the
-     * description of the sign-in says what it does. The options of the plugin
-     * do not reach the interface part (see `providerID` below), so this is
-     * where the interface part learns the way — until the answer comes, the
-     * default one.
-     */
-    const [method, setMethod] = createSignal<"yc" | "oauth">("yc")
-    /**
      * The id the plugin registered its provider under, as the server part
      * reports it (the `providerID` of the answer of `status`). It is what
      * tells a model of the plugin from a model of another provider
@@ -106,11 +97,10 @@ export default Plugin.define({
      */
     const [providerID, setProviderID] = createSignal<string>(DEFAULT_PROVIDER_ID)
     const refreshStatus = (quiet = false) =>
-      server.call<{ state: string; method?: "yc" | "oauth"; providerID?: string }>("status", {}, { alive: () => alive }).then((attempt) => {
+      server.call<{ state: string; providerID?: string }>("status", {}, { alive: () => alive }).then((attempt) => {
         if (attempt.ok && attempt.value && alive) {
-          if (attempt.value.method !== undefined) setMethod(attempt.value.method)
           if (attempt.value.providerID !== undefined) setProviderID(attempt.value.providerID)
-          applyState(attempt.value.state, attempt.value, quiet)
+          applyState(attempt.value.state, quiet)
         }
       })
 
@@ -181,7 +171,7 @@ export default Plugin.define({
     let told: NoSignIn | undefined
     /** How many toasts of the event `auth.failed` have not been matched to a state report yet. */
     let toldByEvents = 0
-    const applyState = (state: string, status: { method?: "yc" | "oauth" } = {}, quiet = false) => {
+    const applyState = (state: string, quiet = false) => {
       const next = state === "signed-out" || state === "failed" ? state : undefined
       setNoSignIn(next)
       if (next === undefined) {
@@ -221,13 +211,10 @@ export default Plugin.define({
       if (next.stage === "browser" && stage()?.stage !== "browser") {
         context.ui.toast.show({
           title: "Yandex AI Studio",
-          message: authWaitingMessage(next.profile, next.timeoutMs, next.method),
+          message: authWaitingMessage(next.timeoutMs),
           variant: "warning",
         })
-        notify(
-          "OpenCode is waiting for a sign-in to Yandex Cloud",
-          next.method === "oauth" ? "A browser is open for you to sign in to Yandex AI Studio" : "yc opened a browser for you to log in",
-        )
+        notify("OpenCode is waiting for a sign-in to Yandex AI Studio", "A browser is open for you to sign in to Yandex AI Studio")
       }
       applyStage(next)
     })
@@ -242,11 +229,11 @@ export default Plugin.define({
      */
     let outcomeTold = 0
     const stopSucceeded = server.events.on("auth.succeeded", (event) => {
-      const data = event.data as { expiresAt: number; method?: "yc" | "oauth" }
+      const data = event.data as { expiresAt: number }
       outcomeTold++
       context.ui.toast.show({
         title: "Yandex AI Studio",
-        message: authSucceededMessage(data.expiresAt, data.method ?? "yc"),
+        message: authSucceededMessage(data.expiresAt),
         variant: "success",
         duration: 3000,
       })
@@ -255,7 +242,7 @@ export default Plugin.define({
     })
 
     const stopFailed = server.events.on("auth.failed", (event) => {
-      const data = event.data as { reason: string; timedOut: boolean; cancelled: boolean; method?: "yc" | "oauth" }
+      const data = event.data as { reason: string; timedOut: boolean; cancelled: boolean }
       toldByEvents++
       // The attempt is over: the stage of the window is asked for anew (see `refreshStage`).
       void refreshStage()
@@ -276,11 +263,7 @@ export default Plugin.define({
         })
       }
       if (data.timedOut) {
-        // The OAuth sign-in is no token of the CLI: the title speaks of the sign-in.
-        notify(
-          data.method === "oauth" ? "Could not sign in to Yandex AI Studio" : "Could not refresh the YC token",
-          "The browser sign-in was not completed in time",
-        )
+        notify("Could not sign in to Yandex AI Studio", "The browser sign-in was not completed in time")
       }
       void refreshStatus()
     })
@@ -475,9 +458,7 @@ export default Plugin.define({
 
     // The commands of the plugin are declared once (`src/commands.ts`), and
     // each serves the places that are its own. The host builds the layer from
-    // what this function reads, and builds it again when that changes: the
-    // sign-out appears in the palette once the server part says the plugin
-    // signs in with OAuth.
+    // what this function reads.
     // - Every command is in the command palette (Ctrl+P). A window is opened
     //   here; an action is asked of the server part (`askAction`), so the
     //   palette needs no session: given as a command of the server, the same
@@ -546,7 +527,7 @@ export default Plugin.define({
     }
     context.keymap.layer(() => ({
       mode: "global",
-      commands: pluginCommands(method()).flatMap((command) => {
+      commands: pluginCommands().flatMap((command) => {
         const named = {
           id: command.id,
           title: command.title,

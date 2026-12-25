@@ -14,34 +14,20 @@ export interface UsagePercentages {
   readonly secondaryPercent: number
 }
 
-/**
- * The browser is open for the sign-in and the plugin waits: who is signing
- * in (`yc` with its profile, or the OAuth sign-in) and for how long.
- */
 /** The time in minutes, or in seconds when there is less than a minute: for a sign-in that may take 30 seconds. */
 function waitingTime(timeoutMs: number): string {
   return timeoutMs < 60_000 ? `${Math.round(timeoutMs / 1_000)} s` : `${Math.round(timeoutMs / 60_000)} min`
 }
 
-export function authWaitingMessage(profile: string | undefined, timeoutMs: number, method: "yc" | "oauth" = "yc"): string {
+/** The browser is open for the sign-in and the plugin waits: for how long. */
+export function authWaitingMessage(timeoutMs: number): string {
   const minutes = Math.round(timeoutMs / 60_000)
-  if (method === "oauth") return `Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to ${minutes} min.`
-  const whom = profile ? `profile "${profile}"` : "the default profile"
-  return `Sign in to Yandex Cloud (${whom}): a browser is open for you to log in. Waiting up to ${minutes} min.`
+  return `Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to ${minutes} min.`
 }
 
-/**
- * The sign-in succeeded; valid until the given time of day. The OAuth
- * sign-in is a sign-in to Yandex AI Studio, not a token of the CLI of Yandex Cloud.
- */
-export function authSucceededMessage(
-  expiresAt: number,
-  method: "yc" | "oauth" = "yc",
-  timeOfDay = new Date(expiresAt).toLocaleTimeString(),
-): string {
-  return method === "oauth"
-    ? `Signed in to Yandex AI Studio (the token is valid until ${timeOfDay})`
-    : `IAM token refreshed (valid until ${timeOfDay})`
+/** The sign-in succeeded; valid until the given time of day. */
+export function authSucceededMessage(expiresAt: number, timeOfDay = new Date(expiresAt).toLocaleTimeString()): string {
+  return `Signed in to Yandex AI Studio (the token is valid until ${timeOfDay})`
 }
 
 export function limitReachedMessage(usage: UsagePercentages): string {
@@ -67,9 +53,8 @@ export function signInWindowLines(stage: SignInStage | undefined): readonly Sign
       return []
     case "browser":
       return [
-        { text: stage.method === "oauth" ? SIGN_IN_WINDOW.leadOauth : SIGN_IN_WINDOW.lead, tone: "base" },
+        { text: SIGN_IN_WINDOW.lead, tone: "base" },
         { text: SIGN_IN_WINDOW.waiting(stage.timeoutMs), tone: "muted" },
-        ...(stage.profile !== undefined ? [{ text: SIGN_IN_WINDOW.profile(stage.profile), tone: "muted" as const }] : []),
       ]
     case "account":
       return [
@@ -95,13 +80,10 @@ export function signInWindowLines(stage: SignInStage | undefined): readonly Sign
  */
 export const SIGN_IN_WINDOW = {
   title: "Yandex AI Studio: sign-in",
-  lead: "yc opened a browser for you to sign in to Yandex Cloud.",
-  /** The same for the OAuth sign-in: the plugin opened the browser itself. */
-  leadOauth: "A browser is open for you to sign in to Yandex AI Studio.",
+  lead: "A browser is open for you to sign in to Yandex AI Studio.",
   /** How long OpenCode waits, and what closing the window does. */
   waiting: (timeoutMs: number) =>
     `Finish the sign-in in the browser. OpenCode waits up to ${waitingTime(timeoutMs)}; closing this window cancels the sign-in.`,
-  profile: (profile: string) => `Profile: ${profile}`,
   /** The token is there, and the folder of its account is looked for; closing the window is the way to stop waiting for it. */
   account: "The sign-in is done. The account is being loaded: the subscriptions are asked for the folder.",
   cancels: "Closing this window cancels the sign-in. Without the folder Yandex AI Studio has no models.",
@@ -233,7 +215,7 @@ const TOKEN_STATE: Record<string, { text: string; feedback: Feedback }> = {
   failed: { text: "failed", feedback: "error" },
 }
 const TOKEN_STATE_DEFAULT = { text: "unknown", feedback: "warning" as Feedback }
-const FOLDER_SOURCE: Record<string, string> = { option: "from the options", yc: "from the yc profile", subscriptions: "from the subscription" }
+const FOLDER_SOURCE: Record<string, string> = { option: "from the options", subscriptions: "from the subscription" }
 /** How the fields of a subscription are named in the window; a field that is not listed keeps the name of the API. */
 const SUBSCRIPTION_FIELD: Record<string, string> = {
   id: "Subscription ID",
@@ -264,7 +246,7 @@ const SIGN_IN_WINDOW_STAGE: Record<SignInStageName, { text: string; feedback?: F
   retry: { text: "open: a request for the account is asked again", feedback: "warning" },
   error: { text: "open: the reason of a failure is shown", feedback: "error" },
 }
-/** What the OAuth sign-in keeps between its attempts; `yc` has nothing of the kind. */
+/** What the sign-in keeps between its attempts. */
 const oauthLines = (token: DebugReport["token"], now: number): WindowLine[] => [
   ...(token.refresh !== undefined ? [row("Refresh token", REFRESH_TOKEN[token.refresh]?.text ?? "unknown", REFRESH_TOKEN[token.refresh]?.feedback)] : []),
   ...(token.refreshedAt !== undefined ? [row("Last refresh", agoText(token.refreshedAt, now))] : []),
@@ -356,7 +338,7 @@ export function debugLines(report: DebugReport, now = Date.now(), visibility?: V
       ? [row("Ignored", `options this version does not read: ${report.unknownOptions.join(", ")}`, "warning")]
       : []),
     heading("Subscription Info"),
-    // The plugin takes the folder from an option, from the profile of `yc` or from the subscriptions.
+    // The plugin takes the folder from an option or from the subscriptions.
     ...(folder !== null
       ? [
           row("Folder", folder.id),
@@ -383,13 +365,13 @@ export function debugLines(report: DebugReport, now = Date.now(), visibility?: V
         ]),
     heading("Token"),
     row("State", state.text, state.feedback),
-    // Why there is no sign-in, whole: the output of `yc` may be several lines, kept here as one.
+    // Why there is no sign-in, whole: the reason may be several lines, kept here as one.
     ...(token.error !== undefined ? [row("Error", token.error.replace(/\s+/g, " ").trim(), "error")] : []),
     // The stage of the window of the sign-in, as the storage of the plugin holds it: the same in every window of OpenCode.
     ...(token.window !== undefined ? [row("Sign-in window", SIGN_IN_WINDOW_STAGE[token.window]?.text ?? "unknown", SIGN_IN_WINDOW_STAGE[token.window]?.feedback)] : []),
     ...(token.expiresAt !== undefined ? [row("Valid until", timeText(token.expiresAt))] : []),
     ...(token.preview !== undefined ? [row("Token", token.preview)] : []),
-    ...(token.method === "oauth" ? oauthLines(token, now) : []),
+    ...oauthLines(token, now),
     // The count of the browser sign-ins that ended without a sign-in is shared by every window of OpenCode.
     // (A server part of an older version does not send it: the count is shown as empty then.)
     signInsRow(token.browserSignIns ?? 0),

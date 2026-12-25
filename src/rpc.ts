@@ -4,8 +4,6 @@ import type { SignInState } from "./token.js"
 
 export type { SignInStage } from "./signin-stage.js"
 
-/** How the plugin can sign in; the order is the one of the contract. */
-const SIGN_IN_METHODS = ["yc", "oauth"] as const
 
 /**
  * Single source of truth for the "quota almost exhausted" threshold, shared
@@ -69,7 +67,7 @@ export interface DebugReport {
     /** `null` while the folder is not found. */
     readonly folder: {
       readonly id: string
-      readonly source: "option" | "yc" | "subscriptions"
+      readonly source: "option" | "subscriptions"
       /**
        * The name of the folder, as Resource Manager of Yandex Cloud gives it.
        * Absent when the lookups are switched off, when there is no token to
@@ -100,13 +98,11 @@ export interface DebugReport {
     readonly preview?: string
     /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
     readonly error?: string
-    /** How the plugin gets its token. */
-    readonly method?: "yc" | "oauth"
-    /** Only for `oauth`: the state of the saved refresh token. */
+    /** The state of the saved refresh token. */
     readonly refresh?: "present" | "none" | "rejected"
-    /** Only for `oauth`: when the token last came from the server; absent before the first time. */
+    /** When the token last came from the server; absent before the first time. */
     readonly refreshedAt?: number
-    /** Only for `oauth`: the key the requests of the sign-in are signed with. */
+    /** The key the requests of the sign-in are signed with. */
     readonly key?: "present" | "not created yet" | "unreadable"
     /** The stage of the window of the sign-in (see `SignInStage`): the same in every window of OpenCode. */
     readonly window?: SignInStageName
@@ -219,20 +215,16 @@ const REPORT_OUTPUT = { type: "object", properties: REPORT_PROPERTIES, required:
  */
 const STAGE_PROPERTIES = {
   stage: { type: "string", enum: [...SIGN_IN_STAGES] },
-  /** How the plugin signs in; the window speaks of `yc` and of the OAuth sign-in differently. */
-  method: { type: "string", enum: [...SIGN_IN_METHODS] },
   /** Only with `closed`: a sign-in was waited for, and closing the window cancels it. */
   cancelled: { type: "boolean" },
   /** Only with `browser`: how long the browser sign-in may take. */
   timeoutMs: { type: "number" },
-  /** Only with `browser` and the option `profile`. */
-  profile: { type: "string" },
   /** Only with `retry` and `error`: what failed — a request that is asked again, or the sign-in that did not happen. */
   reason: { type: "string" },
   /** Only with `error`: the browser sign-in was not completed in time. */
   timedOut: { type: "boolean" },
 } as const
-const STAGE_REQUIRED = ["stage", "method"]
+const STAGE_REQUIRED = ["stage"]
 
 export const YandexAuth = Rpc.define({
   id: "yandex-ai-studio",
@@ -243,8 +235,7 @@ export const YandexAuth = Rpc.define({
      * does not follow it, but the stage (`stage`, the event `auth.stage`),
      * which is the same in every window. The answer also tells what the
      * interface part cannot learn from the options of the plugin, for they
-     * do not reach it: the way of the sign-in (`method`) and the id of the
-     * provider (`providerID`).
+     * do not reach it: the id of the provider (`providerID`).
      */
     status: {
       // No input, output is the current token state (never the token itself).
@@ -254,11 +245,10 @@ export const YandexAuth = Rpc.define({
         properties: {
           state: { type: "string", enum: ["valid", "refreshing", "interactive", "signed-out", "expired", "missing", "failed"] },
           expiresAt: { type: "number" },
-          method: { type: "string", enum: ["yc", "oauth"] },
           /** The id the plugin registered its provider under (the option `providerID` or its default). */
           providerID: { type: "string" },
         },
-        required: ["state", "method", "providerID"],
+        required: ["state", "providerID"],
         additionalProperties: false,
       },
     },
@@ -296,9 +286,7 @@ export const YandexAuth = Rpc.define({
     },
     /**
      * Signs out, the way `/yc-signout` does in the terminal: the tokens of
-     * the OAuth sign-in are revoked and forgotten. Only the OAuth sign-in
-     * has tokens the plugin can revoke: with the sign-in of `yc` nothing
-     * changes, and the report says so.
+     * the sign-in are revoked and forgotten.
      */
     signOut: {
       input: { type: "object", properties: {}, additionalProperties: false },
@@ -358,7 +346,7 @@ export const YandexAuth = Rpc.define({
                 type: ["object", "null"],
                 properties: {
                   id: { type: "string" },
-                  source: { type: "string", enum: ["option", "yc", "subscriptions"] },
+                  source: { type: "string", enum: ["option", "subscriptions"] },
                   /** The name of the folder from Resource Manager; absent when there is none. */
                   name: { type: "string" },
                 },
@@ -390,8 +378,6 @@ export const YandexAuth = Rpc.define({
               preview: { type: "string" },
               /** Why there is no sign-in, in full; only in the states `signed-out` and `failed`. */
               error: { type: "string" },
-              /** How the plugin gets its token. */
-              method: { type: "string", enum: ["yc", "oauth"] },
               refresh: { type: "string", enum: ["present", "none", "rejected"] },
               refreshedAt: { type: "number" },
               key: { type: "string", enum: ["present", "not created yet", "unreadable"] },
@@ -400,7 +386,7 @@ export const YandexAuth = Rpc.define({
               /** How many browser sign-ins in a row ended without a sign-in, in every window of OpenCode alike. */
               browserSignIns: { type: "number" },
             },
-            required: ["state", "refreshing", "method", "browserSignIns"],
+            required: ["state", "refreshing", "browserSignIns"],
             additionalProperties: false,
           },
           models: {
@@ -500,9 +486,6 @@ export const YandexAuth = Rpc.define({
       schema: {
         type: "object",
         properties: {
-          /** Undefined when the plugin runs without the `profile` option. */
-          profile: { type: "string" },
-          method: { type: "string", enum: ["yc", "oauth"] },
           expiresAt: { type: "number" },
         },
         required: ["expiresAt"],
@@ -513,9 +496,6 @@ export const YandexAuth = Rpc.define({
       schema: {
         type: "object",
         properties: {
-          /** Undefined when the plugin runs without the `profile` option. */
-          profile: { type: "string" },
-          method: { type: "string", enum: ["yc", "oauth"] },
           reason: { type: "string" },
           timedOut: { type: "boolean" },
           /**
