@@ -73,53 +73,12 @@ describe("fetchSubscriptions", () => {
     expect(await fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN)).toEqual([])
   })
 
-  test("retries a 5xx twice and then succeeds", async () => {
-    jest.useFakeTimers()
-    let attempt = 0
-    const s = stub(() => (++attempt < 3 ? { status: 500, body: "internal server error" } : { body: { subscriptions: [] } }))
-    const promise = fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN)
-    await settle()
-    await jest.advanceTimersByTime(2_000)
-    expect((await promise).length).toBe(0)
-    expect(s.calls).toHaveLength(3)
-  })
-
-  test("waits 500 ms before the second attempt and 1 s before the third", async () => {
-    jest.useFakeTimers()
-    jest.setSystemTime(0)
-    const times: number[] = []
-    stub(() => {
-      times.push(Date.now())
-      return { status: 503 }
-    })
-    const promise = fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN).catch((err: unknown) => err)
-    await settle()
-    await jest.advanceTimersByTime(499)
-    expect(times).toEqual([0])
-    await jest.advanceTimersByTime(2)
-    expect(times).toEqual([0, 500])
-    // The second pause is twice as long as the first one: 900 ms is not enough for it.
-    await settle()
-    await jest.advanceTimersByTime(900)
-    expect(times).toEqual([0, 500])
-    await jest.advanceTimersByTime(200)
-    expect(times).toHaveLength(3)
-    expect(times[2] - times[1]).toBeGreaterThanOrEqual(1_000)
-    await settle()
-    await jest.advanceTimersByTime(2_000)
-    expect(await promise).toBeInstanceOf(ApiHttpError)
-  })
-
-  test("gives up after three 5xx answers and throws the last status", async () => {
-    jest.useFakeTimers()
+  test("a 5xx answer is thrown at once, after one request: a request that may pass is asked again by the sign-in (see `src/token.ts`)", async () => {
     const s = stub(() => ({ status: 502, body: "bad gateway" }))
-    const promise = fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN).catch((err: unknown) => err)
-    await settle()
-    await jest.advanceTimersByTime(2_000)
-    const err = (await promise) as ApiHttpError
+    const err = (await fetchSubscriptions(`${ENDPOINT}/subscriptions`, TOKEN).catch((e: unknown) => e)) as ApiHttpError
     expect(err).toBeInstanceOf(ApiHttpError)
     expect(err.status).toBe(502)
-    expect(s.calls).toHaveLength(3)
+    expect(s.calls).toHaveLength(1)
   })
 
   test.each([401, 403, 404, 429])("does not retry HTTP %i", async (status) => {
@@ -253,15 +212,11 @@ describe("the log of the requests", () => {
     expect(typeof lines[0].fields.tookMs).toBe("number")
   })
 
-  test("a rejected request is a warning with the status, one per attempt", async () => {
+  test("a rejected request is a warning with the status", async () => {
     stub(() => ({ status: 503, body: "unavailable" }))
     const { lines, log } = fakeLog()
     await fetchSubscriptions(END, TOKEN, { log }).catch(() => {})
-    expect(lines.map((line) => [line.level, line.message, line.fields.status])).toEqual([
-      ["warn", "api request rejected", 503],
-      ["warn", "api request rejected", 503],
-      ["warn", "api request rejected", 503],
-    ])
+    expect(lines.map((line) => [line.level, line.message, line.fields.status])).toEqual([["warn", "api request rejected", 503]])
   })
 
   test("a request that does not complete is a warning with the error", async () => {

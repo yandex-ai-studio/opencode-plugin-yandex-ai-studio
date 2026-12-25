@@ -227,7 +227,7 @@ const STAGE_PROPERTIES = {
   timeoutMs: { type: "number" },
   /** Only with `browser` and the option `profile`. */
   profile: { type: "string" },
-  /** Only with `error`: why the sign-in did not happen. */
+  /** Only with `retry` and `error`: what failed — a request that is asked again, or the sign-in that did not happen. */
   reason: { type: "string" },
   /** Only with `error`: the browser sign-in was not completed in time. */
   timedOut: { type: "boolean" },

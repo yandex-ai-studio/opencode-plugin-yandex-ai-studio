@@ -165,6 +165,12 @@ export async function fetchCodexUsage(
  * User's active AI Studio subscriptions (`GET {baseURL}/subscriptions`,
  * Bearer IAM token; no folder header — the handle resolves the caller).
  * The current Codex client picks the first subscription the same way.
+ *
+ * One request: the endpoint is flaky upstream (intermittent `500 internal
+ * server error` responses were seen in production, roughly 1 in 4 calls),
+ * and a failure that may pass is retried by the life of the sign-in
+ * (`TokenManagerHost.account` in `src/token.ts`), which asks again with a
+ * growing pause while the window of the sign-in is open.
  */
 export interface UserSubscription {
   readonly id: string
@@ -180,30 +186,6 @@ export async function fetchSubscriptions(
   endpoint: string,
   token: string,
   opts: FetchOptions = {},
-): Promise<readonly UserSubscription[]> {
-  // The endpoint is flaky upstream: intermittent `500 internal server error`
-  // responses were observed in production (roughly 1 in 4 calls). A single
-  // failure during startup would leave the provider without a folder — and
-  // therefore without models — until the next inventory tick, so retry 5xx a
-  // couple of times with a short backoff. Other statuses (401/403/404) are
-  // real answers and are surfaced immediately.
-  let lastError: unknown
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, attempt * 500))
-    try {
-      return await fetchSubscriptionsOnce(endpoint, token, opts)
-    } catch (err) {
-      lastError = err
-      if (!(err instanceof ApiHttpError) || err.status < 500) throw err
-    }
-  }
-  throw lastError
-}
-
-async function fetchSubscriptionsOnce(
-  endpoint: string,
-  token: string,
-  opts: FetchOptions,
 ): Promise<readonly UserSubscription[]> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000)

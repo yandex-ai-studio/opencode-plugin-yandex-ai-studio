@@ -7,42 +7,45 @@
  * plugin for every directory it works with, and the copies share nothing
  * but the storage of the plugin: the stage lives there, so the window is
  * the same in every window of OpenCode. The copy that leads the sign-in
- * writes the stages `browser` and `error` and the return to `closed`; the
- * user closing the window in any window of OpenCode writes `closed` too,
- * with `cancelled` when a sign-in was waited for. A change is told to
- * every window by the event `auth.stage`; a window that starts later asks
- * the method `stage`, for an event is not repeated.
+ * writes the stages `browser`, `account`, `retry` and `error` and the
+ * return to `closed`; the user closing the window in any window of
+ * OpenCode writes `closed` too, with `cancelled` when a sign-in was
+ * waited for. A change is told to every window by the event `auth.stage`;
+ * a window that starts later asks the method `stage`, for an event is not
+ * repeated.
  *
- *            the browser opens              there is a token
- *   closed ───────────────────► browser ─────────────────────► closed
- *     ▲  ▲                        │
- *     │  │                        │ the attempt failed, and no token is there
- *     │  │                        ▼
- *     │  │                      error ──────── the user closes the window ───► closed
- *     │  │
- *     │  └──── the user closes the window: the sign-in is cancelled
- *     └───── the user closed it while the reason of a failure was shown
+ *            the browser opens        there is a token         the folder is found
+ *   closed ──────────────────► browser ─────────────────► account ─────────────────► closed
+ *     ▲  ▲                       │                        │   ▲
+ *     │  │                       │                        │   │ a request failed: it is asked
+ *     │  │                       │ the attempt failed,    ▼   │ again, as long as the window is open
+ *     │  │                       │ and no token is there retry ─┘
+ *     │  │                       ▼
+ *     │  └────────────────────── browser, account, retry: the user closes the window, and the sign-in is cancelled
+ *     └───────────────────────── error: the user closes the window
  *
- * The sign-in that asks the subscriptions (`/v1/subscriptions`) has stages
- * of its own when it comes: the data of the account is loaded, and the
- * user chooses one of several subscriptions. They are not written by this
- * version, like the reserved stage `retry` (a request that failed is asked
- * again): the window then stays open with the reason, and closing it
- * cancels the wait.
+ * The sign-in is made of a token and the folder of its account. When the
+ * folder is not known without the account (neither the option `folderId`
+ * nor the profile of `yc` names it), the subscriptions are asked for it
+ * (`account`); a request that failed is asked again (`retry`) as long as
+ * the window is open, and closing the window cancels the sign-in: no
+ * token is kept without its folder.
  */
 
 /** How the plugin signs in. */
 export type SignInMethod = "yc" | "oauth"
 
-/** Every stage of the window, in the order of the life of the sign-in; `retry` is reserved. */
-export const SIGN_IN_STAGES = ["closed", "browser", "retry", "error"] as const
+/** Every stage of the window, in the order of the life of the sign-in. */
+export const SIGN_IN_STAGES = ["closed", "browser", "account", "retry", "error"] as const
 export type SignInStageName = (typeof SIGN_IN_STAGES)[number]
 
 /** The stage of the window of the sign-in, as the contract and the storage carry it. */
 export type SignInStage =
   | { readonly stage: "closed"; readonly method: SignInMethod; readonly cancelled?: boolean }
   | { readonly stage: "browser"; readonly method: SignInMethod; readonly profile?: string; readonly timeoutMs: number }
-  /** Reserved: not written by this version. */
+  /** The token is there, and the folder of its account is looked for. */
+  | { readonly stage: "account"; readonly method: SignInMethod }
+  /** A request for the account failed and is asked again; `reason` says what failed. */
   | { readonly stage: "retry"; readonly method: SignInMethod; readonly reason: string }
   | { readonly stage: "error"; readonly method: SignInMethod; readonly reason: string; readonly timedOut: boolean }
 
@@ -56,9 +59,11 @@ export type StoredSignInStage = SignInStage & { readonly at: number }
 export type SignInStep =
   /** The browser opened for the sign-in. */
   | { readonly kind: "browser"; readonly method: SignInMethod; readonly profile?: string; readonly timeoutMs: number }
-  /** Reserved with the stage `retry`: not written by this version. */
+  /** There is a token, and the folder of the account is looked for (the subscriptions are asked). */
+  | { readonly kind: "account"; readonly method: SignInMethod }
+  /** A request for the account failed and is asked again. */
   | { readonly kind: "retry"; readonly method: SignInMethod; readonly reason: string }
-  /** There is a token: the attempt succeeded, another window signed in, or a token that can still be used was kept. */
+  /** There is a token and its folder: the attempt succeeded, another window signed in, or a token that can still be used was kept. */
   | { readonly kind: "done"; readonly method: SignInMethod }
   /**
    * The attempt ended without a token. `cancelled` is true when the user
@@ -74,22 +79,31 @@ export function windowOpen(stage: SignInStage | undefined): boolean {
   return stage !== undefined && stage.stage !== "closed"
 }
 
+/** True while something is waited for that the user may cancel by closing the window: the sign-in in the browser, or the account of the token. */
+function waitedFor(stage: SignInStage | undefined): boolean {
+  return stage?.stage === "browser" || stage?.stage === "account" || stage?.stage === "retry"
+}
+
 /**
  * The stage after the step; `undefined` when the step changes nothing.
  *
  * | Step | The stage becomes |
  * |---|---|
  * | `browser` | `browser` |
- * | `retry` | `retry` (reserved) |
+ * | `account` | `account` while the window is open; nothing changes while it is closed: the window is not opened for a request that may answer at once |
+ * | `retry` | `retry`, and the window opens when it was closed |
  * | `done` | `closed`; nothing changes while the window is closed |
  * | `failed`, cancelled | `closed`: the user stopped the sign-in, and there is nothing to show |
  * | `failed` | `error` while the window is open; nothing changes while it is closed: the failure is reported by a toast |
- * | `closed` | `closed`, with `cancelled` when the browser was open for the sign-in; nothing changes while the window is closed |
+ * | `closed` | `closed`, with `cancelled` while the browser, the account or a retry was waited for; nothing changes while the window is closed |
  */
 export function nextStage(current: SignInStage | undefined, step: SignInStep): SignInStage | undefined {
   switch (step.kind) {
     case "browser":
       return { stage: "browser", method: step.method, ...(step.profile !== undefined ? { profile: step.profile } : {}), timeoutMs: step.timeoutMs }
+    case "account":
+      if (!windowOpen(current)) return undefined
+      return { stage: "account", method: step.method }
     case "retry":
       return { stage: "retry", method: step.method, reason: step.reason }
     case "done":
@@ -106,7 +120,7 @@ export function nextStage(current: SignInStage | undefined, step: SignInStep): S
       // The window is closed already: a second closing changes nothing, and the record keeps
       // saying whether a sign-in was cancelled.
       if (current?.stage === "closed") return undefined
-      return { stage: "closed", method: step.method, ...(current?.stage === "browser" ? { cancelled: true } : {}) }
+      return { stage: "closed", method: step.method, ...(waitedFor(current) ? { cancelled: true } : {}) }
   }
 }
 
@@ -147,6 +161,8 @@ export function readSignInStage(value: unknown, method: SignInMethod): StoredSig
         timeoutMs: record.timeoutMs,
         at,
       }
+    case "account":
+      return { stage: "account", method, at }
     case "retry":
       return typeof record.reason === "string" ? { stage: "retry", method, reason: record.reason, at } : undefined
     case "error":

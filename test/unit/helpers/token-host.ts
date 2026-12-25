@@ -4,7 +4,7 @@ import type { StoredSignInStage } from "../../../src/signin-stage.js"
 /** The marks that the instances of the plugin leave each other, as a mutable object (see `TokenMarks` in `src/token.ts`). */
 export interface SharedMarks {
   signedOutAt?: number
-  failedAttempt?: { at: number; browser: boolean; cancelled?: boolean; browserSignIns?: number }
+  failedAttempt?: { at: number; browser: boolean; cancelled?: boolean; browserSignIns?: number; step?: "account" }
   /** The stage of the window of the sign-in as the storage holds it. */
   window?: StoredSignInStage
 }
@@ -56,10 +56,10 @@ export function fakeHost(store = new Map<string, TokenState>(), marks: SharedMar
         ...(marks.window !== undefined ? { window: { ...marks.window } } : {}),
       }
     },
-    attemptFailed: async (browser, cancelled) => {
+    attemptFailed: async (browser, cancelled, step) => {
       // The count of the storage: only a browser sign-in adds to it.
       const browserSignIns = (marks.failedAttempt?.browserSignIns ?? 0) + (browser ? 1 : 0)
-      marks.failedAttempt = { at: Date.now(), browser, ...(cancelled ? { cancelled: true } : {}), browserSignIns }
+      marks.failedAttempt = { at: Date.now(), browser, ...(cancelled ? { cancelled: true } : {}), ...(step !== undefined ? { step } : {}), browserSignIns }
       return browserSignIns
     },
     attemptsForgotten: async () => {

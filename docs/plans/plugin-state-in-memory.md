@@ -7,7 +7,7 @@
 ## Как копии узнают друг о друге
 
 - Сервер OpenCode держит по одной копии плагина на каждый каталог, с которым работает.
-  Общие у копий только storage плагина (`iam-token`, `token-account`, `oauth-sign-in`, `model-inventory`,
+  Общие у копий только storage плагина (`iam-token` — токен с аккаунтом своего входа, `oauth-sign-in`, `model-inventory`,
   отметки `signed-out` и `failed-sign-in`) и два файла: ключ входа и файл лока обновления.
 - Об изменении, сделанном другой копией, копия узнаёт событием `yandex-auth.changed`
   (сразу), таймером в две минуты или своей попыткой входа. До этого её память показывает
@@ -30,11 +30,11 @@
 | Запись входа OAuth | `src/token-oauth.ts` | Хранилась для показания окна | Только перед своей попыткой входа | Убрано в PR #42: читается из storage |
 | Состояние ключа входа и клиент с ключом | `src/token-oauth.ts` | Хранились для показания окна и повторных запросов | Только при выходе в этой же копии | Убрано: клиент строится из файла при каждом обращении, показание проверяет файл |
 | Отметки выхода и неудачной попытки | `src/token.ts` | Не хранятся | `marks()` при каждом `sync()` | Уже читаются напрямую |
-| Папка, её источник и подписка (`folderId`, `folderSource`, `selectedSubscription`, `folderToken`) | `src/index.ts` | Данные аккаунта текущего токена. Ответ подписок, откуда папка взялась, — общая запись в storage (`token-account`, с токеном, с которым его спросили): копия, которой нужна папка для токена с записью, читает её в круге и ручку не спрашивает | `forgetAccount`, `adoptFolder` | Остаётся |
+| Папка, её источник и подписка (`folderId`, `folderSource`, `selectedSubscription`) | `src/index.ts` | Данные аккаунта текущего токена. Аккаунт — папка из подписок и сама подписка — лежит в самой записи токена (`iam-token`, поле `account`): вход ищет его под локом обновления и сохраняет вместе с токеном, поэтому копия, взявшая токен из storage, берёт и папку, ничего не спрашивая | `forgetAccount`, `adoptFolder`, `takeTheAccount` | Остаётся |
 | Список моделей (`inventory`) | `src/index.ts` | Кэш ответа API; копия лежит в storage (`model-inventory`) | `dropInventory`, `adoptFolder` | Остаётся |
 | Квота (`usage`) | `src/index.ts` | Кэш на 60 секунд | `forgetUsage`, `followTheAccount` | Остаётся |
-| Идущее действие (`inflight`, `pendingCheck`, `running`, `queued`, `inventoryInflight`, `folderInflight`, `firstRoundDone`, `stopOpen`, `rejected`, `replaced`) | `src/index.ts`, `src/token.ts`, `src/token-oauth.ts` | Состояние запроса, который идёт | Кончается вместе с действием | Остаётся |
-| Память окна (`signedOut`, `stopped`, `browserFailures`, `appliedSignOut`, `listKept`, `sessionsFollow`, `folderWarningShown`, `announceLogin`) | `src/index.ts`, `src/token.ts` | Окно считает свои попытки; новый запуск OpenCode пробует снова | `/yc-auth`, выход, новый запуск | Остаётся |
+| Идущее действие (`inflight`, `pendingCheck`, `running`, `queued`, `inventoryInflight`, `firstRoundDone`, `stopOpen`, `rejected`, `replaced`) | `src/index.ts`, `src/token.ts`, `src/token-oauth.ts` | Состояние запроса, который идёт | Кончается вместе с действием | Остаётся |
+| Память окна (`signedOut`, `stopped`, `browserFailures`, `appliedSignOut`, `listKept`, `sessionsFollow`, `announceLogin`) | `src/index.ts`, `src/token.ts` | Окно считает свои попытки; новый запуск OpenCode пробует снова | `/yc-auth`, выход, новый запуск | Остаётся |
 | Память интерфейсной части (`waiting`, `usage`, `noSignIn`, `told`, `limitTold`) | `src/tui/index.tsx` | То, что ей сказали в последний раз | События и повторный вопрос состояния | Остаётся |
 
 ## Одна синхронизация для всей памяти
@@ -49,7 +49,15 @@
 |---|---|
 | Рабочий токен и память входа (`state`, `signedOut`, `stopped`, `appliedSignOut`) | `manager.sync()`: читает отметки и запись токена |
 | Квота | `followTheAccount()` → `forgetUsage()` |
-| Папка, подписка, список моделей | `followTheAccount()` или последняя ветка → `kickRefresh()` → `followTheFolder()` → `adoptFolder()` |
+| Папка, подписка, список моделей | `followTheAccount()` или последняя ветка → `kickRefresh()` → `takeTheAccount()` берёт аккаунт токена у менеджера → `adoptFolder()` |
+
+## Дополнение 25 декабря 2026
+
+Вход стал заканчиваться токеном и его аккаунтом: ответ подписок больше не отдельная
+запись `token-account`, а поле `account` записи токена. Вместе с этим ушли `folderToken`,
+`folderInflight`, `folderWarningShown` и запрос подписок в круге: папку копия берёт из
+записи токена (`takeTheAccount`). Опись выше поправлена, остальной текст — по коду
+`master` от 23 декабря.
 
 ## Что предложено
 

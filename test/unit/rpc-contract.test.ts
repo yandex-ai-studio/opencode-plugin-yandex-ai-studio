@@ -236,6 +236,11 @@ describe("YandexAuth contract", () => {
         expect(validateSchema(eventSchema("auth.stage"), stage, "auth.stage")).toEqual([])
         continue
       }
+      // The events of the manager about the account are no events of the contract either: the server part writes the stages `account` and `retry` for them.
+      if (event.type === "account.waiting" || event.type === "account.retry") {
+        expect(EVENTS).not.toContain(event.type)
+        continue
+      }
       const schema = eventSchema(event.type)
       const { type: _type, ...payload } = event
       expect(validateSchema(schema, payload, event.type)).toEqual([])
@@ -256,6 +261,7 @@ describe("YandexAuth contract", () => {
       { stage: "closed", method: yc, cancelled: true },
       { stage: "browser", method: yc, timeoutMs: 1 },
       { stage: "browser", method: yc, profile: "sandbox", timeoutMs: 1 },
+      { stage: "account", method: yc },
       { stage: "retry", method: yc, reason: "asked again" },
       { stage: "error", method: "oauth", reason: "not completed", timedOut: true },
     ]
@@ -267,7 +273,7 @@ describe("YandexAuth contract", () => {
     // fields belong to which stage is the automaton's to keep (see
     // `test/unit/signin-stage.test.ts`); the contract rejects a stage or a
     // way of signing in that does not exist, and a value of the wrong kind.
-    expect(validateSchema(schema, { stage: "account", method: yc })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "choose", method: yc })).not.toEqual([])
     expect(validateSchema(schema, { stage: "browser", method: "google", timeoutMs: 1 })).not.toEqual([])
     expect(validateSchema(schema, { stage: "browser", method: yc, timeoutMs: "1" })).not.toEqual([])
     expect(validateSchema(schema, { stage: "closed", method: yc, cancelled: "yes" })).not.toEqual([])

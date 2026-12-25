@@ -908,7 +908,7 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toEqual([{ title: TITLE, message: refusal.text, variant: "error", duration: 10_000 }])
 
       // The user stopped the sign-in: the event says nothing, and the report does.
-      const stopped = { text: "Could not refresh the IAM token: The sign-in was cancelled", variant: "error" }
+      const stopped = { text: "The sign-in was cancelled. To sign in run /yc-auth.", variant: "warning" }
       await restart({
         signIn: () => {
           fake.emit("auth.failed", { reason: "The sign-in was cancelled", timedOut: false, cancelled: true })
@@ -916,7 +916,7 @@ describe("the interface part of the plugin", () => {
         },
       })
       await fake.runCommand("yandex-ai-studio.auth")
-      expect(fake.toasts).toEqual([{ title: TITLE, message: stopped.text, variant: "error", duration: 10_000 }])
+      expect(fake.toasts).toEqual([{ title: TITLE, message: stopped.text, variant: "warning", duration: 10_000 }])
     })
 
     test("/yc-debug and /yc-usage open a window each", async () => {

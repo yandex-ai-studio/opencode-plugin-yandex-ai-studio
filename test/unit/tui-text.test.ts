@@ -92,10 +92,16 @@ describe("the window of the sign-in", () => {
     ])
   })
 
-  test("the lines follow the stage: a request that is asked again (the stage `retry` is reserved)", () => {
-    expect(signInWindowLines({ stage: "retry", method: "yc", reason: "The subscriptions are asked again" })).toEqual([
-      { text: "The subscriptions are asked again", tone: "base" },
-      { text: SIGN_IN_WINDOW.retry, tone: "muted" },
+  test("the lines follow the stage: the account of the token is waited for, and a request that is asked again", () => {
+    // The token is there; the folder of its account is what is waited for.
+    expect(signInWindowLines({ stage: "account", method: "yc" })).toEqual([
+      { text: "The sign-in is done. The account is being loaded: the subscriptions are asked for the folder.", tone: "base" },
+      { text: "Closing this window cancels the sign-in. Without the folder Yandex AI Studio has no models.", tone: "muted" },
+    ])
+    // A request for the account failed and is asked again: the reason is above.
+    expect(signInWindowLines({ stage: "retry", method: "yc", reason: "The subscriptions did not answer: HTTP 500" })).toEqual([
+      { text: "The subscriptions did not answer: HTTP 500", tone: "base" },
+      { text: "The request is asked again. Closing this window cancels the sign-in.", tone: "muted" },
     ])
   })
 })
@@ -363,10 +369,13 @@ describe("the /yc-debug window", () => {
       rows(report({ token: { window } }))["Sign-in window"]
     expect(stage("closed")).toBe("closed")
     expect(stage("browser")).toBe("open: waiting for the sign-in in the browser")
-    expect(stage("retry")).toBe("open: waiting before a request is asked again")
+    expect(stage("account")).toBe("open: the account of the token is being loaded")
+    expect(stage("retry")).toBe("open: a request for the account is asked again")
     expect(stage("error")).toBe("open: the reason of a failure is shown")
     // The window with the reason is something to look at; the others are what they are.
-    expect(Object.keys(colours(report({ token: { window: "browser" } })))).not.toContain("Sign-in window")
+    for (const window of ["browser", "account"] as const) {
+      expect(Object.keys(colours(report({ token: { window } })))).not.toContain("Sign-in window")
+    }
     expect(colours(report({ token: { window: "retry" } }))["Sign-in window"]).toBe("warning")
     expect(colours(report({ token: { window: "error" } }))["Sign-in window"]).toBe("error")
     // The row stands right after the state and its reason.
