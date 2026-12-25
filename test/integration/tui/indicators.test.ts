@@ -5,8 +5,6 @@
  * README next to this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { FOLDER, MODEL, PROVIDER } from "../opencode-run/helpers.js"
 import {
   CAN_RUN,
@@ -40,10 +38,9 @@ describe.skipIf(!CAN_RUN)("the indicators of the plugin in the TUI", () => {
   }, TEST_TIMEOUT)
 
   test("without a sign-in the home screen shows the indicator with the advice; a session on a model of another provider shows nothing", async () => {
-    // The fake `yc` answers with no token: the attempt fails before any browser is asked for.
-    const ycLog = join(fx.box.dir, "yc-failed.log")
+    // No browser can be opened: the attempt fails before the browser is open, and the user is asked for nothing.
     fx.box.setOptions({ baseURL: fx.studio.baseURL, folderId: FOLDER })
-    const screen = fx.start({ FAKE_YC_TOKEN: "", FAKE_YC_LOG: ycLog })
+    const screen = fx.start({ FAKE_BROWSER: "fail" })
     await screen.waitFor("YC[ERROR]")
 
     // The home screen: the indicator under the prompt input, and nowhere else: the footer of the home
@@ -65,7 +62,7 @@ describe.skipIf(!CAN_RUN)("the indicators of the plugin in the TUI", () => {
     expect(screen.lines().find((text) => text.includes("YC[ERROR]"))?.includes("shift+tab agents")).toBe(true)
     // The plugin made one attempt; the status line stays until the state changes.
     await Bun.sleep(1_500)
-    expect(readFileSync(ycLog, "utf8").match(/"iam"/g)).toHaveLength(1)
+    expect(fx.box.browserOpens()).toBe(1)
     expect(screen.lines().some((text) => text.includes("YC[ERROR]"))).toBe(true)
 
     // Inside a session on a model of another provider the plugin has nothing to say: OpenCode has models of

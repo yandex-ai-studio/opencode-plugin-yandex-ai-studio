@@ -16,6 +16,9 @@ import { type Tui, startTui } from "../../test/integration/tui/helpers.ts"
 const COLS = 140
 const ROWS = 40
 
+/** The modes that are states of the sign-in: their status line and the window of the sign-in are checked here, not the window of `/yc-debug`. */
+const SIGN_IN_MODES: Mode[] = ["failed", "signed-out", "valid", "no-folder"]
+
 describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   let demo: ReturnType<typeof prepare>
   let tui: Tui | undefined
@@ -28,7 +31,6 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   for (const [mode, text, absent] of [
     ["failed", "YC[ERROR]", /YC\[SIGN IN\]|YC\[\d+%\/\d+%\]/],
     ["valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
-    ["oauth-valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
   ] as const) {
     test(`${mode}: ${text} in the status line`, async () => {
       demo = prepare(mode as Mode)
@@ -39,37 +41,43 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
     }, 60_000)
   }
 
-  test("oauth-signed-out: the window of the sign-in speaks of the OAuth sign-in; Esc cancels it and YC[SIGN IN] is in the status line", async () => {
-    demo = prepare("oauth-signed-out")
+  test("signed-out: the window of the sign-in speaks of the browser; when the sign-in is not completed in time, YC[SIGN IN] is in the status line", async () => {
+    demo = prepare("signed-out")
     tui = startTui(demo.env, demo.project)
     const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
     expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
-    // Esc cancels the sign-in, as the window says: the window goes away, and the indicator asks to sign in.
-    // (The indicator may ask to sign in already while the window is open: what is waited for is the window going away.)
-    tui.write("\x1b")
-    for (let i = 0; i < 400 && tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in")); i++) await Bun.sleep(100)
-    expect(tui.lines().some((text) => text.includes("Yandex AI Studio: sign-in"))).toBe(false)
-    expect(tui.lines().some((text) => text.includes("YC[SIGN IN]"))).toBe(true)
-  }, 90_000)
-
-  test("signed-out: YC[SIGN IN] in the status line, and no longer YC[AUTH…]", async () => {
-    demo = prepare("signed-out")
-    tui = startTui(demo.env, demo.project)
+    // The plugin gives up after 5 seconds: the window stays with the reason, and the indicator asks to sign in.
+    await tui.waitFor("The sign-in did not happen.", 40_000)
     await tui.waitFor("YC[SIGN IN]", 40_000)
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
   }, 90_000)
+
+  test("no-folder: the sign-in ends because the account has no folder; the window of the sign-in stays with the reason, and YC[SIGN IN] is in the status line", async () => {
+    demo = prepare("no-folder")
+    tui = startTui(demo.env, demo.project)
+    // There is no token without a folder: the sign-in ends, and the window does not go away by itself.
+    await tui.waitFor("The account has no subscription with", 40_000)
+    await tui.waitFor("Set", 40_000)
+    await tui.waitFor("YC[SIGN IN]", 40_000)
+    expect(tui.lines().some((text) => text.includes("YC[29%/35%]"))).toBe(false)
+  }, 90_000)
 })
 
-/** The modes that differ in what the window of `/yc-debug` shows, with a line each one must have. */
-const DEBUG_LINES: [Mode, RegExp][] = [
-  ["oauth-valid", /Refresh token\s+present/],
+/** The modes that differ in what the window of `/yc-debug` shows, with the lines each one must have. */
+const DEBUG_LINES: [Mode, RegExp[]][] = [
+  ["valid", [/Refresh token\s+present/, /Folder name\s+fixtures-folder/]],
   // The names of the folder and of its cloud come from the fake Yandex Cloud.
-  ["valid", /Folder name\s+fixtures-folder/],
-  ["subscriptions", /Folder source\s+from the subscription/],
-  ["no-folder", /Folder\s+not found/],
-  ["quota-limit", /Windows\s+5h 100% · 7d 92%/],
-  ["no-models", /Total\s+1: 1 from the options, 0 from the API/],
-  ["old-config", /Ignored\s+options this version does not read: modelPrefixes, modelsEndpoint/],
+  ["subscriptions", [/Folder source\s+from the subscription/]],
+  ["quota-limit", [/Windows\s+5h 100% · 7d 92%/]],
+  ["no-models", [/Total\s+1: 1 from the options, 0 from the API/]],
+  // The line is long, and on the terminal of the copy it wraps: the names are looked for one by one.
+  [
+    "old-config",
+    [
+      /Ignored\s+options this version does not read:/,
+      ...["modelPrefixes", "modelsEndpoint", "authMethod", "profile", "ycBin"].map((name) => new RegExp(`\\b${name}\\b`)),
+    ],
+  ],
 ]
 
 describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the demonstration copy", () => {
@@ -82,15 +90,15 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
   }, 60_000)
 
   // The list of the modes of the command is kept whole: a mode without a line here is not checked.
-  test("every mode after the three states of the sign-in has its line in the window of /yc-debug", () => {
+  test("every mode that is not a state of the sign-in has its line in the window of /yc-debug", () => {
     const checked = new Set(DEBUG_LINES.map(([mode]) => mode))
     for (const mode of Object.keys(MODES) as Mode[]) {
-      if (!["failed", "signed-out", "valid", "oauth-signed-out"].includes(mode)) expect(checked.has(mode)).toBe(true)
+      if (!SIGN_IN_MODES.includes(mode)) expect(checked.has(mode)).toBe(true)
     }
   })
 
-  for (const [mode, line] of DEBUG_LINES) {
-    test(`${mode}: ${line} in the window of /yc-debug`, async () => {
+  for (const [mode, lines] of DEBUG_LINES) {
+    test(`${mode}: ${lines.map(String).join(" and ")} in the window of /yc-debug`, async () => {
       demo = prepare(mode)
       tui = startTui(demo.env, demo.project)
       await tui.waitFor("ctrl+p commands")
@@ -98,7 +106,7 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
       await Bun.sleep(2_000)
       await tui.runCommand("/yc-debug", "Options, token, models and quota")
       await tui.waitFor("Yandex AI Studio: debug")
-      expect(tui.lines().some((text) => line.test(text))).toBe(true)
+      for (const line of lines) expect(tui.lines().some((text) => line.test(text))).toBe(true)
     }, 60_000)
   }
 })
@@ -159,7 +167,7 @@ describe("the browser of the desktop in the demonstration copy", () => {
     // It starts no OpenCode and no browser: only the environment is looked at.
     const probe = [
       'const demo = await import("./demo.ts")',
-      'const prepared = demo.prepare("oauth-signed-out")',
+      'const prepared = demo.prepare("valid")',
       "prepared.dispose()",
       'process.stdout.write(JSON.stringify({ browser: prepared.env.BROWSER, hasDisplay: "DISPLAY" in prepared.env, hasDataHome: "XDG_DATA_HOME" in prepared.env }))',
     ].join("\n")

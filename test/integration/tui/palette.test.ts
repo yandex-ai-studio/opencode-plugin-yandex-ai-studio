@@ -24,7 +24,7 @@ describe.skipIf(!CAN_RUN)("the commands of the plugin in the command palette", (
     // The plugin signs in at its start, and its toast lives three seconds. The quota comes after that sign-in,
     // so once it is shown the toast can be waited to be gone: the same words come again after the command.
     await screen.waitFor("YC[29%/35%]", 40_000)
-    await gone(screen, "IAM token refreshed")
+    await gone(screen, "Signed in to Yandex AI Studio")
     screen.write("\x10")
     await screen.waitFor("Search commands")
     screen.write("yandex ai studio: sign in")
@@ -34,11 +34,11 @@ describe.skipIf(!CAN_RUN)("the commands of the plugin in the command palette", (
     // The outcome is a toast — the report of the action or the event of the sign-in, whichever is on the
     // screen last — and the home screen stays: given in the prompt, the same command is a command of the
     // server, and OpenCode runs it inside a session.
-    await screen.waitFor("IAM token refreshed")
+    await screen.waitFor("Signed in to Yandex AI Studio")
     expect(screen.lines().some((line) => line.includes("ctrl+p commands"))).toBe(true)
   }, 60_000)
 
-  test("the palette offers the sign-out with the OAuth sign-in alone, and from the palette it opens no session", async () => {
+  test("the palette offers the sign-out, and from the palette it opens no session", async () => {
     // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
     const screen = await fx.open({}, { folderId: undefined })
     await screen.waitFor("YC[29%/35%]", 40_000)

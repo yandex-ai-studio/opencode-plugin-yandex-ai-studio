@@ -1,4 +1,3 @@
-import { spawn as nodeSpawn } from "node:child_process"
 import { open, readFile, stat, unlink, utimes } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -6,13 +5,7 @@ import type { Logger } from "./log.js"
 import { SIGN_IN_ATTEMPTS_LIMIT } from "./rpc.js"
 import { sameSignInStage, type StoredSignInStage } from "./signin-stage.js"
 
-import { createYcTokenSource } from "./token-yc.js"
 import { TokenSourceError, type SignOutResult, type TokenSource, type TokenSourceDetails } from "./token-source.js"
-
-/** The way of the source in the log lines about the token: only when it is not `yc`. */
-function sourceFields(source: TokenSource): { method?: "yc" | "oauth" } {
-  return source.event.method === undefined || source.event.method === "yc" ? {} : { method: source.event.method }
-}
 
 export { redact } from "./token-source.js"
 
@@ -32,14 +25,6 @@ export interface TokenState {
   readonly token: string
   readonly expiresAt: number
   /**
-   * The way the token was made, saved with it in the storage of the plugin:
-   * `yc` or the OAuth sign-in. The plugin that signs in another way does not
-   * take such a record: the account of the token decides the folder, the
-   * models and the quota, and a token of one way must not work with what was
-   * found for the other.
-   */
-  readonly method?: "yc" | "oauth"
-  /**
    * What was found for the account of the token. A sign-in is a token and
    * its account, so the record is written with it or not at all (see
    * `TokenManagerHost.account`). A token that only replaces another one
@@ -55,9 +40,9 @@ export interface TokenState {
  * Refresh is serialized across plugin instances with a lock file: OpenCode
  * instantiates the plugin once per location (and a second OpenCode process
  * has its own instances), while the token itself is shared through the
- * plugin storage. Without the lock an expired token makes every instance spawn
- * `yc iam create-token` at once — and `yc` opens a browser login tab per
- * invocation, so the user sees several tabs at startup.
+ * plugin storage. Without the lock an expired token makes every instance ask
+ * for a token at once — and one browser tab opens per attempt, so the user
+ * sees several tabs at startup.
  *
  * The lock tells only that an attempt is running somewhere. What became of it,
  * and the sign-out, are told through the storage (see `TokenMarks`): the
@@ -93,13 +78,13 @@ function isProcessAlive(pid: number): boolean {
 }
 
 export type TokenEvent =
-  | { type: "auth.waiting"; profile?: string; method?: "yc" | "oauth"; timeoutMs: number }
+  | { type: "auth.waiting"; timeoutMs: number }
   /** Not an event of the contract: the token is there, and the account of it is looked for; the host makes the window of the sign-in follow. */
   | { type: "account.waiting" }
   /** Not an event of the contract: a request for the account failed and is asked again after `pauseMs`. */
   | { type: "account.retry"; reason: string; attempt: number; pauseMs: number }
-  | { type: "auth.succeeded"; profile?: string; method?: "yc" | "oauth"; expiresAt: number }
-  | { type: "auth.failed"; profile?: string; method?: "yc" | "oauth"; reason: string; timedOut: boolean; cancelled: boolean }
+  | { type: "auth.succeeded"; expiresAt: number }
+  | { type: "auth.failed"; reason: string; timedOut: boolean; cancelled: boolean }
 
 /**
  * What became of the last attempt to get a token, once the plugin has stopped
@@ -111,8 +96,8 @@ export interface SignInFailure {
    * window: the browser was opened and the sign-in did not happen, the user
    * signed out (in this or in another window), or another window was asked
    * for the sign-in and did not complete it.
-   * `failed`: the attempt broke before the browser was opened (`yc` is not
-   * installed, no network), so the user was not asked for anything.
+   * `failed`: the attempt broke before the browser was opened (no network,
+   * no browser could be opened), so the user was not asked for anything.
    */
   readonly kind: "signed-out" | "failed"
   /** What happened, in full: for the window of `/yc-debug`. */
@@ -290,7 +275,7 @@ function windowClosedSince(marks: TokenMarks | undefined, since: number): boolea
  * | State | When |
  * |---|---|
  * | `valid` | there is a token that can be used |
- * | `interactive` | `yc` has opened the browser and waits for the sign-in |
+ * | `interactive` | the browser is open and waits for the sign-in |
  * | `refreshing` | a quiet attempt to get a token is running |
  * | `signed-out` | there is no token: the sign-in was cancelled or not completed in time, the user signed out (`signOut()`, in this or in another window), or another window was asked for the sign-in and did not complete it |
  * | `failed` | there is no token: the attempt broke before the browser was opened |
@@ -327,26 +312,17 @@ export const DEFAULT_SAFETY_MS = 60 * 60 * 1000 // refresh 1h before expiry
 export const DEFAULT_REFRESH_INTERVAL_MS = 30 * 60 * 1000
 
 export interface TokenManagerOptions {
-  /**
-   * Where the token comes from. Without it the source is the Yandex Cloud CLI,
-   * made from the options `profile`, `ycBin`, `quietTimeoutMs` and `spawn`.
-   */
-  readonly source?: TokenSource
-  /** `yc` profile; when unset, `yc` runs without `--profile` (its active profile). */
-  readonly profile?: string
-  readonly ycBin?: string
-  readonly quietTimeoutMs?: number
+  /** Where the token comes from. */
+  readonly source: TokenSource
   readonly interactiveTimeoutMs?: number
   readonly tokenTtlMs?: number
   readonly safetyMs?: number
   /** Where the cross-instance refresh lock lives (default: the OS temp dir). */
   readonly lockPath?: string
-  /** How `yc` is started (default: `child_process.spawn`). Tests inject a fake. */
-  readonly spawn?: typeof nodeSpawn
   /**
    * The token state saved earlier. The manager takes it as its own from the
    * start, so its state is known before the first refresh: the first refresh
-   * may wait for `yc`, and until then the manager would report no token.
+   * may wait for the sign-in, and until then the manager would report no token.
    */
   readonly initial?: TokenState
   /**
@@ -520,20 +496,7 @@ export class TokenManager {
     this.autologin = options.autologin ?? true
     this.host = host
     this.state = options.initial
-    // How long the browser sign-in may take belongs to the life of the
-    // sign-in, so the source is told the number of the manager.
-    this.source =
-      options.source ??
-      createYcTokenSource(
-        {
-          profile: options.profile,
-          ycBin: options.ycBin,
-          quietTimeoutMs: options.quietTimeoutMs,
-          interactiveTimeoutMs: this.interactiveTimeoutMs,
-          spawn: options.spawn,
-        },
-        host.log,
-      )
+    this.source = options.source
   }
 
   /** True when the cached token is fresh enough to use. */
@@ -579,8 +542,7 @@ export class TokenManager {
    * The account of the current token, as the subscriptions named it. It is
    * part of the record of the token, and no copy of the plugin asks for it
    * again: a token that only replaces another one keeps it. Undefined when
-   * the folder is known without the account (an option, or the profile of
-   * `yc`), and without a token.
+   * the folder is known without the account (an option), and without a token.
    */
   account(): TokenAccount | undefined {
     return this.state?.account
@@ -588,8 +550,8 @@ export class TokenManager {
 
   /**
    * Return a usable token. Single-flight: concurrent callers join the same
-   * in-flight refresh instead of spawning competing `yc` processes (and
-   * competing browser tabs).
+   * in-flight refresh instead of competing attempts (and competing browser
+   * tabs).
    *
    * Once an attempt has failed without a token, this starts another one only
    * while the plugin asks for a sign-in by itself (`autologin` is on and
@@ -707,9 +669,9 @@ export class TokenManager {
   }
 
   /**
-   * Cancel the sign-in that the user may cancel: its browser is open (`yc`
-   * is stopped), or the account of its token is looked for (the request and
-   * the wait are stopped). The state becomes `signed-out`. An attempt that
+   * Cancel the sign-in that the user may cancel: its browser is open (the
+   * attempt is stopped), or the account of its token is looked for (the
+   * request and the wait are stopped). The state becomes `signed-out`. An attempt that
    * only waits for another instance of the plugin stops waiting. Returns
    * false when there is no such attempt (nothing is running, or it is busy
    * in another way); then nothing happens.
@@ -791,8 +753,8 @@ export class TokenManager {
     this.appliedSignOut = (await this.host.marks?.().catch(() => undefined))?.signedOutAt
     forget()
     this.state = undefined
-    this.host.log.info("the user signed out", { ...sourceFields(this.source) })
-    return (await this.source.signOut?.(token)) ?? { refresh: "none", access: "none", problems: [] }
+    this.host.log.info("the user signed out")
+    return this.source.signOut(token)
   }
 
   /**
@@ -809,9 +771,9 @@ export class TokenManager {
     return this.state === undefined ? "missing" : "expired"
   }
 
-  /** What the source knows about its way of signing in; nothing to show for `yc`. */
+  /** What the source knows about its sign-in. */
   async details(): Promise<TokenSourceDetails> {
-    return (await this.source.details?.()) ?? {}
+    return this.source.details()
   }
 
   /** What made the plugin stop asking for a sign-in by itself; undefined while it goes on trying. */
@@ -823,7 +785,7 @@ export class TokenManager {
    * The plugin does not ask for a sign-in by itself, but another instance of
    * it (another window of OpenCode) may have signed in since: the token is
    * shared through the storage. A usable token there is taken, and otherwise
-   * the answer is the refusal, without `yc` being started.
+   * the answer is the refusal, without a sign-in being started.
    */
   private async pickUpOrStop(): Promise<TokenState> {
     const stored = await this.storedUsable()
@@ -858,9 +820,7 @@ export class TokenManager {
       this.appliedAccount = failedAccount.at
       this.stopped = { kind: "signed-out", reason: failedAccount.cancelled ? CANCELLED_ELSEWHERE : ACCOUNT_FAILED_ELSEWHERE }
       this.signedOut = true
-      this.host.log.info("the sign-in ended at the step of the account in another instance of the plugin: this one asks for no sign-in by itself", {
-        ...sourceFields(this.source),
-      })
+      this.host.log.info("the sign-in ended at the step of the account in another instance of the plugin: this one asks for no sign-in by itself")
     }
     const stored = await this.storedUsable()
     // An attempt that began meanwhile is the one to say what the token is.
@@ -880,7 +840,7 @@ export class TokenManager {
     const at = marks?.signedOutAt
     if (at === undefined || at < this.startedAt || at === this.appliedSignOut) return false
     this.appliedSignOut = at
-    this.host.log.info("signed out in another instance of the plugin: the token is forgotten", { ...sourceFields(this.source) })
+    this.host.log.info("signed out in another instance of the plugin: the token is forgotten")
     return true
   }
 
@@ -926,7 +886,7 @@ export class TokenManager {
     if (news) {
       // The event tells of a state that is already reached (see `attemptOver`).
       this.attemptOver = true
-      void this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: stored.expiresAt })
+      void this.host.emit({ type: "auth.succeeded", expiresAt: stored.expiresAt })
     }
     return stored
   }
@@ -965,13 +925,13 @@ export class TokenManager {
       if (stored) {
         if (this.isValid(stored)) return this.adopt(stored, "storage")
         this.state = undefined
-        // Stored token is close to expiry: fall through to a fresh `yc` call
-        // (it is cheap and silent while the yc session is alive).
+        // Stored token is close to expiry: fall through to a fresh attempt
+        // (it is cheap and silent while the refresh token works).
       }
     }
 
-    // Why `yc` is asked for a token: there is none, the old one is past its
-    // time, it is close to it, the API has just rejected it, or the user asked.
+    // Why a token is asked for: there is none, the old one is past its time,
+    // it is close to it, the API has just rejected it, or the user asked.
     this.host.log.info("token refresh started", {
       reason:
         this.state === undefined
@@ -983,7 +943,6 @@ export class TokenManager {
           : this.isExpired()
             ? "expired"
             : "expiring",
-      ...sourceFields(this.source),
     })
     return this.refreshWithLock(skipStorage, replaced)
   }
@@ -1087,11 +1046,7 @@ export class TokenManager {
           this.host.log.info("the browser sign-in is waiting for the user", {
             timeoutMs: this.interactiveTimeoutMs,
           })
-          void this.host.emit({
-            type: "auth.waiting",
-            ...this.source.event,
-            timeoutMs: this.interactiveTimeoutMs,
-          })
+          void this.host.emit({ type: "auth.waiting", timeoutMs: this.interactiveTimeoutMs })
         },
       })
       // The browser is not the user's to cancel any more. What may be
@@ -1118,10 +1073,9 @@ export class TokenManager {
         expiresAt: this.state.expiresAt,
         interactive: this.browserOpen,
         tookMs: Date.now() - waitedFrom,
-        ...sourceFields(this.source),
       })
       this.attemptOver = true
-      await this.host.emit({ type: "auth.succeeded", ...this.source.event, expiresAt: this.state.expiresAt })
+      await this.host.emit({ type: "auth.succeeded", expiresAt: this.state.expiresAt })
       return this.state
     } catch (err) {
       // The sign-out of this window reports itself (`signOut()`): the end of
@@ -1228,7 +1182,6 @@ export class TokenManager {
     })
     void this.host.emit({
       type: "auth.failed",
-      ...this.source.event,
       // The reason the state names: when nobody was asked for a sign-in in this window, it is not the error of the attempt.
       reason: stop?.failure?.reason ?? err.message,
       timedOut: err instanceof TokenSourceError && err.timedOut,

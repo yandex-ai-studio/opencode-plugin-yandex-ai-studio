@@ -4,8 +4,8 @@
  * side by side; the README next to this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { FOLDER, TOKEN } from "../opencode-run/helpers.js"
-import { CAN_RUN, TEST_TIMEOUT, fixture, openDebug } from "./helpers.js"
+import { FOLDER } from "../opencode-run/helpers.js"
+import { CAN_RUN, TEST_TIMEOUT, accessToken, fixture, openDebug } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
@@ -37,7 +37,9 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
     expect(quota).toBeGreaterThan(0)
     expect(lines.slice(quota + 1).some((line) => /copy\s+c$/.test(line))).toBe(true)
     // The token is shown by its beginning only.
-    expect(window.join("\n")).not.toContain(TOKEN)
+    const token = accessToken(fx)
+    expect(window.join("\n")).toContain(`${token.slice(0, 6)}…`)
+    expect(window.join("\n")).not.toContain(token)
 
     screen.write("\x1b")
     for (let i = 0; i < 20 && screen.lines().some((line) => line.includes("Yandex AI Studio: debug")); i++) {
@@ -77,14 +79,17 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
   }, TEST_TIMEOUT)
 
   test("c hands the window as text to the terminal and says so", async () => {
-    const screen = await fx.openTui()
+    // A dialog of OpenCode stands above its toasts. With the body as long as it is, at forty rows the window
+    // takes all the height it may, and the toast of the copy is hidden behind it; on a taller terminal the
+    // window leaves the top of the screen free, and the toast is read there.
+    const screen = await fx.openTui(undefined, {}, { rows: 60 })
     await openDebug(screen)
 
     // The test interface has no display, so the clipboard of the system is out of
     // reach and only the terminal is left. The window must say which of the two it was.
     screen.write("c")
-    const window = await screen.waitFor("✓ copied")
-    expect(window.some((line) => line.includes("Debug info handed to the terminal"))).toBe(true)
+    const window = await screen.waitFor("Debug info handed to the terminal")
+    expect(window.some((line) => line.includes("✓ copied"))).toBe(true)
 
     // The terminal gets the text of the window, without the token in full.
     const copied = screen.copied()
@@ -93,6 +98,6 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
     expect(copied[0]).toContain(`folderId: ${FOLDER}`)
     expect(copied[0]).toContain("State: valid")
     expect(copied[0]).toContain("Windows: 5h 29% · 7d 35%")
-    expect(copied[0]).not.toContain(TOKEN)
+    expect(copied[0]).not.toContain(accessToken(fx))
   }, TEST_TIMEOUT)
 })

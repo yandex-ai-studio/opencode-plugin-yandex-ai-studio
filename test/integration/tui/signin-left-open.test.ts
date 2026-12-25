@@ -5,8 +5,7 @@
  * this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { join } from "node:path"
-import { fixtureText, TOKEN } from "../opencode-run/helpers.js"
+import { fixtureText } from "../opencode-run/helpers.js"
 import { AUTH_DESCRIPTION, CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, fixture, openDebug } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
@@ -40,7 +39,7 @@ describe.skipIf(!CAN_RUN)("the window of the sign-in left open by a process that
 
     // OpenCode is started again in the same place. The sign-in that was saved is valid still, so no sign-in starts
     // that could change the stage: without the check the window would be opened for the sign-in that is over.
-    const again = await fx.start({ FAKE_YC_TOKEN: TOKEN, FAKE_YC_LOG: join(fx.box.dir, "yc.log") })
+    const again = await fx.start({})
     await again.waitFor("ctrl+p commands", 40_000)
     await again.waitFor("YC[29%/35%]", 40_000)
     await Bun.sleep(2_000)

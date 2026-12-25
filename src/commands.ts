@@ -45,37 +45,26 @@ export interface CommandSpec {
 export const COMMAND_GROUP = "Yandex AI Studio"
 
 /**
- * The commands of the plugin, in the order they are declared, for the way
- * the plugin signs in. The sign-out exists with the OAuth sign-in alone:
- * only its tokens are the ones the plugin can revoke; the sign-in of `yc`
- * belongs to `yc`. The description of the sign-in says what it does with
- * that way: a new IAM token, or the browser.
- *
- * Both parts pass what they know. The server part knows the way from its
- * options. The interface part learns it from the answer of the method
- * `status`: the options of the plugin do not reach it, so it must not read
- * them here.
+ * The commands of the plugin, in the order they are declared. Both parts
+ * register what is theirs. The interface part must not read the options of
+ * the plugin here: they do not reach it.
  */
-export function pluginCommands(method: "yc" | "oauth" = "yc"): readonly CommandSpec[] {
-  const commands: CommandSpec[] = [
+export function pluginCommands(): readonly CommandSpec[] {
+  return [
     {
       name: "yc-auth",
       id: "yandex-ai-studio.auth",
       title: "Yandex AI Studio: sign in",
-      description: method === "oauth" ? "Sign in to Yandex AI Studio again (the browser)" : "Refresh the Yandex Cloud IAM token (yc iam create-token)",
+      description: "Sign in to Yandex AI Studio again (the browser)",
       run: { kind: "action", method: "signIn" },
     },
-  ]
-  if (method === "oauth") {
-    commands.push({
+    {
       name: "yc-signout",
       id: "yandex-ai-studio.signout",
       title: "Yandex AI Studio: sign out",
       description: "Sign out of Yandex AI Studio: revoke its tokens",
       run: { kind: "action", method: "signOut" },
-    })
-  }
-  commands.push(
+    },
     {
       name: "yc-debug",
       id: "yandex-ai-studio.debug",
@@ -90,6 +79,5 @@ export function pluginCommands(method: "yc" | "oauth" = "yc"): readonly CommandS
       description: "Show Yandex AI Studio subscription usage and rate limits",
       run: { kind: "window", window: "usage" },
     },
-  )
-  return commands
+  ]
 }

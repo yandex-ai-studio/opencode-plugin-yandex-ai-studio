@@ -14,16 +14,21 @@ import { fakeHost } from "./helpers/token-host.js"
 import { startFakeOAuth, type FakeOAuth, type FakeOAuthOptions } from "../helpers/fake-oauth.js"
 import { FAKE_BROWSER } from "../integration/opencode-run/helpers.js"
 
-/** What the tests make the browser do with the address of the sign-in. */
+/** What the person does in the browser that was opened with the address of the sign-in. */
 type Browser = (address: string) => Promise<void>
 
-/** The browser stays open: nobody signs in. */
+/** The browser is open, and nobody signs in. */
 const never: Browser = () => new Promise<void>(() => {})
 
 interface Harness {
   readonly fake: FakeOAuth
   /** The addresses the plugin opened in the browser, and what the browser does with the next one. */
-  readonly browser: { opens: string[]; set(how: Browser): void }
+  readonly browser: {
+    opens: string[]
+    set(how: Browser): void
+    /** The browser cannot be opened: the program of the browser fails with this reason, and the person is given nothing. */
+    refuse(reason: string): void
+  }
   /** What the source saved, in order. */
   readonly saved: OAuthSaved[]
   readonly logs: { level: string; message: string; fields: Record<string, unknown> }[]
@@ -52,7 +57,18 @@ async function harness(
       answers: options.answers,
     })
   // By default the browser signs in at once, the way a person would.
-  const browser = { opens: [] as string[], how: personOf(fake) as Browser, set(how: Browser) { this.how = how } }
+  const browser = {
+    opens: [] as string[],
+    how: personOf(fake) as Browser,
+    refusal: undefined as Error | undefined,
+    set(how: Browser) {
+      this.how = how
+      this.refusal = undefined
+    },
+    refuse(reason: string) {
+      this.refusal = new Error(reason)
+    },
+  }
   const saved: OAuthSaved[] = options.shared?.saved ?? []
   const logs: Harness["logs"] = []
   const log = (level: string) => (message: string, fields?: Record<string, unknown>) => void logs.push({ level, message, fields: fields ?? {} })
@@ -71,8 +87,10 @@ async function harness(
       },
     },
     openBrowser: async (address) => {
+      if (browser.refusal !== undefined) throw browser.refusal
       browser.opens.push(address)
-      await browser.how(address)
+      // The program of the browser ends well at once, as the opener of the desktop does: what the person does in the browser is not waited for.
+      void browser.how(address).catch(() => {})
     },
     log: { debug: log("debug"), info: log("info"), warn: log("warn") } as unknown as Pick<Logger, "debug" | "info" | "warn">,
   })
@@ -104,7 +122,6 @@ describe("the source of tokens of the OAuth sign-in", () => {
   test("the first sign-in opens the browser, waits for it and keeps the refresh token", async () => {
     const h = await harness()
     try {
-      expect(h.source.event).toEqual({ method: "oauth" })
       expect(await h.source.details!()).toEqual({ refresh: "none", key: "present" })
       const { promise, opened } = attempt(h.source)
       const token = await promise
@@ -347,7 +364,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
   test("a browser that could not be opened ends the attempt at once, and no address of the sign-in is written", async () => {
     const h = await harness()
     try {
-      h.browser.set(() => Promise.reject(new Error("no browser here")))
+      h.browser.refuse("no browser here")
       const err = await caught(attempt(h.source).promise)
       // The attempt ends at once; the user was asked for nothing.
       expect(err.interactive).toBe(false)
@@ -410,7 +427,7 @@ describe("the source of tokens of the OAuth sign-in", () => {
 })
 
 describe("the source in the hands of the manager of the token", () => {
-  test("the manager tells the interface part that the browser waits, with the way of the sign-in; a cancel ends it", async () => {
+  test("the manager tells the interface part that the browser waits; a cancel ends it", async () => {
     const h = await harness()
     const host = fakeHost()
     const manager = new TokenManager({ source: h.source, lockPath: join(dir, "lock-cancel") }, host.host)
@@ -419,15 +436,15 @@ describe("the source in the hands of the manager of the token", () => {
       const pending = manager.ensure()
       await Bun.sleep(30)
       expect(manager.phase()).toBe("interactive")
-      expect(host.events).toEqual([{ type: "auth.waiting", method: "oauth", timeoutMs: 300_000 }])
+      expect(host.events).toEqual([{ type: "auth.waiting", timeoutMs: 300_000 }])
       expect(await manager.details()).toEqual({ refresh: "none", key: "present" })
       // The user cancels: the state becomes signed-out.
       expect(manager.cancel()).toBe(true)
       expect(((await pending.catch((err: unknown) => err)) as Error).message).toMatch(/sign-in was cancelled/)
       expect(manager.phase()).toBe("signed-out")
-      expect(host.events.at(-1)).toMatchObject({ type: "auth.failed", method: "oauth" })
-      // The log of the manager names the way in its lines about the token.
-      expect(host.logs.find((line) => line.message === "token refresh started")!.data).toMatchObject({ method: "oauth" })
+      expect(host.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
+      // The lines of the manager about the token name no way of signing in: there is one.
+      expect(JSON.stringify(host.logs)).not.toContain("oauth")
     } finally {
       h.fake.close()
     }
@@ -442,10 +459,10 @@ describe("the source in the hands of the manager of the token", () => {
       const state = await manager.ensure()
       expect(h.fake.accepts(state.token)).toBe(true)
       expect(host.events).toEqual([
-        { type: "auth.waiting", method: "oauth", timeoutMs: 300_000 },
-        { type: "auth.succeeded", method: "oauth", expiresAt: state.expiresAt },
+        { type: "auth.waiting", timeoutMs: 300_000 },
+        { type: "auth.succeeded", expiresAt: state.expiresAt },
       ])
-      expect(host.logs.find((line) => line.message === "token refreshed")!.data).toMatchObject({ method: "oauth", interactive: true })
+      expect(host.logs.find((line) => line.message === "token refreshed")!.data).toMatchObject({ interactive: true })
       expect(await manager.details()).toMatchObject({ refresh: "present" })
     } finally {
       h.fake.close()

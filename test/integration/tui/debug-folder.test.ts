@@ -5,8 +5,8 @@
  * file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { CLOUD, FOLDER, TOKEN } from "../opencode-run/helpers.js"
-import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, fixture } from "./helpers.js"
+import { CLOUD, FOLDER } from "../opencode-run/helpers.js"
+import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, accessToken, fixture } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug", () => {
@@ -43,10 +43,12 @@ describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug",
     expect(screen.copied().at(-1)).toContain(`Cloud: ${CLOUD}`)
 
     // The plugin read the document of the endpoints (public: no token), then asked Resource Manager with the token of the account.
+    const token = accessToken(fx)
+    expect(fx.box.signIn.accepts(token)).toBe(true)
     const asked = fx.studio.requests.filter((request) => request.path === "/endpoints" || request.path.startsWith("/resource-manager/"))
     expect(asked.map((request) => request.path)).toEqual(["/endpoints", `/resource-manager/v1/folders/${FOLDER}`, `/resource-manager/v1/clouds/${CLOUD}`])
     expect(asked[0].headers.authorization).toBeUndefined()
-    expect(asked.slice(1).map((request) => request.headers.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`])
+    expect(asked.slice(1).map((request) => request.headers.authorization)).toEqual([`Bearer ${token}`, `Bearer ${token}`])
 
     // Opened once more, the window comes from the answers that were kept: Yandex Cloud is not asked again.
     screen.write("\x1b")
@@ -81,6 +83,8 @@ describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug",
     // Every row is a label and a value, separated by the width of the column of the labels.
     const labelled = screen
       .rows()
+      // The body of the window scrolls here, and its scrollbar stands at the right edge of every row.
+      .map((line) => line.replace(/█+\s*$/, ""))
       .map((line) => /^\s*(.+?)\s\s+(.*?)\s*$/.exec(line))
       .filter((match) => match !== null)
       .map((match) => `${match[1]}: ${match[2]}`)

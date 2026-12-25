@@ -1,17 +1,17 @@
 /**
- * Helpers of the `opencode run` tests: a fake AI Studio on 127.0.0.1, an
- * isolated OpenCode environment, and a way to start the real `opencode`.
+ * Helpers of the `opencode run` tests: a fake AI Studio, a fake sign-in
+ * server, an isolated OpenCode environment, and a way to start the real
+ * `opencode`.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 
 export const REPO = join(import.meta.dir, "..", "..", "..")
-export const FAKE_YC = join(REPO, "test", "helpers", "fake-yc.mjs")
 /** The stand-in for the program that opens a browser (started through the environment variable `BROWSER`). */
 export const FAKE_BROWSER = join(REPO, "test", "helpers", "fake-browser.mjs")
-export const TOKEN = "t0ken-from-yc-0123456789-abcdef"
 export const FOLDER = "b1gfixtures000000000"
 export const MODEL = `gpt://${FOLDER}/aliceai-llm-flash/latest`
 export const PROVIDER = "yandex-ai-studio"
@@ -146,30 +146,48 @@ export function startFakeStudio(
 
 // ---- OpenCode environment ----
 
-/** True when the tests can start: the real `opencode` is installed and `yc` can be faked. */
+/** True when the tests can start: the real `opencode` is installed and the stand-in for the browser is there. */
 export const CAN_RUN: boolean =
   process.platform === "linux" &&
   spawnSync("opencode", ["--version"], { stdio: "ignore" }).error === undefined &&
-  existsSync(FAKE_YC)
+  existsSync(FAKE_BROWSER)
 
 /**
  * A directory with its own OpenCode configuration and data, so the tests never
- * touch the user's setup, plus the plugin options pointing at the fakes.
+ * touch the user's setup, plus the plugin options pointing at the fakes: a
+ * fake sign-in server (`signIn`) is started for the sandbox and the browser
+ * is the stand-in (`FAKE_BROWSER`), which signs in at once unless the test
+ * tells it otherwise through the variables `FAKE_BROWSER*`. `login` is the
+ * login page of the fake sign-in server (see `startFakeOAuth`).
  */
-export function sandbox() {
+export function sandbox(setup: { login?: "auto" | "page" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "yandex-ai-studio-run-"))
   const home = join(dir, "home")
   // The temporary directory of the OpenCode of this sandbox; the lock of the token refresh is made in it.
   const tmp = join(dir, "tmp")
   mkdirSync(tmp)
   const env = cleanEnv()
+  // The sign-in server and the API of IAM (see `test/helpers/fake-oauth.ts`).
+  const signIn = startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"], login: setup.login })
+  // Every start of the stand-in for the browser is a line here.
+  const browserLog = join(dir, "browser.log")
   let options: Record<string, unknown> = {}
   let config: Record<string, unknown> = {}
   const context = {
     dir,
-    /** Plugin options: the fake API and the fake `yc`, plus whatever the test adds. */
+    signIn,
+    browserLog,
+    /** How many times the plugin asked for the browser. */
+    browserOpens: () => (existsSync(browserLog) ? readFileSync(browserLog, "utf8").split("\n").filter(Boolean).length : 0),
+    /** Plugin options: the fake sign-in server, plus whatever the test adds. */
     setOptions(extra: Record<string, unknown>) {
-      options = { ycBin: FAKE_YC, ...extra }
+      options = {
+        oauthBaseURL: signIn.issuer,
+        iamBaseURL: signIn.iamBaseURL,
+        // The system chooses the port: the real one (1455) may be taken on the machine that runs the tests.
+        oauthCallbackPort: 0,
+        ...extra,
+      }
     },
     /**
      * Settings of OpenCode itself for the test, next to the plugin: for
@@ -196,11 +214,17 @@ export function sandbox() {
         // waits for another test when they run side by side, nor for the windows of OpenCode of the person
         // at the machine, and holds no lock of theirs.
         TMPDIR: tmp,
+        // The browser of the plugin is the stand-in of the tests: the real one is never opened.
+        BROWSER: FAKE_BROWSER,
+        FAKE_BROWSER_LOG: browserLog,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [{ package: REPO, options }] }),
         ...extra,
       }
     },
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      signIn.close()
+      rmSync(dir, { recursive: true, force: true })
+    },
   }
   return context
 }

@@ -9,6 +9,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { CAN_RUN, DEBUG_DESCRIPTION, MANY_OPTIONS, TEST_TIMEOUT, fixture, frame, onView, showsRows } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
+/**
+ * The height of the terminal of the tests: the body of the window with
+ * `MANY_OPTIONS` is thirty-nine rows, and the window takes eight more (its
+ * frame and a free row at each edge of the screen), so that the whole window
+ * is on view.
+ */
+const WHOLE_ROWS = 47
+
 describe.skipIf(!CAN_RUN)("the window of /yc-debug on the screen", () => {
   const fx = fixture()
   beforeEach(fx.prepare, TEST_TIMEOUT)
@@ -19,9 +27,9 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug on the screen", () => {
   })
 
   test("/yc-debug is in the middle of the screen and whole on it, with a body as long as on a real setup", async () => {
-    // A terminal forty-three rows high: with a body of this length the window
-    // used to run down to the last row of the screen, with the footer on it.
-    const screen = await fx.openTui(undefined, MANY_OPTIONS, { rows: 43, cols: 184 })
+    // A terminal of exactly this height: with a longer body the window used
+    // to run down to the last row of the screen, with the footer on it.
+    const screen = await fx.openTui(undefined, MANY_OPTIONS, { rows: WHOLE_ROWS, cols: 184 })
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
     // The last line of the window is on view: the whole body is.
     await screen.waitFor("Level")
@@ -40,7 +48,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug on the screen", () => {
   }, TEST_TIMEOUT)
 
   test("the window follows the terminal when its size changes", async () => {
-    const screen = await fx.openTui(undefined, MANY_OPTIONS, { rows: 43, cols: 184 })
+    const screen = await fx.openTui(undefined, MANY_OPTIONS, { rows: WHOLE_ROWS, cols: 184 })
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
     await screen.waitFor("Level")
     await Bun.sleep(500)
@@ -57,7 +65,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug on the screen", () => {
     expect(screen.lines().some((line) => /Level\s+INFO/.test(line))).toBe(false)
 
     // And large again: the whole body is on view once more.
-    screen.resize({ rows: 43 })
+    screen.resize({ rows: WHOLE_ROWS })
     await screen.waitFor("Level")
     await Bun.sleep(500)
     expect(onView(screen)).toBeUndefined()

@@ -2,9 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { QUOTA_WARN_PERCENT, YandexAuth } from "../../src/rpc.js"
-import { TokenManager, type TokenEvent, type TokenManagerOptions } from "../../src/token.js"
+import { TokenManager, type TokenEvent } from "../../src/token.js"
 import { nextStage, SIGN_IN_STAGES, type SignInStage } from "../../src/signin-stage.js"
-import { fakeYc, tempDir } from "./helpers/fake-yc.js"
+import { fakeSource, tempDir, type FakeAttempt } from "./helpers/fake-source.js"
 import { fakeHost } from "./helpers/token-host.js"
 import { validateSchema, type Schema } from "./helpers/json-schema.js"
 
@@ -19,18 +19,15 @@ const METHODS = Object.keys(YandexAuth.methods) as MethodName[]
 const eventSchema = (name: EventName): Schema => YandexAuth.events[name].schema as Schema
 const method = (name: MethodName) => YandexAuth.methods[name]
 
-/** Runs one `yc` scenario and returns the auth events the token manager raised. */
-async function tokenEvents(run: (child: ReturnType<typeof fakeYc>["calls"][number]["child"]) => void, options: Partial<TokenManagerOptions> = {}) {
+/** Runs one scenario of the sign-in and returns the auth events the token manager raised. */
+async function tokenEvents(run: (attempt: FakeAttempt) => void) {
   const { host, events } = fakeHost()
-  const yc = fakeYc()
-  // The options of the test come last: a browser scenario gives a long quiet limit, and the marker of the browser may come late on a slow runner.
-  const manager = new TokenManager(
-    { lockPath: join(dir, "lock"), spawn: yc.spawn, quietTimeoutMs: 20, interactiveTimeoutMs: 40, ...options },
-    host,
-  )
+  // The limit of the browser is the one of the manager: the browser that nobody signs in to times out.
+  const source = fakeSource({ interactiveTimeoutMs: 40 })
+  const manager = new TokenManager({ lockPath: join(dir, "lock"), source: source.source, interactiveTimeoutMs: 40 }, host)
   const pending = manager.ensure().catch(() => undefined)
-  while (yc.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
-  run(yc.calls[0].child)
+  while (source.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
+  run(source.calls[0]!)
   await pending
   return events as TokenEvent[]
 }
@@ -63,24 +60,22 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(method("status").input as Schema, { verbose: true })).not.toEqual([])
     const status = method("status").output as Schema
     expect(validateSchema(status, { state: "missing" })).not.toEqual([])
-    // The way of the sign-in and the id of the provider are part of the answer: the interface part cannot read the options.
-    expect(validateSchema(status, { state: "missing", method: "yc" })).not.toEqual([])
-    expect(validateSchema(status, { state: "missing", providerID: "yandex-ai-studio" })).not.toEqual([])
-    expect(validateSchema(status, { state: "missing", method: "yc", providerID: "yandex-ai-studio" })).toEqual([])
-    expect(validateSchema(status, { state: "valid", expiresAt: 1, method: "yc", providerID: "my-studio" })).toEqual([])
+    // The id of the provider is part of the answer: the interface part cannot read the options.
+    expect(validateSchema(status, { state: "missing", providerID: "yandex-ai-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, providerID: "my-studio" })).toEqual([])
     // The state is for the indicator alone: the window of the sign-in follows the stage, not the state.
-    expect(validateSchema(status, { state: "interactive", method: "yc", providerID: "yandex-ai-studio", timeoutMs: 1 })).not.toEqual([])
-    expect(validateSchema(status, { state: "interactive", method: "yc", providerID: "yandex-ai-studio", profile: "sandbox" })).not.toEqual([])
-    expect(validateSchema(status, { state: "valid", method: "google", providerID: "yandex-ai-studio" })).not.toEqual([])
-    // The two states without a sign-in are part of the contract; the first was never sent before.
-    for (const state of ["interactive", "signed-out", "failed"])
-      expect(validateSchema(status, { state, method: "yc", providerID: "yandex-ai-studio" })).toEqual([])
-    expect(validateSchema(status, { state: "ready", method: "yc", providerID: "yandex-ai-studio" })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", timeoutMs: 1 })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", method: "oauth" })).not.toEqual([])
+    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio" })).toEqual([])
+    // The states without a sign-in are part of the contract.
+    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state, providerID: "yandex-ai-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "ready", providerID: "yandex-ai-studio" })).not.toEqual([])
     // The methods `stage` and `close` answer the stage of the window of the sign-in (see the tests of the stage below).
     expect(method("stage").output).toEqual(method("close").output)
-    expect(validateSchema(method("stage").output as Schema, { stage: "closed", method: "yc" })).toEqual([])
-    expect(validateSchema(method("close").output as Schema, { stage: "closed", method: "yc" })).toEqual([])
-    expect(validateSchema(method("close").output as Schema, { stage: "open", method: "yc" })).not.toEqual([])
+    expect(validateSchema(method("stage").output as Schema, { stage: "closed" })).toEqual([])
+    expect(validateSchema(method("close").output as Schema, { stage: "closed" })).toEqual([])
+    expect(validateSchema(method("close").output as Schema, { stage: "open" })).not.toEqual([])
+    // The shape is flat: which fields belong to which stage is kept by the automaton (see the test below).
     const usage = method("usage").output as Schema
     expect(validateSchema(usage, null)).toEqual([])
     expect(validateSchema(usage, { planType: "pro", primaryPercent: 1, secondaryPercent: 2, limitReached: false })).toEqual([])
@@ -118,7 +113,7 @@ describe("YandexAuth contract", () => {
     const report = {
       options: {},
       subscription: { folder: null },
-      token: { state: "missing", refreshing: false, method: "yc", browserSignIns: 0 },
+      token: { state: "missing", refreshing: false, browserSignIns: 0 },
       models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
       usage: null,
       log: { file: "/log/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
@@ -131,8 +126,8 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, log: { ...report.log, level: "debug" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, log: { ...report.log, failures: "none" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, log: { ...report.log, path: "/log/x" } })).not.toEqual([])
-    // What the OAuth sign-in keeps: only the named values go through.
-    const token = { ...report.token, method: "oauth" }
+    // What the sign-in keeps: only the named values go through.
+    const token = report.token
     for (const extra of [{ refresh: "present" }, { refresh: "rejected" }, { key: "unreadable" }, { key: "not created yet" }]) {
       expect(validateSchema(debug, { ...report, token: { ...token, ...extra } })).toEqual([])
     }
@@ -148,7 +143,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, token: { ...report.token, window: true } })).not.toEqual([])
     // The count of the browser sign-ins is a number and is always there; the reason of a missing quota is a string, and only when there is one.
     expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: 2 } })).toEqual([])
-    expect(validateSchema(debug, { ...report, token: { state: "missing", refreshing: false, method: "yc" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, token: { state: "missing", refreshing: false } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: "none" } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, usageError: "the usage endpoint is switched off" })).toEqual([])
     expect(validateSchema(debug, { ...report, usageError: null })).not.toEqual([])
@@ -157,10 +152,10 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
     const full = {
       ...report,
-      options: { profile: "sandbox", models: ["gpt://a/latest"], usageEndpoint: null },
+      options: { models: ["gpt://a/latest"], usageEndpoint: null },
       unknownOptions: ["modelPrefixes", "modelsEndpoint"],
       subscription: {
-        folder: { id: "b1g", source: "yc", name: "the folder" },
+        folder: { id: "b1g", source: "subscriptions", name: "the folder" },
         cloudId: "yc.c",
         cloudName: "the cloud",
         selected: { id: "s1", cloud_id: "yc.c", created_at: "2026-01-01T00:00:00Z" },
@@ -170,7 +165,6 @@ describe("YandexAuth contract", () => {
         refreshing: true,
         expiresAt: 1,
         preview: "t0ken-…(31)",
-        method: "oauth",
         refresh: "none",
         refreshedAt: 1,
         key: "present",
@@ -189,26 +183,30 @@ describe("YandexAuth contract", () => {
     // The mark says "still looking": it is a boolean.
     expect(validateSchema(debug, { ...full, subscription: { folder: null, folderPending: "yes" } })).not.toEqual([])
     // A folder of an unknown origin or without an id, a token in full, a state that does not
-    // exist, a leftover of the options repeated in a section, and a section left out are rejected.
+    // exist, a way of signing in that no longer exists, a leftover of the options repeated in a
+    // section, and a section left out are rejected.
     expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "guess" } } })).not.toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { source: "yc" } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { source: "subscriptions" } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, token: { ...full.token, method: "oauth" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "option" } } })).toEqual([])
     // The fields of the subscription come as strings, whatever the API gave.
     expect(validateSchema(debug, { ...full, subscription: { folder: null, selected: { id: 7 } } })).not.toEqual([])
     // The names of the folder and of its cloud come from Resource Manager, and the id of the cloud from there or from the subscription: one at a time or all.
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" } } })).toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc", name: "the folder" } } })).toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudId: "yc.c" } })).toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudName: "the cloud" } })).toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions" } } })).toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions", name: "the folder" } } })).toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions" }, cloudId: "yc.c" } })).toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions" }, cloudName: "the cloud" } })).toEqual([])
     // A name or an id is text.
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc", name: 7 } } })).not.toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudId: 7 } })).not.toEqual([])
-    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "yc" }, cloudName: ["the cloud"] } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions", name: 7 } } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions" }, cloudId: 7 } })).not.toEqual([])
+    expect(validateSchema(debug, { ...full, subscription: { folder: { id: "b1g", source: "subscriptions" }, cloudName: ["the cloud"] } })).not.toEqual([])
     const { subscription: _subscription, ...withoutSubscription } = full
     expect(validateSchema(debug, withoutSubscription)).not.toEqual([])
     expect(validateSchema(debug, { ...full, token: { ...full.token, token: "t0ken-stored" } })).not.toEqual([])
     // The states without a sign-in come with the reason, in full.
     for (const state of ["interactive", "signed-out", "failed"]) {
-      expect(validateSchema(debug, { ...full, token: { state, method: "yc", refreshing: false, browserSignIns: 0, error: "yc exited with code 1" } })).toEqual([])
+      expect(validateSchema(debug, { ...full, token: { state, refreshing: false, browserSignIns: 0, error: "the sign-in server did not answer" } })).toEqual([])
     }
     // A state that does not exist, and a reason that is not text.
     expect(validateSchema(debug, { ...full, token: { ...full.token, state: "unknown" } })).not.toEqual([])
@@ -219,10 +217,9 @@ describe("YandexAuth contract", () => {
   })
 
   test("token events conform once the lifecycle discriminator is removed; the browser opened is told by the stage", async () => {
-    // A browser that waits: the quiet timeout does not matter here, and starting the fake `yc` may be slow on a loaded runner.
-    const waiting: TokenEvent[] = await tokenEvents((child) => child.interactiveLogin("t0ken-0123456789", 5_000), { quietTimeoutMs: 5_000 })
-    const succeeded: TokenEvent[] = await tokenEvents((child) => child.succeed("t0ken-0123456789"))
-    const failed: TokenEvent[] = await tokenEvents((child) => child.closeAfter(1))
+    const waiting: TokenEvent[] = await tokenEvents((attempt) => attempt.openBrowser())
+    const succeeded: TokenEvent[] = await tokenEvents((attempt) => attempt.succeed("t0ken-0123456789"))
+    const failed: TokenEvent[] = await tokenEvents((attempt) => attempt.fail())
     const events = [...waiting, ...succeeded, ...failed]
     // The browser login of the first scenario is left unfinished, so it times out.
     expect(events.map((event) => event.type)).toEqual(["auth.waiting", "auth.failed", "auth.succeeded", "auth.failed"])
@@ -232,7 +229,7 @@ describe("YandexAuth contract", () => {
       if (event.type === "auth.waiting") {
         expect(EVENTS).not.toContain("auth.waiting")
         const { type: _type, ...waiting } = event
-        const stage = nextStage(undefined, { kind: "browser", method: waiting.method ?? "yc", timeoutMs: waiting.timeoutMs, ...(waiting.profile !== undefined ? { profile: waiting.profile } : {}) })
+        const stage = nextStage(undefined, { kind: "browser", timeoutMs: waiting.timeoutMs })
         expect(validateSchema(eventSchema("auth.stage"), stage, "auth.stage")).toEqual([])
         continue
       }
@@ -255,15 +252,13 @@ describe("YandexAuth contract", () => {
     const schema = eventSchema("auth.stage")
     // The methods `stage` and `close` answer what the event announces.
     expect(method("stage").output as Schema).toEqual(eventSchema("auth.stage"))
-    const yc = "yc" as const
     const stages: SignInStage[] = [
-      { stage: "closed", method: yc },
-      { stage: "closed", method: yc, cancelled: true },
-      { stage: "browser", method: yc, timeoutMs: 1 },
-      { stage: "browser", method: yc, profile: "sandbox", timeoutMs: 1 },
-      { stage: "account", method: yc },
-      { stage: "retry", method: yc, reason: "asked again" },
-      { stage: "error", method: "oauth", reason: "not completed", timedOut: true },
+      { stage: "closed" },
+      { stage: "closed", cancelled: true },
+      { stage: "browser", timeoutMs: 1 },
+      { stage: "account" },
+      { stage: "retry", reason: "asked again" },
+      { stage: "error", reason: "not completed", timedOut: true },
     ]
     for (const stage of stages) {
       expect(validateSchema(schema, stage, stage.stage)).toEqual([])
@@ -271,24 +266,18 @@ describe("YandexAuth contract", () => {
     }
     // The shape is flat (the validator of OpenCode has no `oneOf`), so which
     // fields belong to which stage is the automaton's to keep (see
-    // `test/unit/signin-stage.test.ts`); the contract rejects a stage or a
-    // way of signing in that does not exist, and a value of the wrong kind.
-    expect(validateSchema(schema, { stage: "choose", method: yc })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "browser", method: "google", timeoutMs: 1 })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "browser", method: yc, timeoutMs: "1" })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "closed", method: yc, cancelled: "yes" })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "closed", method: 1 })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "error", method: yc, reason: 1, timedOut: true })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "error", method: yc, reason: "x", timedOut: true, extra: 1 })).not.toEqual([])
-    expect(validateSchema(schema, { stage: "closed" })).not.toEqual([])
+    // `test/unit/signin-stage.test.ts`); the contract rejects a stage that
+    // does not exist, a value of the wrong kind, and the way of signing in
+    // that the versions before OAuth wrote into the stage.
+    expect(validateSchema(schema, { stage: "choose" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "browser", timeoutMs: "1" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "closed", cancelled: "yes" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "error", reason: 1, timedOut: true })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "error", reason: "x", timedOut: true, extra: 1 })).not.toEqual([])
     // The names of the contract are the names of the automaton of the window.
     expect(schema.properties?.stage.enum).toEqual([...SIGN_IN_STAGES])
   })
 
-  test("with a profile the events carry it", async () => {
-    const [event] = await tokenEvents((child) => child.succeed("t0ken-0123456789"), { profile: "sandbox" })
-    expect(event).toMatchObject({ type: "auth.succeeded", profile: "sandbox" })
-  })
 })
 
 describe("toasts the contract allows", () => {
