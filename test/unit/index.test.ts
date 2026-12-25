@@ -26,17 +26,27 @@ const POSIX = process.platform !== "win32"
 /** The fake browser is started as an executable, like the fake `yc`. */
 const FAKE_BROWSER = join(import.meta.dir, "..", "helpers", "fake-browser.mjs")
 const STORAGE_KEY = "iam-token"
-/** What was found for the account of a token, kept for it (see `ACCOUNT_KEY` in `src/index.ts`). */
-const ACCOUNT_KEY = "token-account"
+/**
+ * The account of a token as the plugin keeps it with the token, since the
+ * sign-in ends with both: the folder the subscriptions named, and the
+ * subscription itself.
+ */
+const theAccount = (folderId: string, id = "assfixturesubscription") => ({ folderId, subscription: { id, folder_id: folderId } })
 /** With a trailing slash, to check that endpoints are joined without doubling it. */
 const BASE = `${ENDPOINT}/`
 const STORED = "t0ken-stored-0123456789-abcdef"
 
-/** The record of a saved token as the plugin writes it: the way it was made is part of it (`yc` unless a test names another; `null`: a record of an older version, without the way). */
-const storedState = (token = STORED, method: "yc" | "oauth" | null = "yc") => ({
+/**
+ * The record of a saved sign-in as the plugin writes it: the token, the way
+ * it was made (`yc` unless a test names another; `null`: a record of an older
+ * version, without the way), and the account of the token when a test gives
+ * one — the sign-in ends with the token and its account.
+ */
+const storedState = (token = STORED, method: "yc" | "oauth" | null = "yc", account?: ReturnType<typeof theAccount>) => ({
   token,
   expiresAt: Date.now() + 11 * 3_600_000,
   ...(method === null ? {} : { method }),
+  ...(account === undefined ? {} : { account }),
 })
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -307,10 +317,11 @@ describe("setup()", () => {
     expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", method: "yc", expiresAt: expect.any(Number), providerID: "my-studio" })
   })
 
-  test("the folder is discovered from the subscriptions when it is not configured", async () => {
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+  test.skipIf(!POSIX)("the folder is found for the account during the sign-in when it is not configured", async () => {
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE })
     await settle(context)
-    // The first registration runs before the discovery; the reload brings the header.
+    // The first registration runs before the sign-in; the reload brings the token and the header.
     expect(context.providerAdds[0].info.settings!.headers).toBeUndefined()
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
     // The usage is asked for before the catalog and does not wait for it.
@@ -320,6 +331,20 @@ describe("setup()", () => {
       "/models-codex",
     ])
     expect((await pluginLog()).info.join("\n")).toContain(`message="folder-id from the subscription" folder=${FOLDER} `)
+    // The sign-in is saved as one record: the token and the account of it.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED, method: "yc", account: theAccount(FOLDER) })
+  })
+
+  test.skipIf(!POSIX)("a saved token of the version that kept the folder apart from the token is not taken: the plugin signs in again, quietly while yc has a session", async () => {
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState(STORED, "yc", undefined), "token-account": { token: STORED, account: theAccount(FOLDER) } })
+    await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+    // The subscriptions were asked once, with the token of the new sign-in, and the old record of the folder is gone.
+    expect(http.calls.filter((c) => c.url.endsWith("/subscriptions")).map((c) => c.headers.authorization)).toEqual([`Bearer ${STORED}`])
+    expect(context.storage.has("token-account")).toBe(false)
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ account: theAccount(FOLDER) })
+    expect((await pluginLog()).info.some((line) => line.includes("has no account of its own and is not taken"))).toBe(true)
   })
 
   test("the usage is asked for without waiting for the model catalog", async () => {
@@ -340,44 +365,65 @@ describe("setup()", () => {
     expect(asked.usage - asked.catalog).toBeLessThan(500)
   }, 10_000)
 
-  test("several subscriptions are reported, the first one wins", async () => {
+  test.skipIf(!POSIX)("several subscriptions are reported, and the first one with a folder wins", async () => {
     overrides["/subscriptions"] = () => ({
-      body: { subscriptions: [{ id: "a", folder_id: "folder-a" }, { id: "b", folder_id: "folder-b" }] },
+      body: { subscriptions: [{ id: "a", folder_id: "" }, { id: "b", folder_id: "folder-b" }, { id: "c", folder_id: "folder-c" }] },
     })
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE })
     await settle(context)
-    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
-    expect((await pluginLog()).warn.join("\n")).toMatch(/several active subscriptions.* subscriptions=2/)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-b" })
+    expect((await pluginLog()).warn.join("\n")).toMatch(/several active subscriptions.* subscriptions=3/)
   })
 
   test("an explicit folderId wins over the subscriptions", async () => {
     overrides["/subscriptions"] = () => ({ status: 500 })
-    const context = await start({ baseURL: BASE, folderId: "explicit" }, { [STORAGE_KEY]: storedState() })
+    // The record keeps the account of an earlier sign-in, made without the option: the option wins all the same.
+    const context = await start({ baseURL: BASE, folderId: "explicit" }, { [STORAGE_KEY]: storedState(STORED, "yc", theAccount(FOLDER)) })
     await settle(context)
     expect(http.calls.some((c) => c.url.endsWith("/subscriptions"))).toBe(false)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "explicit" })
   })
 
-  test("without any folder the plugins reports a warning and does not fetch the listings", async () => {
-    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
+  test("the option folderId set to null is not set: the account of the token names the folder", async () => {
+    // The options come from the configuration as it is written: `null` is how a value is cleared there.
+    const context = await start({ baseURL: BASE, folderId: null }, { [STORAGE_KEY]: storedState(STORED, "yc", theAccount(FOLDER)) })
     await settle(context)
-    expect(reports(context, "warning")).toEqual([
-      "folderId is not found (not in the options, not in the subscriptions, not in the yc profile): the models will not load without OpenAI-Project",
-    ])
-    expect(settings(context).headers).toBeUndefined()
-    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions", "/api/codex/usage"])
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
   })
 
-  test("a subscriptions endpoint that keeps failing is reported once, after its retries", async () => {
+  test.skipIf(!POSIX)("an account without a subscription that has a folder ends the sign-in with its reason: the token is not saved, and nothing of the account is asked", async () => {
+    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE })
+    await until("the failed sign-in", () => context.emitted.some((e) => e.name === "auth.failed"))
+    const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; cancelled: boolean }
+    expect(failure).toMatchObject({ reason: expect.stringContaining("account has no subscription with a folder"), cancelled: false })
+    expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+    expect(settings(context).headers).toBeUndefined()
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "failed" })
+    // The subscriptions were asked once: an answer that is final is not asked again.
+    expect(http.calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions"])
+  })
+
+  test.skipIf(!POSIX)("a subscriptions endpoint that does not answer is asked again with a growing pause while the window of the sign-in is open", async () => {
     overrides["/subscriptions"] = () => ({ status: 500, body: "boom" })
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
-    // Two retries follow the first attempt, half a second and a second later.
-    await until("the report of the failed discovery", () => reports(context, "error").length > 0)
-    expect(http.calls.filter((c) => c.url.endsWith("/subscriptions"))).toHaveLength(3)
-    expect(reports(context, "error")).toHaveLength(1)
-    expect(reports(context, "error")[0]).toContain("/subscriptions did not answer after the retries")
-    expect(reports(context, "error")[0]).toContain("set folderId")
+    process.env.FAKE_YC_TOKEN = STORED
+    // The catalog is switched off: the start of the plugin does not wait for the round that waits for the subscriptions.
+    const context = await start({ baseURL: BASE, codexModelsEndpoint: null })
+    // The first request failed: the window of the sign-in opens with the reason, and nothing is saved yet.
+    const stages = () => context.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)
+    await until("the request asked again", () => http.calls.filter((c) => c.url.endsWith("/subscriptions")).length >= 2)
+    expect(stages()).toEqual(["retry"])
+    expect(context.emitted.find((e) => e.name === "auth.stage")!.payload).toMatchObject({ stage: "retry", reason: expect.stringContaining("subscriptions did not answer") })
+    expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "refreshing" })
+
+    // The subscriptions answer: the sign-in ends, the window closes, and the folder is the one of the subscription.
+    overrides["/subscriptions"] = () => ({ body: fixture("subscriptions.json") })
+    await until("the sign-in", () => settings(context).headers?.["OpenAI-Project"] === FOLDER)
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: STORED, account: theAccount(FOLDER) })
+    expect(stages()).toEqual(["retry", "closed"])
   })
 
   test("a disabled listing leaves only the configured models and no requests are made", async () => {
@@ -808,7 +854,13 @@ describe("the account of the token", () => {
   /** Two accounts: AI Studio answers with the folder of the account of the token that asks. */
   const ONE = "t0ken-account-one-0123456789"
   const TWO = "t0ken-account-two-0123456789"
-  const accountOf = (call: HttpCall) => (call.headers.authorization?.includes("account-two") ? "two" : "one")
+  const accountOfToken = (token: string) => (token.includes("account-two") ? "two" : "one")
+  const accountOf = (call: HttpCall) => accountOfToken(call.headers.authorization ?? "")
+  /** The saved sign-in of an account, as the plugin keeps it since the sign-in ends with the account: the token and the folder of its subscription. */
+  const saved = (token: string) => {
+    const name = accountOfToken(token)
+    return { ...storedState(token), account: { folderId: `folder-${name}`, subscription: { id: `sub-${name}`, folder_id: `folder-${name}` } } }
+  }
   const subscriptionsOfTheAccount = () => {
     overrides["/subscriptions"] = (call) => ({
       body: { subscriptions: [{ id: `sub-${accountOf(call)}`, folder_id: `folder-${accountOf(call)}` }] },
@@ -886,111 +938,95 @@ describe("the account of the token", () => {
     expect(report.subscription.selected).toMatchObject({ id: "sub-two", folder_id: "folder-two" })
   })
 
-  test.skipIf(!POSIX)("the folder of the previous account stays in use while the subscriptions do not answer for the new token, and nothing is reported", async () => {
+  test.skipIf(!POSIX)("the token of the previous account stays in use while the subscriptions do not answer for the token /yc-auth brought: the sign-in asks again", async () => {
     let answering = true
     overrides["/subscriptions"] = (call) =>
       accountOf(call) === "two" && !answering
         ? { status: 500 }
         : { body: { subscriptions: [{ id: "sub", folder_id: `folder-${accountOf(call)}` }] } }
     process.env.FAKE_YC_TOKEN = ONE
-    const context = await start({ baseURL: BASE, ycBin: FAKE_YC })
+    const context = await start({ baseURL: BASE })
     await settle(context)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
 
+    // `/yc-auth` with the token of another account, and the subscriptions do not answer for it: the token in use is not replaced yet, and the window of the sign-in says what is asked again.
     answering = false
     process.env.FAKE_YC_TOKEN = TWO
-    await context.commands.get("yc-auth")!()
-    // Two retries follow each attempt, half a second and a second later.
-    await until("the retries for the new token", () => http.calls.filter((c) => c.url.endsWith("/subscriptions")).length >= 4)
-    // The folder of the previous account is still in use: the models keep loading, and nothing is reported about it.
+    const forced = context.commands.get("yc-auth")!()
+    await until("the request asked again", () => http.calls.filter((c) => c.url.endsWith("/subscriptions")).length === 2)
+    expect(context.emitted.find((e) => e.name === "auth.stage")!.payload).toMatchObject({ stage: "retry", reason: expect.stringContaining("subscriptions did not answer") })
+    expect(settings(context).apiKey).toBe(ONE)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
-    expect(reports(context, "error")).toEqual([])
-    expect((await pluginLog()).warn.filter((line) => line.includes("subscriptions fetch failed"))).toHaveLength(1)
 
-    // The timer of the folder would ask again in two minutes; the next token asks at once.
+    // The subscriptions answer: the sign-in ends with the token of that account and its folder.
     answering = true
-    await context.commands.get("yc-auth")!()
-    await until("the folder of the new account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+    await forced
+    await settle(context)
+    expect(settings(context).apiKey).toBe(TWO)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-two" })
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: TWO, account: { folderId: "folder-two" } })
   })
 
-  test.skipIf(!POSIX)("the account of the new token has no subscription with a folder: the folder of the previous one is forgotten, with its models", async () => {
+  test.skipIf(!POSIX)("a token of /yc-auth whose account has no subscription with a folder is not taken: the command says so, and the previous account goes on working", async () => {
     overrides["/subscriptions"] = (call) => ({
       body: { subscriptions: accountOf(call) === "two" ? [] : [{ id: "sub", folder_id: "folder-one" }] },
     })
     process.env.FAKE_YC_TOKEN = ONE
-    const context = await start({ baseURL: BASE, ycBin: FAKE_YC })
+    const context = await start({ baseURL: BASE })
     await settle(context)
-    expect(lastProvider(context).models.length).toBeGreaterThan(0)
+    const modelsBefore = lastProvider(context).models.map((m) => String(m.id))
+    expect(modelsBefore.length).toBeGreaterThan(0)
 
     process.env.FAKE_YC_TOKEN = TWO
     await context.commands.get("yc-auth")!()
+    expect(reports(context, "error")).toEqual([expect.stringContaining("account has no subscription with a folder")])
     await settle(context)
-
-    expect(settings(context).headers).toBeUndefined()
-    expect(lastProvider(context).models).toEqual([])
-    const report = (await context.handlers.debug(undefined as never)) as DebugReport
-    expect(report.subscription).toEqual({ folder: null })
-    expect((await pluginLog()).info.filter((line) => line.includes("the folder of the subscription is forgotten"))).toHaveLength(1)
-    expect(reports(context, "warning").filter((text) => text.startsWith("folderId is not found"))).toHaveLength(1)
+    // The token was not saved, and the models are those of the folder that stays in use.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: ONE })
+    expect(settings(context).apiKey).toBe(ONE)
+    expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
+    expect(lastProvider(context).models.map((m) => String(m.id))).toEqual(modelsBefore)
   })
 
-  test("a token that another instance of the plugin made is followed as well: the folder is asked for again with it", async () => {
-    subscriptionsOfTheAccount()
-    // The token of this instance is about to end (`safetyMs: 0`): the periodic
-    // check then takes the token that is in the storage, as another window made it.
+  test("a token that another copy of the plugin made is followed as well, with the account it was saved with: the subscriptions are not asked", async () => {
+    // This copy has the token of the first account, which is about to end (`safetyMs: 0`), and no `yc` of its own: the periodic check then takes the token that is in the storage, as another copy made it.
     const context = await start(
       { baseURL: BASE, ycBin: join(temp, "no-yc-here"), safetyMs: 0, refreshIntervalMs: 100 },
-      { [STORAGE_KEY]: { ...storedState(ONE), expiresAt: Date.now() + 2_500 } },
+      { [STORAGE_KEY]: { ...saved(ONE), expiresAt: Date.now() + 2_500 } },
     )
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
 
-    context.storage.set(STORAGE_KEY, storedState(TWO))
+    // Another copy signed in with the second account: the token is saved with the account of it.
+    context.storage.set(STORAGE_KEY, saved(TWO))
     await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
+    expect(settings(context).apiKey).toBe(TWO)
+    expect(askedSubscriptionsWith()).toEqual([])
   })
 
   /** The event of the contract as another copy of the plugin sends it: the bus of OpenCode gives it its full name. */
   const changedElsewhere = (context: FakeContext) =>
     context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
 
-  /** The account of the first account, as the plugin keeps it with the token after the subscriptions answered. */
-  const keptAccount = (token: string) => ({ token, account: { folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } } })
   const askedSubscriptionsWith = () => http.calls.filter((call) => call.url.endsWith("/subscriptions")).map((call) => call.headers.authorization)
 
-  test("the folder found in the subscriptions is kept with the token: a copy that starts later takes it from the storage and asks nothing", async () => {
-    subscriptionsOfTheAccount()
-    // This copy has the token saved and no `yc` of its own: all it needs is the folder of the account.
-    const first = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+  test("the account found for a token is kept with it: a copy that starts later takes both from the storage and asks nothing", async () => {
+    // This copy has the token saved and no `yc` of its own.
+    const first = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: saved(ONE) })
     await settle(first)
     expect(settings(first).headers).toEqual({ "OpenAI-Project": "folder-one" })
-    // What the subscriptions answered is kept for the token it was asked with.
-    expect(first.storage.get(ACCOUNT_KEY)).toEqual(keptAccount(ONE))
 
     // A copy that starts later, like a window opened after this one: the same storage.
     const later = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, first.storage)
     await settle(later)
     expect(settings(later).headers).toEqual({ "OpenAI-Project": "folder-one" })
-    // The subscriptions were asked once, by the copy that needed the folder first.
-    expect(askedSubscriptionsWith()).toEqual([`Bearer ${ONE}`])
-    // The window of /yc-debug knows the subscription as well as the copy that asked does.
+    // The subscriptions were asked by neither copy: the account is part of the record of the token.
+    expect(askedSubscriptionsWith()).toEqual([])
+    expect(later.storage.get(STORAGE_KEY)).toMatchObject({ token: ONE, account: { folderId: "folder-one" } })
+    // The window of /yc-debug knows the subscription as well as the copy that signed in did.
     const report = (await later.handlers.debug(undefined as never)) as DebugReport
     expect(report.subscription.folder).toEqual({ id: "folder-one", source: "subscriptions" })
     expect(report.subscription.selected).toMatchObject({ id: "sub-one", folder_id: "folder-one" })
-    expect((await pluginLog()).info.filter((line) => line.includes("folder-id from the subscription kept with the token"))).toHaveLength(1)
-  })
-
-  test("a copy that did not get the folder takes the one another copy kept for the same token, without asking the subscriptions again", async () => {
-    // The subscriptions do not answer, as far as this copy sees.
-    overrides["/subscriptions"] = () => ({ status: 500 })
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
-    await settle(context)
-    expect(askedSubscriptionsWith()).toHaveLength(3)
-    expect(settings(context).headers).toBeUndefined()
-
-    // Another copy got the folder of the same token and kept it; the event of the contract tells this copy to look.
-    context.storage.set(ACCOUNT_KEY, keptAccount(ONE))
-    changedElsewhere(context)
-    await until("the folder kept by the other copy", () => settings(context).headers?.["OpenAI-Project"] === "folder-one")
-    expect(askedSubscriptionsWith()).toHaveLength(3)
   })
 
   test.skipIf(!POSIX)("a token that replaces another one without the browser keeps the folder: the subscriptions are not asked again for it", async () => {
@@ -1008,24 +1044,26 @@ describe("the account of the token", () => {
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
     expect(askedSubscriptionsWith()).toEqual([`Bearer ${ONE}`])
-    // The folder is kept for the new token as well.
-    expect(context.storage.get(ACCOUNT_KEY)).toEqual(keptAccount(AGAIN))
+    // The account is kept for the new token as well: its record has it.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ token: AGAIN, account: { folderId: "folder-one" } })
   })
 
   test("the event of the contract makes this copy read the shared sign-in at once: the token and the folder of another account", async () => {
     subscriptionsOfTheAccount()
     // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: saved(ONE) })
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
     // The plugin subscribes to its own event under the name the bus of OpenCode gives it.
     expect(context.subscriptions).toContainEqual(["rpc.yandex-ai-studio.yandex-auth.changed"])
 
     // Another copy of the plugin saved the token of the second account and sent the event.
-    context.storage.set(STORAGE_KEY, storedState(TWO))
+    context.storage.set(STORAGE_KEY, saved(TWO))
     changedElsewhere(context)
     await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
     expect(settings(context).apiKey).toBe(TWO)
+    // The account came with the token: the subscriptions were not asked.
+    expect(askedSubscriptionsWith()).toEqual([])
     // Nothing was announced: the window could work before and goes on working.
     expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
   })
@@ -1058,9 +1096,9 @@ describe("the account of the token", () => {
     const apiKey = () => settings(context).apiKey
 
     // The copy learns of a change while its check still asks for the folder: the second change is not lost.
-    context.storage.set(STORAGE_KEY, storedState(TWO))
+    context.storage.set(STORAGE_KEY, saved(TWO))
     changedElsewhere(context)
-    context.storage.set(STORAGE_KEY, storedState(ONE))
+    context.storage.set(STORAGE_KEY, saved(ONE))
     changedElsewhere(context)
     await until("the token of the last change", () => apiKey() === ONE)
   })
@@ -1111,14 +1149,14 @@ describe("the account of the token", () => {
   test("with the folder of another account the sessions of the provider go to its models: the same model by name, or the first model the provider offers", async () => {
     subscriptionsOfTheAccount()
     catalogByFolder()
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) }, sessionsOfTheFirstFolder())
+    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: saved(ONE) }, sessionsOfTheFirstFolder())
     context.pages.size = 2
     await settle(context)
     // The folder did not change: no session was touched.
     expect(context.modelSwitches).toEqual([])
 
     // Another account signed in: its folder has `aliceai-llm-flash` and has neither `deepseek-v4.1-flash` nor the model that is not listed.
-    context.storage.set(STORAGE_KEY, storedState(TWO))
+    context.storage.set(STORAGE_KEY, saved(TWO))
     changedElsewhere(context)
     await until("the sessions of the models of the first folder moved", () => context.modelSwitches.length === movedToTheSecondFolder.length)
     expect(context.modelSwitches).toEqual(movedToTheSecondFolder)
@@ -1141,7 +1179,7 @@ describe("the account of the token", () => {
     }
     const context = await start(
       { baseURL: BASE, ycBin: join(temp, "no-yc-here") },
-      { ...savedListOfTheFirstFolder, [STORAGE_KEY]: storedState(TWO) },
+      { ...savedListOfTheFirstFolder, [STORAGE_KEY]: saved(TWO) },
       sessionsOfTheFirstFolder(),
     )
     context.pages.size = 2
@@ -1172,15 +1210,17 @@ describe("the account of the token", () => {
   test("the two-minute check takes the token another window made, and the folder follows it", async () => {
     subscriptionsOfTheAccount()
     // This window has the token of the first account and no `yc` of its own: nothing can be asked here.
-    const { context, tick } = await startedWithWindowTick({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState(ONE) })
+    const { context, tick } = await startedWithWindowTick({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: saved(ONE) })
     await settle(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-one" })
 
     // Another window signed in with the second account meanwhile.
-    context.storage.set(STORAGE_KEY, storedState(TWO))
+    context.storage.set(STORAGE_KEY, saved(TWO))
     tick()
     await until("the folder of the other account", () => settings(context).headers?.["OpenAI-Project"] === "folder-two")
     expect(settings(context).apiKey).toBe(TWO)
+    // The account came with the token: the subscriptions were not asked.
+    expect(askedSubscriptionsWith()).toEqual([])
     // Nothing was announced: the window could work before and goes on working.
     expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
   })
@@ -1217,7 +1257,8 @@ describe("the account of the token", () => {
     await settle(context)
     // The folder came from the subscription of the account, and its quota is known.
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
-    expect(context.storage.has(ACCOUNT_KEY)).toBe(true)
+    // The token is saved with the account of it.
+    expect(context.storage.get(STORAGE_KEY)).toMatchObject({ method: "oauth", account: { folderId: FOLDER } })
     expect(await context.handlers.usage(undefined as never)).toMatchObject({ planType: "enterprise" })
     const modelsBefore = lastProvider(context).models.map((m) => String(m.id))
 
@@ -1227,8 +1268,8 @@ describe("the account of the token", () => {
     expect(settings(context).headers).toBeUndefined()
     expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
     expect(await context.handlers.usage(undefined as never)).toBeNull()
-    // Nothing of the account stays in the storage.
-    expect(context.storage.has(ACCOUNT_KEY)).toBe(false)
+    // Nothing of the account stays in the storage: the record of the token is gone.
+    expect(context.storage.has(STORAGE_KEY)).toBe(false)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(report.subscription).toEqual({ folder: null })
     // The models of the folder stay offered: without the model of the session
@@ -1513,8 +1554,10 @@ describe("the debug method", () => {
       'message="the way to sign in is chosen" method=yc'
     ])
   })
-  test("names the folder found in the subscriptions, its source and the subscription itself", async () => {
-    const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
+  test.skipIf(!POSIX)("names the folder found in the subscriptions, its source and the subscription itself", async () => {
+    // The sign-in asks the subscriptions for the account of the token: the folder comes with the token.
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE })
     await settle(context)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(context.contractViolations).toEqual([])
@@ -1564,11 +1607,12 @@ describe("the debug method", () => {
       expect(cloudCalls().slice(1).map((call) => call.headers.authorization)).toEqual([`Bearer ${STORED}`, `Bearer ${STORED}`])
     })
 
-    test("when Resource Manager refuses the folder, the cloud is the one of the subscription, and it is named", async () => {
+    test.skipIf(!POSIX)("when Resource Manager refuses the folder, the cloud is the one of the subscription, and it is named", async () => {
       cloudAnswers()
       overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ status: 403, body: "PERMISSION_DENIED" })
-      // No folderId: the folder is taken from the subscription, which names its cloud.
-      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState() })
+      // No folderId: the sign-in takes the folder from the subscription, which names its cloud.
+      process.env.FAKE_YC_TOKEN = STORED
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD })
       await settle(context)
 
       const report = await debug(context)
@@ -1664,8 +1708,10 @@ describe("the debug method", () => {
 
     test("without a folder there is nothing to name", async () => {
       cloudAnswers()
-      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState() })
-      await settle(context)
+      // A token without an account, and nothing that could name a folder: the yc profile names none, and the subscriptions are switched off.
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD, subscriptionsEndpoint: null }, { [STORAGE_KEY]: storedState(STORED, "yc", undefined) })
+      // The record is not taken, and there is no `yc` to sign in with: no folder comes.
+      await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
 
       const report = await debug(context)
       expect(report.subscription.folder).toBeNull()
@@ -2018,9 +2064,10 @@ describe("the saved model list", () => {
     }
   })
 
-  test("is dropped when the subscriptions bring another folder", async () => {
-    // The folder is unknown at startup, so the saved list is offered first.
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, await savedListOf("folder-old"))
+  test.skipIf(!POSIX)("is dropped when the sign-in brings another folder", async () => {
+    process.env.FAKE_YC_TOKEN = STORED
+    // The folder is unknown until the sign-in ends, so the saved list is offered first.
+    const context = await start({ baseURL: BASE }, await savedListOf("folder-old"))
     // Offered at the first registration, while the folder is still unknown.
     expect(String(context.providerAdds[0].models[0].id)).toContain("/folder-old/")
     await settle(context)
@@ -2030,13 +2077,19 @@ describe("the saved model list", () => {
     expect(savedIn(context).folderId).toBe(FOLDER)
   })
 
-  test("is not offered when no folder is found at all", async () => {
+  test.skipIf(!POSIX)("stays offered while the sign-in finds no folder: like after a sign-out, the models of a session must not vanish", async () => {
     overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
-    const context = await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, await storageWithSavedList())
-    expect(context.providerAdds[0].models.length).toBeGreaterThan(0)
-    await settle(context)
-    expect(lastProvider(context).models).toEqual([])
-    expect(reports(context, "warning")).toHaveLength(1)
+    process.env.FAKE_YC_TOKEN = STORED
+    const context = await start({ baseURL: BASE }, await storageWithSavedList())
+    const offered = idsOf(context)
+    expect(offered.length).toBeGreaterThan(0)
+    await until("the failed sign-in", () => context.emitted.some((e) => e.name === "auth.failed"))
+    await sleep(100)
+    // There is no folder and no token: nothing is asked with them, and the list is where a session can name its model.
+    expect(idsOf(context)).toEqual(offered)
+    expect(settings(context).apiKey).toBe("PENDING-YC-LOGIN")
+    expect(settings(context).headers).toBeUndefined()
+    expect(pathsCalled()).toEqual(["/subscriptions"])
   })
 
   test.skipIf(!POSIX)("reports the saved token from the start, before `yc` has answered", async () => {
@@ -2157,14 +2210,17 @@ describe("the log of the plugin in work", () => {
 
   test("a report shown to the user is a line of the log", async () => {
     process.env.OPENCODE_LOG_LEVEL = "debug"
-    overrides["/subscriptions"] = () => ({ body: { subscriptions: [] } })
-    await start({ baseURL: BASE, ycBin: join(temp, "no-yc-here") }, { [STORAGE_KEY]: storedState() })
-    await sleep(400)
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    // Another copy of the plugin signed out: this copy tells the user of it once.
+    context.storage.delete(STORAGE_KEY)
+    context.storage.set("signed-out", { at: Date.now(), method: "yc" })
+    context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
+    await until("the report of the sign-out", () => reports(context, "info").length > 0)
     const log = await pluginLog()
-    const info = log.info.join("\n")
-    expect(info).toContain('message="report shown to the user" variant=warning text="folderId is not found')
-    expect(log.warn.join("\n")).toContain('message="folder is not found')
-    expect(log.debug.join("\n")).toContain('message="yc did not tell the folder"')
+    expect(log.info.join("\n")).toContain(
+      'message="report shown to the user" variant=info text="Signed out of Yandex AI Studio in another window of OpenCode. To sign in run /yc-auth."',
+    )
   })
 
   test("a listing that fails is an error with what the provider serves meanwhile", async () => {

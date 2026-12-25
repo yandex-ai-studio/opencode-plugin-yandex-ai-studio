@@ -83,6 +83,12 @@ export class TokenSourceError extends Error {
     readonly timedOut: boolean = false,
     /** True when the user stopped the sign-in: the window of the sign-in was closed, or the browser said the sign-in was cancelled. */
     readonly cancelled: boolean = false,
+    /**
+     * True when the request that failed is to be asked again (only for the
+     * account of a token, `TokenManagerHost.account`): the failure may pass,
+     * like an answer 5xx or a network that is down.
+     */
+    readonly again: boolean = false,
   ) {
     super(message)
     this.name = "TokenSourceError"

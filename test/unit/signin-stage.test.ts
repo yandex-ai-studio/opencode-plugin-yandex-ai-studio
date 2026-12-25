@@ -18,13 +18,15 @@ import {
 
 const CLOSED: SignInStage = { stage: "closed", method: "yc" }
 const BROWSER: SignInStage = { stage: "browser", method: "yc", timeoutMs: 5_000 }
+const ACCOUNT: SignInStage = { stage: "account", method: "yc" }
+const RETRY: SignInStage = { stage: "retry", method: "yc", reason: "asked again" }
 const ERROR: SignInStage = { stage: "error", method: "yc", reason: "no token", timedOut: false }
 
 const step = (changes: Record<string, unknown>): SignInStep => changes as SignInStep
 
 describe("the stage of the window of the sign-in", () => {
   test("the names of the stages", () => {
-    expect(SIGN_IN_STAGES).toEqual(["closed", "browser", "retry", "error"])
+    expect(SIGN_IN_STAGES).toEqual(["closed", "browser", "account", "retry", "error"])
   })
 
   describe("nextStage()", () => {
@@ -43,6 +45,8 @@ describe("the stage of the window of the sign-in", () => {
 
     test("there is a token (`done`): the stage is `closed`, and a window that is closed is left alone", () => {
       expect(nextStage(BROWSER, step({ kind: "done", method: "yc" }))).toEqual(CLOSED)
+      expect(nextStage(ACCOUNT, step({ kind: "done", method: "yc" }))).toEqual(CLOSED)
+      expect(nextStage(RETRY, step({ kind: "done", method: "yc" }))).toEqual(CLOSED)
       expect(nextStage(ERROR, step({ kind: "done", method: "yc" }))).toEqual(CLOSED)
       // The user closed the window, and the sign-in that was waited for is cancelled by that: the record keeps saying so.
       expect(nextStage(CLOSED, step({ kind: "done", method: "yc" }))).toBeUndefined()
@@ -65,11 +69,16 @@ describe("the stage of the window of the sign-in", () => {
 
     test("the user stopped the sign-in (`failed`, cancelled): the stage is `closed`, and there is nothing to show", () => {
       expect(nextStage(BROWSER, step({ kind: "failed", method: "yc", reason: "cancelled", timedOut: false, cancelled: true }))).toEqual(CLOSED)
+      expect(nextStage(ACCOUNT, step({ kind: "failed", method: "yc", reason: "cancelled", timedOut: false, cancelled: true }))).toEqual(CLOSED)
+      expect(nextStage(RETRY, step({ kind: "failed", method: "yc", reason: "cancelled", timedOut: false, cancelled: true }))).toEqual(CLOSED)
     })
 
     test("the user closed the window (`closed`)", () => {
       // While the browser was open: the sign-in is cancelled, and the stage says so.
       expect(nextStage(BROWSER, step({ kind: "closed", method: "yc" }))).toEqual({ stage: "closed", method: "yc", cancelled: true })
+      // While the account of the token was waited for, and while a request was asked again: the same.
+      expect(nextStage(ACCOUNT, step({ kind: "closed", method: "yc" }))).toEqual({ stage: "closed", method: "yc", cancelled: true })
+      expect(nextStage(RETRY, step({ kind: "closed", method: "yc" }))).toEqual({ stage: "closed", method: "yc", cancelled: true })
       // While the reason of a failure was shown: nothing was waited for.
       expect(nextStage(ERROR, step({ kind: "closed", method: "yc" }))).toEqual(CLOSED)
       // The window is closed already: nothing changes, and the record keeps what it says.
@@ -77,9 +86,18 @@ describe("the stage of the window of the sign-in", () => {
       expect(nextStage({ stage: "closed", method: "yc", cancelled: true }, step({ kind: "closed", method: "yc" }))).toBeUndefined()
     })
 
-    test("the stage `retry` is reserved: the window stays open with the reason", () => {
-      expect(nextStage(BROWSER, step({ kind: "retry", method: "yc", reason: "asked again" }))).toEqual({ stage: "retry", method: "yc", reason: "asked again" })
-      expect(windowOpen({ stage: "retry", method: "yc", reason: "asked again" })).toBe(true)
+    test("there is a token (`account`): the stage is `account` while the window is open; a closed window is not opened", () => {
+      expect(nextStage(BROWSER, step({ kind: "account", method: "yc" }))).toEqual(ACCOUNT)
+      expect(nextStage(RETRY, step({ kind: "account", method: "yc" }))).toEqual(ACCOUNT)
+      // A quiet sign-in opens no window for a request that may answer at once.
+      expect(nextStage(CLOSED, step({ kind: "account", method: "yc" }))).toBeUndefined()
+      expect(nextStage(undefined, step({ kind: "account", method: "yc" }))).toBeUndefined()
+    })
+
+    test("a request for the account failed (`retry`): the stage is `retry`, and the window opens when it was closed", () => {
+      expect(nextStage(BROWSER, step({ kind: "retry", method: "yc", reason: "asked again" }))).toEqual(RETRY)
+      expect(nextStage(RETRY, step({ kind: "retry", method: "yc", reason: "asked again later" }))).toEqual({ ...RETRY, reason: "asked again later" })
+      expect(nextStage(CLOSED, step({ kind: "retry", method: "yc", reason: "asked again" }))).toEqual(RETRY)
     })
   })
 
@@ -87,6 +105,8 @@ describe("the stage of the window of the sign-in", () => {
     expect(windowOpen(undefined)).toBe(false)
     expect(windowOpen(CLOSED)).toBe(false)
     expect(windowOpen(BROWSER)).toBe(true)
+    expect(windowOpen(ACCOUNT)).toBe(true)
+    expect(windowOpen(RETRY)).toBe(true)
     expect(windowOpen(ERROR)).toBe(true)
   })
 
@@ -113,6 +133,7 @@ describe("the stage of the window of the sign-in", () => {
       // A value that is not `true` is no cancellation.
       expect(readSignInStage({ stage: "closed", method: "yc", cancelled: "yes", at: 1 }, "yc")).toEqual({ stage: "closed", method: "yc", at: 1 })
       expect(readSignInStage({ stage: "browser", method: "oauth", timeoutMs: 5, at: 1 }, "oauth")).toEqual({ stage: "browser", method: "oauth", timeoutMs: 5, at: 1 })
+      expect(readSignInStage({ stage: "account", method: "yc", at: 1 }, "yc")).toEqual({ stage: "account", method: "yc", at: 1 })
       expect(readSignInStage({ stage: "retry", method: "yc", reason: "again", at: 1 }, "yc")).toEqual({ stage: "retry", method: "yc", reason: "again", at: 1 })
       expect(readSignInStage({ stage: "error", method: "yc", reason: "no token", timedOut: true, at: 1 }, "yc")).toEqual({
         stage: "error",
@@ -140,7 +161,8 @@ describe("the stage of the window of the sign-in", () => {
         { stage: "retry", method: "yc", at: 1 },
         { stage: "error", method: "yc", reason: "no token", at: 1 },
         { stage: "error", method: "yc", timedOut: true, at: 1 },
-        { stage: "account", method: "yc", at: 1 },
+        { stage: "account", method: "yc" },
+        { stage: "choose", method: "yc", at: 1 },
       ]) {
         expect(readSignInStage(record, "yc")).toBeUndefined()
       }

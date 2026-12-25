@@ -17,6 +17,7 @@ import {
   type TokenState,
 } from "../../src/token.js"
 import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS, YcCancelledError, YcExitError, YcTimeoutError } from "../../src/token-yc.js"
+import { TokenSourceError } from "../../src/token-source.js"
 import { fakeYc, tempDir } from "./helpers/fake-yc.js"
 import { fakeHost, freshToken } from "./helpers/token-host.js"
 
@@ -267,51 +268,123 @@ describe("TokenManager", () => {
       expect((await second).token).toBe("t0ken-two-0123456789")
       expect((await second).account).toEqual(ACCOUNT)
     })
+    /** A host that finds the account of a token by `find`, and remembers the tokens it was asked for. */
+    const withAccount = (find: (token: string, signal: AbortSignal) => Promise<TokenAccount | undefined>) => {
+      const fake = fakeHost()
+      const asked: string[] = []
+      fake.host.account = async (token, signal) => {
+        asked.push(token)
+        return find(token, signal)
+      }
+      return { ...fake, asked }
+    }
+    /** A request for the account that is never answered until it is cancelled. */
+    const neverAnswered = (_token: string, signal: AbortSignal) =>
+      new Promise<TokenAccount | undefined>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+      })
 
-    test("a token made through the browser has no account: the person may have chosen another one", async () => {
-      const { host } = fakeHost()
+    test("a token made through the browser looks for the account anew: the person may have chosen another one", async () => {
+      const { host, asked } = withAccount(async () => ACCOUNT)
       const { manager, yc } = expiredWithAccount(host)
       const pending = manager.ensure()
       await until(() => yc.calls.length === 1)
       yc.calls[0].child.interactiveLogin(TOKEN, 10)
-      expect((await pending).account).toBeUndefined()
+      expect((await pending).account).toEqual(ACCOUNT)
+      expect(asked).toEqual([TOKEN])
+      expect(manager.account()).toEqual(ACCOUNT)
     })
 
-    test("the token of /yc-auth has no account either: the account outside of OpenCode may have changed", async () => {
-      const { host } = fakeHost()
+    test("the token of /yc-auth looks for the account anew too: the account outside of OpenCode may have changed", async () => {
+      const { host, asked } = withAccount(async () => ACCOUNT)
       const { manager, yc } = expiredWithAccount(host)
       const pending = manager.force()
       await until(() => yc.calls.length === 1)
       yc.calls[0].child.succeed(TOKEN)
-      expect((await pending).account).toBeUndefined()
+      expect((await pending).account).toEqual(ACCOUNT)
+      expect(asked).toEqual([TOKEN])
     })
 
-    test("foundAccount(): the account is given to the host for the token it was found with, and is kept only as the account of the token of the manager", async () => {
-      const { host } = fakeHost()
-      const kept: Array<[string, TokenAccount]> = []
-      host.keepAccount = async (token, account) => void kept.push([token, account])
-      const { manager, yc } = managerWith(host, { tokenTtlMs: 20 })
+    test("a request for the account that failed and may pass is asked again after a pause; the token is saved only with the account", async () => {
+      let calls = 0
+      const { host, store, events } = withAccount(async () => {
+        if (++calls === 1) throw new TokenSourceError("the subscriptions did not answer", false, "HTTP 500", false, false, true)
+        return ACCOUNT
+      })
+      const { manager, yc } = managerWith(host)
       const pending = manager.ensure()
       await until(() => yc.calls.length === 1)
       yc.calls[0].child.succeed(TOKEN)
-      await pending
-
-      await manager.foundAccount(TOKEN, ACCOUNT)
-      expect(kept).toEqual([[TOKEN, ACCOUNT]])
-
-      // The token changed while the account was being found: the account goes to the token it was found with, not to the one that came instead.
-      const OTHER: TokenAccount = { folderId: "0therfolder0000000", subscription: { id: "sub-2", folder_id: "0therfolder0000000" } }
-      await manager.foundAccount("t0ken-gone-0123456789", OTHER)
-      expect(kept).toEqual([
-        [TOKEN, ACCOUNT],
-        ["t0ken-gone-0123456789", OTHER],
+      // The first request failed: nothing is saved yet, and the host is told what is asked again.
+      await until(() => events.some((event) => event.type === "account.retry"))
+      expect(store.get("iam-token")).toBeUndefined()
+      expect(manager.phase()).toBe("refreshing")
+      expect(events.filter((event) => event.type === "account.waiting" || event.type === "account.retry")).toEqual([
+        { type: "account.waiting" },
+        { type: "account.retry", reason: "HTTP 500", attempt: 1, pauseMs: 500 },
       ])
-      // The token of the manager keeps its own account.
-      await until(() => manager.status().expired)
-      const next = manager.ensure()
-      await until(() => yc.calls.length === 2)
-      yc.calls[1].child.succeed("t0ken-two-0123456789")
-      expect((await next).account).toEqual(ACCOUNT)
+      // The request is asked again, and the sign-in ends with the token and its account.
+      const state = await pending
+      expect(calls).toBe(2)
+      expect(state.account).toEqual(ACCOUNT)
+      expect(store.get("iam-token")).toEqual(state)
+    })
+
+    test("an answer that is final ends the attempt: the token is not saved, and the mark of the failed attempt tells of the step of the account", async () => {
+      const noFolder = () => new TokenSourceError("Yandex AI Studio: the account has no subscription with a folder", false, "the account has no subscription with a folder")
+      for (const [way, state] of [
+        ["succeed", "failed"],
+        ["interactiveLogin", "signed-out"],
+      ] as const) {
+        const { host, store, marks, events } = withAccount(async () => {
+          throw noFolder()
+        })
+        const { manager, yc } = managerWith(host)
+        const pending = manager.ensure()
+        await until(() => yc.calls.length === 1)
+        if (way === "succeed") yc.calls[0].child.succeed(TOKEN)
+        else yc.calls[0].child.interactiveLogin(TOKEN, 10)
+        await expect(pending).rejects.toThrow("no subscription with a folder")
+        expect(store.get("iam-token")).toBeUndefined()
+        expect(marks.failedAttempt).toMatchObject({ step: "account", browser: way === "interactiveLogin" })
+        expect(manager.phase()).toBe(state)
+        expect(events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: false })
+      }
+    })
+
+    test("the user closes the window while the account is waited for: the sign-in is cancelled, and the token is not saved", async () => {
+      const { host, store, marks, events } = withAccount(neverAnswered)
+      const { manager, yc } = managerWith(host)
+      const pending = manager.ensure()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed(TOKEN)
+      await until(() => events.some((event) => event.type === "account.waiting"))
+      expect(manager.cancel()).toBe(true)
+      await expect(pending).rejects.toThrow("the sign-in was cancelled")
+      expect(store.get("iam-token")).toBeUndefined()
+      expect(marks.failedAttempt).toMatchObject({ step: "account", cancelled: true })
+      expect(manager.phase()).toBe("signed-out")
+      expect(manager.failure()?.kind).toBe("signed-out")
+      expect(events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
+      // From now the plugin asks for no sign-in by itself.
+      await expect(manager.ensure()).rejects.toBeInstanceOf(SignInStoppedError)
+      expect(yc.calls).toHaveLength(1)
+    })
+
+    test("after a cancelled step of the account the token that was to be replaced goes on being used", async () => {
+      const { host, store, events } = withAccount(neverAnswered)
+      store.set("iam-token", freshToken(OLD))
+      const { manager, yc } = managerWith(host)
+      expect((await manager.ensure()).token).toBe(OLD)
+      const forced = manager.force()
+      await until(() => yc.calls.length === 1)
+      yc.calls[0].child.succeed(TOKEN)
+      await until(() => events.some((event) => event.type === "account.waiting"))
+      manager.cancel()
+      await expect(forced).rejects.toThrow("the sign-in was cancelled")
+      expect(manager.peek()).toBe(OLD)
+      expect(manager.phase()).toBe("valid")
+      expect(manager.failure()?.kind).toBe("signed-out")
     })
   })
 
@@ -999,6 +1072,88 @@ describe("TokenManager", () => {
     await pending
     expect(first.manager.phase()).toBe("signed-out")
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
+  })
+
+  test("a window that waits for the sign-in of another window whose account is looked for does not give up while that window is open", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 200 })
+    const ACCOUNT: TokenAccount = { folderId: "b1gfolder00000000", subscription: {} }
+    let answer: (() => void) | undefined
+    shared.host.account = async () => {
+      await new Promise<void>((resolve) => (answer = resolve))
+      return ACCOUNT
+    }
+    const pending = first.manager.ensure()
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.succeed(TOKEN)
+    await until(() => answer !== undefined)
+    // The server part writes the stage of the window while the account is looked for.
+    shared.marks.window = { stage: "account", method: "yc", at: Date.now() }
+    const waiting = second.manager.ensure()
+    await until(() => second.manager.isWaitingForAnother())
+
+    // Longer than the time limit of the sign-in: the limit starts anew while the stage is `account`.
+    await Bun.sleep(350)
+    expect(second.manager.isWaitingForAnother()).toBe(true)
+    expect(second.yc.calls).toHaveLength(0)
+    expect(shared.stages.map((stage) => stage.stage)).toContain("account")
+
+    // The account is found: that sign-in ends, and this window takes its token with the account.
+    answer!()
+    expect((await pending).account).toEqual(ACCOUNT)
+    expect((await waiting).account).toEqual(ACCOUNT)
+    expect(second.manager.account()).toEqual(ACCOUNT)
+    expect(second.yc.calls).toHaveLength(0)
+  })
+
+  test("a window that waited for a sign-in that ended at the step of the account in another window asks for no sign-in by itself", async () => {
+    const { shared, first, second } = windows({ interactiveTimeoutMs: 200 })
+    let fail: ((err: Error) => void) | undefined
+    shared.host.account = async () =>
+      new Promise<TokenAccount | undefined>((_resolve, reject) => (fail = reject))
+    const pending = first.manager.ensure()
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.succeed(TOKEN)
+    await until(() => fail !== undefined)
+    shared.marks.window = { stage: "account", method: "yc", at: Date.now() }
+    const waiting = second.manager.ensure().catch((e: unknown) => e)
+    await until(() => second.manager.isWaitingForAnother())
+
+    // The account of the token has no folder: the attempt there ends, and this one asked the user for nothing.
+    fail!(new TokenSourceError("the account has no subscription with a folder", false))
+    await expect(pending).rejects.toThrow("no subscription with a folder")
+    const err = (await waiting) as Error
+    expect(err.message).toContain("another window of OpenCode")
+    expect(second.yc.calls).toHaveLength(0)
+    expect(second.manager.phase()).toBe("signed-out")
+    expect(await second.manager.asksByItself()).toBe(false)
+  })
+
+  test("a window that asked for nothing takes into account a sign-in that ended at the step of the account in another window, and /yc-auth asks anew there", async () => {
+    const { shared, first, second } = windows()
+    const ACCOUNT: TokenAccount = { folderId: "b1gfolder00000000", subscription: {} }
+    shared.host.account = async () => {
+      throw new TokenSourceError("the account has no subscription with a folder", false)
+    }
+    const failed = first.manager.ensure()
+    await until(() => first.yc.calls.length === 1)
+    first.yc.calls[0].child.succeed(TOKEN)
+    await expect(failed).rejects.toThrow("no subscription with a folder")
+    expect(shared.marks.failedAttempt).toMatchObject({ step: "account" })
+
+    // The check that every copy makes from time to time.
+    await second.manager.sync()
+    expect(second.manager.phase()).toBe("signed-out")
+    await expect(second.manager.ensure()).rejects.toBeInstanceOf(SignInStoppedError)
+    expect(second.yc.calls).toHaveLength(0)
+    // The copy that failed by itself keeps asking again, like after any other final failure.
+    expect(await first.manager.asksByItself()).toBe(true)
+
+    // The command of the user asks anew, in the window where it is run.
+    shared.host.account = async () => ACCOUNT
+    const forced = second.manager.force()
+    await until(() => second.yc.calls.length === 1)
+    second.yc.calls[0].child.succeed(TOKEN)
+    expect((await forced).account).toEqual(ACCOUNT)
   })
 
   test("a window that waited for a sign-in cancelled in another window opens no browser of its own, and is told that the sign-in was cancelled", async () => {

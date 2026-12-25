@@ -63,10 +63,10 @@ export default Plugin.define({
      * the storage of the plugin. Undefined until the server part answered.
      */
     const [stage, setStage] = createSignal<SignInStage | undefined>()
-    /** True while a browser is open for the sign-in, or a retry is waited for: the indicator in the footer says so. */
+    /** True while a browser is open for the sign-in, the account of the token is loaded, or a request is asked again: the indicator in the footer says so. */
     const waiting = createMemo(() => {
       const current = stage()
-      return current !== undefined && (current.stage === "browser" || current.stage === "retry")
+      return current !== undefined && (current.stage === "browser" || current.stage === "account" || current.stage === "retry")
     })
     const [usage, setUsage] = createSignal<{ primaryPercent: number; secondaryPercent: number } | undefined>()
     /** The state without a sign-in, when there is none; the server part says which. */

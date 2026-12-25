@@ -71,6 +71,11 @@ export function signInWindowLines(stage: SignInStage | undefined): readonly Sign
         { text: SIGN_IN_WINDOW.waiting(stage.timeoutMs), tone: "muted" },
         ...(stage.profile !== undefined ? [{ text: SIGN_IN_WINDOW.profile(stage.profile), tone: "muted" as const }] : []),
       ]
+    case "account":
+      return [
+        { text: SIGN_IN_WINDOW.account, tone: "base" },
+        { text: SIGN_IN_WINDOW.cancels, tone: "muted" },
+      ]
     case "retry":
       return [
         { text: stage.reason, tone: "base" },
@@ -97,12 +102,15 @@ export const SIGN_IN_WINDOW = {
   waiting: (timeoutMs: number) =>
     `Finish the sign-in in the browser. OpenCode waits up to ${waitingTime(timeoutMs)}; closing this window cancels the sign-in.`,
   profile: (profile: string) => `Profile: ${profile}`,
+  /** The token is there, and the folder of its account is looked for; closing the window is the way to stop waiting for it. */
+  account: "The sign-in is done. The account is being loaded: the subscriptions are asked for the folder.",
+  cancels: "Closing this window cancels the sign-in. Without the folder Yandex AI Studio has no models.",
   /** The attempt failed while the window was open: the reason follows, and the window stays until the user closes it. */
   failed: "The sign-in did not happen.",
   /** How to go on from the window with the reason of a failure. */
   close: "Close this window to go on. To sign in, run /yc-auth.",
-  /** A request that is asked again (the stage `retry` is reserved): the window stays open, and closing it cancels the wait. */
-  retry: "The request is asked again. Closing this window cancels the wait.",
+  /** A request for the account failed and is asked again: the reason is above; the window stays open, and closing it cancels the sign-in. */
+  retry: "The request is asked again. Closing this window cancels the sign-in.",
 } as const
 
 /**
@@ -252,7 +260,8 @@ const SIGN_IN_KEY: Record<string, { text: string; feedback?: Feedback }> = {
 const SIGN_IN_WINDOW_STAGE: Record<SignInStageName, { text: string; feedback?: Feedback }> = {
   closed: { text: "closed" },
   browser: { text: "open: waiting for the sign-in in the browser" },
-  retry: { text: "open: waiting before a request is asked again", feedback: "warning" },
+  account: { text: "open: the account of the token is being loaded" },
+  retry: { text: "open: a request for the account is asked again", feedback: "warning" },
   error: { text: "open: the reason of a failure is shown", feedback: "error" },
 }
 /** What the OAuth sign-in keeps between its attempts; `yc` has nothing of the kind. */
