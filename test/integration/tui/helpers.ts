@@ -57,6 +57,12 @@ export interface Tui {
   runCommand(name: string, description: string, beforeSubmit?: () => Promise<void>): Promise<void>
   /** Quits the interface with Ctrl+C, then makes sure the process is gone. */
   close(): Promise<void>
+  /**
+   * Stops the process of OpenCode at once, without a keystroke: as when it
+   * was closed with a window of the plugin open. Ctrl+C would close the
+   * window first, and the plugin would learn that the user closed it.
+   */
+  kill(): Promise<void>
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -141,6 +147,14 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
         // Already gone.
       }
     },
+    async kill() {
+      try {
+        term.kill("SIGKILL")
+      } catch {
+        // Already gone.
+      }
+      await exited
+    },
   }
 }
 
@@ -153,6 +167,8 @@ const USAGE = "/v1/api/codex/usage"
 export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
 export const DEBUG_DESCRIPTION = "Options, token, models and quota"
 export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
+/** The description of `/yc-auth` with the sign-in through `yc`. */
+export const AUTH_DESCRIPTION = "Refresh the Yandex Cloud IAM token (yc iam create-token)"
 export const DEBUG_TITLE = "Yandex AI Studio: debug"
 /**
  * Options that make the window of `/yc-debug` as long as on a real setup: with

@@ -79,8 +79,15 @@ export function windowOpen(stage: SignInStage | undefined): boolean {
   return stage !== undefined && stage.stage !== "closed"
 }
 
-/** True while something is waited for that the user may cancel by closing the window: the sign-in in the browser, or the account of the token. */
-function waitedFor(stage: SignInStage | undefined): boolean {
+/**
+ * True while something is waited for that the user may cancel by closing the
+ * window: the sign-in in the browser, the account of the token, or a request
+ * for it that is asked again. Only an attempt that is running can be behind
+ * it: a window in one of these stages that no process is behind any more
+ * is closed at the start of a copy of the plugin (see `closeAbandonedWindow`
+ * in `src/index.ts`).
+ */
+export function waitedFor(stage: SignInStage | undefined): boolean {
   return stage?.stage === "browser" || stage?.stage === "account" || stage?.stage === "retry"
 }
 

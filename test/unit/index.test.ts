@@ -685,6 +685,56 @@ describe("setup()", () => {
   })
 })
 
+describe("the window of the sign-in left open by a sign-in that is over", () => {
+  /** A plugin with a valid saved sign-in: it starts no attempt of its own, so the lock of the refresh is free. */
+  const saved = { [STORAGE_KEY]: storedState(STORED, "yc", theAccount(FOLDER)) }
+  const windowOf = (stage: Record<string, unknown>) => ({ ...saved, "sign-in-window": { method: "yc", at: Date.now(), ...stage } })
+
+  test("a window that says a sign-in is waited for is closed at the start: no process is behind it any more", async () => {
+    // OpenCode was closed while the window said that the browser, or the account of the token, was waited for.
+    for (const stage of [
+      { stage: "browser", timeoutMs: 300_000 },
+      { stage: "account" },
+      { stage: "retry", reason: "The subscriptions did not answer" },
+    ]) {
+      const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(stage))
+      // The method `stage` waits for the end of the check, so no window is opened for a sign-in that is over.
+      expect(await context.handlers.stage(undefined as never)).toEqual({ stage: "closed", method: "yc", cancelled: true })
+      expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "closed", method: "yc" })
+      expect(context.emitted.filter((e) => e.name === "auth.stage").map((e) => e.payload)).toEqual([{ stage: "closed", method: "yc", cancelled: true }])
+      // No sign-in was started for it: the saved token is the one the plugin works with.
+      expect(settings(context).apiKey).toBe(STORED)
+      expect(context.contractViolations).toEqual([])
+    }
+    const log = await pluginLog()
+    expect(log.info.filter((line) => line.includes("left open by a sign-in that is over: the window is closed"))).toHaveLength(3)
+  })
+
+  test("the window with the reason of a failure is not touched: it stays until the user closes it", async () => {
+    const failed = { stage: "error", method: "yc", reason: "yc is not installed", timedOut: false }
+    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(failed))
+    expect(await context.handlers.stage(undefined as never)).toEqual(failed)
+    expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "error" })
+    expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("a window that an attempt of a process that is alive is behind stays open", async () => {
+    // The lock of the refresh lives in the temp directory of the process: here it is the one of the test.
+    const lock = join(temp, `opencode-yandex-ai-studio-${process.getuid!()}.refresh.lock`)
+    // Another process of OpenCode is signing in, and its window says so; this process stands for it.
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
+    try {
+      const waiting = { stage: "retry", method: "yc", reason: "The subscriptions did not answer" }
+      const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(waiting))
+      expect(await context.handlers.stage(undefined as never)).toEqual(waiting)
+      expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "retry" })
+      expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([])
+    } finally {
+      rmSync(lock, { force: true })
+    }
+  })
+})
+
 describe("/yc-auth", () => {
   test.skipIf(!POSIX)("refreshes the token with `yc` and reports the new expiry", async () => {
     const fresh = "t0ken-fresh-0123456789-abcdef"
