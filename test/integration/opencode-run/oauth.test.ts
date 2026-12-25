@@ -8,7 +8,7 @@
  * place is taken by a path where nothing is.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { startFakeOAuth } from "../../helpers/fake-oauth.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
@@ -77,9 +77,21 @@ describe.skipIf(!CAN_RUN)("opencode run with the OAuth sign-in", () => {
   test("the first run signs in through the browser and keeps the refresh token; yc is not run", async () => {
     const result = await ask()
 
-    // The plugin does not hold the start of OpenCode for a browser, as with `yc`: the run has no model yet, and says so.
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain("Model unavailable")
+    // The sign-in goes on while the run starts, and the run looks its model up about when the sign-in ends: whether
+    // the model is there by then is decided by milliseconds (seen live: 10–14 ms), and the fake browser may lose or win
+    // that race. Both endings are right. With a real browser a person takes seconds, and the first run has no model.
+    if (result.code === 1) {
+      expect(result.stderr).toContain("Model unavailable")
+      expect(mainChats()).toEqual([])
+    } else {
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain("pong")
+      // The request to AI Studio carries a token the sign-in server issued and still accepts.
+      const authorization = mainChats()[0]?.headers.authorization
+      expect(authorization).toMatch(/^Bearer t1\./)
+      expect(oauth.accepts(authorization?.slice(7))).toBe(true)
+    }
+    // That the start of OpenCode is not held for the browser is checked below with a browser that never signs in.
     // The browser was sent to the sign-in server, and the code was exchanged for the tokens.
     expect(oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
     expect(tokenRequests()[0]?.body).toMatchObject({ grant_type: "authorization_code" })
@@ -94,8 +106,9 @@ describe.skipIf(!CAN_RUN)("opencode run with the OAuth sign-in", () => {
   })
 
   test("the next run needs no browser: the token is refreshed with the saved refresh token, and the answer comes", async () => {
-    // The token of the first run ends a second after it was issued, so that the next one has to be refreshed.
-    expect((await ask({}, { tokenTtlMs: 1_000 })).code).toBe(1)
+    // The token of the first run ends a second after it was issued, so that the next one has to be refreshed. How
+    // that run ended is not checked here: it is the race of the first test, and the run is made for its saved sign-in.
+    await ask({}, { tokenTtlMs: 1_000 })
     const first = tokenRequests().length
     await Bun.sleep(1_100)
     // The browser now stays open: were it needed, the run would not sign in.
@@ -107,10 +120,24 @@ describe.skipIf(!CAN_RUN)("opencode run with the OAuth sign-in", () => {
     expect(tokenRequests().at(-1)?.body).toMatchObject({ grant_type: "refresh_token" })
     expect(oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
     // The request to AI Studio carries a token the sign-in server issued and still accepts.
-    const authorization = mainChats()[0]?.headers.authorization
+    const authorization = mainChats().at(-1)?.headers.authorization
     expect(authorization).toMatch(/^Bearer t1\./)
     expect(oauth.accepts(authorization?.slice(7))).toBe(true)
     expect(existsSync(ycLog)).toBe(false)
+  })
+
+  test("the start of OpenCode is not held for the browser: the run ends while the sign-in is still waited for", async () => {
+    // The browser stays open and nobody signs in. Were the plugin to hold the start of OpenCode for the sign-in,
+    // the run would wait for it: up to 5 s, the limit setup() may wait for the first model listing.
+    const browserLog = join(box.dir, "browser.log")
+    const result = await ask({ FAKE_BROWSER: "never", FAKE_BROWSER_LOG: browserLog })
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("Model unavailable")
+    expect(result.seconds).toBeLessThan(5)
+    // The browser was asked to open the sign-in, and nothing more came of it.
+    expect(readFileSync(browserLog, "utf8").trim().split("\n")).toHaveLength(1)
+    expect(oauth.requests).toEqual([])
   })
 
   test("a program that finds no browser ends the attempt at once; the sign-in server is asked for nothing", async () => {
