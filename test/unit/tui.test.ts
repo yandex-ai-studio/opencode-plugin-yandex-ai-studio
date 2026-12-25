@@ -233,6 +233,14 @@ describe("the interface part of the plugin", () => {
 
       expect(await fake.promptFooter()).toBe("YC[AUTH…]")
     })
+
+    test("while the account of the token is loaded, and while its request is asked again, the indicator keeps saying that the sign-in is not over", async () => {
+      fake.emit("usage.updated", { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false })
+      fake.emit("auth.stage", { stage: "account", method: "yc" })
+      expect(await fake.promptFooter()).toBe("YC[AUTH…]")
+      fake.emit("auth.stage", { stage: "retry", method: "yc", reason: "The subscriptions did not answer" })
+      expect(await fake.promptFooter()).toBe("YC[AUTH…]")
+    })
   })
 
   describe("the window of the sign-in", () => {
@@ -370,6 +378,44 @@ describe("the interface part of the plugin", () => {
       // No key of the window's own: `enter` is pressed by habit too easily to cancel a sign-in.
       expect(JSON.stringify(fake.commands)).not.toContain("sign-in")
       expect(asked()).toBe(0)
+    })
+
+    // The texts of the window are read once per drawing: the window is drawn again for the next test.
+    test("while the account of the token is loaded, the window says so and that closing it cancels the sign-in", async () => {
+      await restart({}, { drawDialogs: true })
+      browser()
+      // The browser did its part; the account of the token is looked for now.
+      fake.emit("auth.stage", { stage: "account", method: "yc" })
+
+      const loading = (await fake.dialogText()).join("\n")
+      expect(loading).toContain("The sign-in is done.")
+      expect(loading).toContain("The account is being loaded")
+      expect(loading).toContain("Closing this window cancels the sign-in.")
+      expect(loading).toContain("has no models.")
+      // The browser is no longer waited for, and the window does not say it is.
+      expect(loading.includes("yc opened a browser")).toBe(false)
+      expect(fake.dialogOpen()).toBe(true)
+    })
+
+    test("while the request for the account is asked again, the window says why and that closing it cancels the sign-in; Esc is told to the server part", async () => {
+      // A quiet sign-in opens the window at this stage alone.
+      await restart({}, { drawDialogs: true })
+      const asked = closes()
+      fake.emit("auth.stage", { stage: "retry", method: "yc", reason: "The subscriptions did not answer: the server answered 500" })
+
+      const text = (await fake.dialogText()).join("\n")
+      expect(text).toContain("Yandex AI Studio: sign-in")
+      expect(text).toContain("The subscriptions did not answer")
+      expect(text).toContain("The request is asked again.")
+      expect(text).toContain("Closing this window cancels the sign-in.")
+      // The way to close the window is named once, in the header, as in the other windows.
+      expect(text.split("\n")[0]).toMatch(/sign-in\s+esc$/)
+      expect(asked()).toBe(0)
+
+      // Esc closes the window, and the server part is told: the sign-in is cancelled in every window of OpenCode.
+      fake.closeDialog()
+      expect(fake.dialogOpen()).toBe(false)
+      expect(asked()).toBe(1)
     })
 
     test("the window with the reason of a failure says what happened and how to go on", async () => {
