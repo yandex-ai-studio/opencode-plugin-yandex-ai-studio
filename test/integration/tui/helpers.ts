@@ -43,8 +43,8 @@ export interface Tui {
   resize(size: Size): void
   /** The texts the interface has put into the clipboard, in order. */
   copied(): string[]
-  /** Resolves with the lines of the screen once one of them contains `text`. */
-  waitFor(text: string, timeoutMs?: number): Promise<string[]>
+  /** Resolves with the lines of the screen once one of them contains `text` or matches it. */
+  waitFor(text: string | RegExp, timeoutMs?: number): Promise<string[]>
   /**
    * Types a slash command and submits it. The first Enter completes the name
    * of every command of the plugin: `/yc-usage` and `/yc-debug` keep their
@@ -113,8 +113,10 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
     },
     async waitFor(text, timeoutMs = 20_000) {
       const limit = Date.now() + timeoutMs
+      // A regular expression tells a line apart from other lines of the screen that hold the same words.
+      const shown = (line: string) => (typeof text === "string" ? line.includes(text) : text.test(line))
       while (Date.now() < limit) {
-        if (lines().some((line) => line.includes(text))) return lines()
+        if (lines().some(shown)) return lines()
         await sleep(100)
       }
       throw new Error(`"${text}" did not appear on the screen within ${timeoutMs} ms:\n${lines().join("\n")}`)

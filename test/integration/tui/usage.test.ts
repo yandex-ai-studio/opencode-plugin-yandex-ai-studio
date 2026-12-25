@@ -22,10 +22,11 @@ describe.skipIf(!CAN_RUN)("the quota in the TUI", () => {
     const screen = await fx.openTui()
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
+    // The window is waited for by a line of its body: the title is drawn while the quota is still being fetched.
     // A window, not a toast: it has the title and the keys, and it stays.
-    const window = await screen.waitFor("Yandex AI Studio: usage")
+    const window = await screen.waitFor(/5h window\s+29%/)
+    expect(window.some((line) => line.includes("Yandex AI Studio: usage"))).toBe(true)
     expect(window.some((line) => /Plan\s+enterprise/.test(line))).toBe(true)
-    expect(window.some((line) => /5h window\s+29%/.test(line))).toBe(true)
     expect(window.some((line) => /7d window\s+35%/.test(line))).toBe(true)
     expect(window.some((line) => /copy\s+c$/.test(line))).toBe(true)
 
@@ -76,8 +77,8 @@ describe.skipIf(!CAN_RUN)("the quota in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    const window = await screen.waitFor("Yandex AI Studio: usage")
-    expect(window.some((line) => /5h window\s+85%/.test(line))).toBe(true)
+    const window = await screen.waitFor(/5h window\s+85%/)
+    expect(window.some((line) => line.includes("Yandex AI Studio: usage"))).toBe(true)
     await screen.waitFor("YC[85%/35%]")
   }, TEST_TIMEOUT)
 
@@ -93,10 +94,11 @@ describe.skipIf(!CAN_RUN)("the quota in the TUI", () => {
     })
     await screen.runCommand("/yc-usage", USAGE_DESCRIPTION)
 
-    // The window is waited for by its title: the indicator shows the same numbers from the start,
-    // and a toast says the same words. In the window a value follows the name without a colon.
-    const window = await screen.waitFor("Yandex AI Studio: usage")
-    expect(window.some((line) => /5h window\s+100%/.test(line))).toBe(true)
+    // The window is waited for by a line of its body, not by its title: the title is drawn while the quota is still
+    // being fetched. The indicator shows the same numbers from the start, and a toast says the same words; only in
+    // the window does the percent follow the name of the window.
+    const window = await screen.waitFor(/5h window\s+100%/)
+    expect(window.some((line) => line.includes("Yandex AI Studio: usage"))).toBe(true)
     expect(window.some((line) => /Limit reached!\s*$/.test(line))).toBe(true)
     await screen.waitFor("YC[100%/35%]")
   }, TEST_TIMEOUT)
