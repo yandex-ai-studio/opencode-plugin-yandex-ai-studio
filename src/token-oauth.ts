@@ -193,6 +193,17 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
       let redirectUri = ""
       let over = false
       let timer: ReturnType<typeof setTimeout> | undefined
+      /**
+       * Resolved when the browser is taken to be open (`openInBrowser`). The
+       * token is not handed over before it: the manager learns of the open
+       * browser that this was a browser sign-in, whose account is looked for
+       * anew — even when the browser answered before the program was found
+       * to be open.
+       */
+      let browserIsOpen: () => void = () => {}
+      const opened = new Promise<void>((resolve) => {
+        browserIsOpen = resolve
+      })
 
       /** The attempt is over: the listener is closed, and nothing of it happens any more. */
       const finish = (outcome: () => void): void => {
@@ -200,6 +211,8 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
         over = true
         clearTimeout(timer)
         stopOpen = undefined
+        // Nothing waits for the browser of this attempt any more.
+        browserIsOpen()
         server.close()
         outcome()
       }
@@ -232,6 +245,7 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
           .exchangeCode({ code, redirectUri, verifier: pkce.verifier })
           .then(async (tokens) => {
             response.writeHead(200, html).end(page("Signed in to Yandex AI Studio. You can close this tab."))
+            await opened
             finish(() => {
               void store.save(tokens.refreshToken === undefined ? {} : { refreshToken: tokens.refreshToken, refreshedAt: Date.now() })
                 // The account gets no refresh token: the sign-in is needed again when this token ends.
@@ -285,11 +299,18 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
         // With the port 0 the system chose one: the address of return is made from the real one.
         redirectUri = callbackUri((server.address() as { port: number }).port)
         const address = client.authorizeUrl({ redirectUri, challenge: pkce.challenge, state })
-        // From here the user is asked to sign in, and may cancel it.
-        browserOpen(() => stopOpen?.())
         log.debug("oauth authorize url built", { issuer: endpoints.issuer })
         Promise.resolve()
           .then(() => options.openBrowser(address))
+          .then(() => {
+            // From here the user is asked to sign in, and may cancel it. It is
+            // said once the browser is taken to be open, not before the
+            // program is started: an attempt whose browser could not be opened
+            // asked nobody for anything, and is no browser sign-in.
+            if (over) return
+            browserOpen(() => stopOpen?.())
+            browserIsOpen()
+          })
           .catch((err: unknown) => {
             // The address of the sign-in is not written anywhere: it holds the state.
             const why = (err as Error).message
@@ -310,7 +331,6 @@ export function createOAuthTokenSource(options: OAuthTokenSourceOptions): TokenS
   }
 
   return {
-    event: { method: "oauth" },
     details: async (): Promise<TokenSourceDetails> => {
       const saved = await loadSaved()
       return {
@@ -419,14 +439,16 @@ export function dpopKeyFile(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /**
- * A source that has no way to get a token: an option of the OAuth sign-in
- * cannot be used, or the key of the sign-in cannot be read. Every attempt
- * ends with the reason, and the user is asked for nothing until it is fixed.
+ * A source that has no way to get a token: an option of the sign-in cannot
+ * be used, or the key of the sign-in cannot be read. Every attempt ends
+ * with the reason, and the user is asked for nothing until it is fixed. A
+ * sign-out forgets the token and revokes nothing: the report of the command
+ * says that not everything was revoked.
  */
 export function unusableOAuthSource(error: Error, details: TokenSourceDetails): TokenSource {
   return {
-    event: { method: "oauth" },
     details: async () => details,
+    signOut: async () => ({ refresh: "none", access: "none", problems: [`the sign-in cannot work, so nothing was revoked (${error.message})`] }),
     acquire: async () => {
       throw new TokenSourceError(error.message, false, error.message)
     },

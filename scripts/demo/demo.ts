@@ -1,49 +1,43 @@
 // A demonstration copy of OpenCode with the plugin: its own home, data and
-// configuration, a fake `yc` and a fake AI Studio on 127.0.0.1. Nothing of the
-// OpenCode you work in is touched: no configuration, no database, no network.
+// configuration, a fake sign-in server and a fake AI Studio on 127.0.0.1.
+// Nothing of the OpenCode you work in is touched: no configuration, no
+// database, no network.
 //
-//   demo.sh failed       `yc` gives no token: the sign-in state "failed" (YC[ERROR])
-//   demo.sh signed-out   `yc` opens the "browser" and waits 5 seconds: YC[AUTH…], then "signed out" (YC[SIGN IN])
-//   demo.sh valid        `yc` gives a token: the usual look with the quota
+//   demo.sh failed        no browser can be opened: the sign-in state "failed" (YC[ERROR])
+//   demo.sh signed-out    the browser stays open and nobody signs in: the window of the sign-in, and 5 seconds later "signed out" (YC[SIGN IN])
+//   demo.sh valid         the browser signs in at once: the usual look with the quota
+//   demo.sh no-folder     the account has no folder: the sign-in ends with the reason in the window of the sign-in
 //
 // The modes below differ in what the window of `/yc-debug` shows:
 //   demo.sh subscriptions   the folder is not set: it is found in the subscriptions
-//   demo.sh no-folder       no folder at all: "not found" in the window
 //   demo.sh quota-limit     the quota is exhausted: the windows in red
 //   demo.sh no-models       the model catalog does not answer: the list is empty
 //   demo.sh old-config       keys of the config that are not options of this version: "Ignored"
 //
-// Two modes go by the OAuth sign-in (a fake sign-in server on 127.0.0.1, no `yc`):
-//   demo.sh oauth-valid      the browser signs in at once: the usual look; /yc-signout signs out
-//   demo.sh oauth-signed-out the browser waits and nobody signs in: the window of the sign-in, which keeps the reason when the attempt ends
-//
-// To complete the sign-in in oauth-signed-out by hand, name the program that opens the
-// browser of the desktop in DEMO_BROWSER (for example DEMO_BROWSER=xdg-open): the page of
-// the fake server asks for an account, with or without a refresh token. Without it the
-// plugin gives up after 30 seconds (5 seconds is too soon to see the window).
+// The browser is the stand-in of the tests. To sign in by hand like a person,
+// name the program that opens the browser of the desktop in DEMO_BROWSER (for
+// example DEMO_BROWSER=xdg-open): the fake sign-in server then shows its page
+// that asks for an account, with or without a refresh token, and the sign-in
+// may take as long as with the real server.
 //
 // What the copy shows is checked by demo.test.ts, started by hand:
 //   node_modules/.bin/bun test scripts/demo/demo.test.ts
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { FAKE_BROWSER, FAKE_YC, FOLDER, REPO, TOKEN, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
-import { startFakeOAuth } from "../../test/helpers/fake-oauth.ts"
+import { FAKE_BROWSER, FOLDER, REPO, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
 
-export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config" | "oauth-valid" | "oauth-signed-out"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config"
 
 interface ModeSetup {
   title: string
   /** The options of the plugin, as they would be in the configuration. */
   options: Record<string, unknown>
-  env: Record<string, string>
+  /** What the stand-in for the browser does (`FAKE_BROWSER`); by default it signs in at once, the way a person would. */
+  browser: Record<string, string>
   /** Answers of the fake AI Studio that differ from the usual ones, by path. */
   answers?: Record<string, () => Response>
-  /** The mode goes by the OAuth sign-in: a fake sign-in server is started, and `yc` is not used. */
-  oauth?: { login: "auto" | "page"; browser: Record<string, string> }
 }
-
-const WITH_TOKEN = { FAKE_YC_TOKEN: TOKEN }
 
 /**
  * The variables of the graphical session. The copy of OpenCode starts in a
@@ -56,29 +50,29 @@ export const DESKTOP_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYP
 
 export const MODES: Record<Mode, ModeSetup> = {
   failed: {
-    title: "yc gives no token: the sign-in state is failed",
+    title: "no browser can be opened: the sign-in state is failed",
     options: { folderId: FOLDER },
-    env: { FAKE_YC_TOKEN: "" },
+    browser: { FAKE_BROWSER: "fail" },
   },
   "signed-out": {
-    title: "yc opens the browser and the sign-in is not completed: the state is signed out",
+    title: "the browser stays open and nobody signs in: the window of the sign-in, then the state is signed out",
     options: { folderId: FOLDER, interactiveTimeoutMs: 5_000 },
-    env: { FAKE_YC_INTERACTIVE: "1" },
+    browser: { FAKE_BROWSER: "never" },
   },
   valid: {
-    title: "yc gives a token: the usual look",
+    title: "the browser signs in at once: the usual look",
     options: { folderId: FOLDER },
-    env: WITH_TOKEN,
+    browser: {},
   },
   subscriptions: {
     title: "the folder is not set and is found in the subscriptions",
     options: {},
-    env: WITH_TOKEN,
+    browser: {},
   },
   "no-folder": {
-    title: "no folder: there are no subscriptions, and it is not set",
+    title: "the account has no folder: the sign-in ends, and the window of the sign-in says why",
     options: {},
-    env: WITH_TOKEN,
+    browser: {},
     answers: {
       "/v1/subscriptions": () => Response.json({ subscriptions: [] }),
     },
@@ -86,7 +80,7 @@ export const MODES: Record<Mode, ModeSetup> = {
   "quota-limit": {
     title: "the quota is exhausted: the windows of the quota are used up",
     options: { folderId: FOLDER },
-    env: WITH_TOKEN,
+    browser: {},
     answers: {
       "/v1/api/codex/usage": () =>
         Response.json({
@@ -117,68 +111,53 @@ export const MODES: Record<Mode, ModeSetup> = {
       providerName: "AI Studio (demo)",
       models: [{ id: `g://${FOLDER}/my-model/latest`, name: "My model" }],
     },
-    env: WITH_TOKEN,
+    browser: {},
     answers: {
       "/v1/models-codex": () => new Response("the catalog is away", { status: 500 }),
     },
   },
   "old-config": {
     title: "the config has keys that are not options of this version",
-    // Two keys the plugin does not read (one of them is a removed option), and
+    // Two keys the plugin never read, the options of the version that signed in through `yc`, and
     // an option switched off: its value is shown as null.
-    options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {} },
-    env: WITH_TOKEN,
-  },
-  "oauth-valid": {
-    title: "the OAuth sign-in: the browser signs in at once, the usual look",
-    options: { folderId: FOLDER },
-    env: {},
-    oauth: { login: "auto", browser: {} },
-  },
-  "oauth-signed-out": {
-    title: "the OAuth sign-in is not completed: the window of the sign-in, then the state is signed out",
-    // The program named in DEMO_BROWSER opens the page of the fake server for a person;
-    // without it the browser stays open and nobody signs in, which must not take 5 minutes.
-    options: { folderId: FOLDER, ...(process.env.DEMO_BROWSER === undefined ? { interactiveTimeoutMs: 30_000 } : {}) },
-    env: {},
-    oauth: { login: "page", browser: process.env.DEMO_BROWSER === undefined ? { FAKE_BROWSER: "never" } : {} },
+    options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {}, authMethod: "yc", profile: "default", ycBin: "yc" },
+    browser: {},
   },
 }
 
 /** The environment of OpenCode and the directory to start it in, for one of the modes. */
 export function prepare(mode: Mode) {
-  const { options, env, answers, oauth } = MODES[mode]
+  const { options, browser, answers } = MODES[mode]
   const studio = startFakeStudio({}, answers)
-  // With the OAuth sign-in the server of the sign-in is a fake too, and the browser is the stand-in.
-  const signIn = oauth === undefined ? undefined : startFakeOAuth({ redirectUris: ["http://localhost:*/auth/callback"], login: oauth.login })
-  const box = sandbox()
+  // A person signs in by hand: the fake sign-in server shows its page to choose an account.
+  const byHand = process.env.DEMO_BROWSER !== undefined
+  const box = sandbox({ login: byHand ? "page" : "auto" })
   box.setOptions({
     baseURL: studio.baseURL,
     // Yandex Cloud is asked for the names of the folder and of its cloud: the fake one, as everything else here.
     yandexCloudEndpoint: studio.cloudEndpoint,
     ...options,
-    ...(oauth === undefined ? {} : { authMethod: "oauth", oauthBaseURL: signIn!.issuer, iamBaseURL: signIn!.iamBaseURL, oauthCallbackPort: 0 }),
+    // A sign-in by hand takes its time: the few seconds of the stand-in would end it too soon.
+    ...(byHand ? { interactiveTimeoutMs: undefined } : {}),
   })
   const project = join(box.dir, "project")
   mkdirSync(project)
   // COLORTERM is not kept by the sandbox, but true colours need it.
   const childEnv = box.env({
-    ...env,
-    ...oauth?.browser,
+    ...(byHand ? {} : browser),
     COLORTERM: process.env.COLORTERM,
     // The browser is the stand-in unless the person named the program of the desktop;
     // that one needs the graphical session, which the cleared environment does not have.
-    ...(oauth === undefined ? {} : { BROWSER: process.env.DEMO_BROWSER ?? FAKE_BROWSER }),
-    ...(process.env.DEMO_BROWSER === undefined
-      ? {}
-      : Object.fromEntries(DESKTOP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))),
+    BROWSER: process.env.DEMO_BROWSER ?? FAKE_BROWSER,
+    ...(byHand
+      ? Object.fromEntries(DESKTOP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))
+      : {}),
   })
   const dispose = () => {
-    signIn?.close()
     studio.close()
     box.cleanup()
   }
-  return { project, env: childEnv, dispose, plugin: REPO, fakeYc: FAKE_YC, signIn }
+  return { project, env: childEnv, dispose, plugin: REPO, signIn: box.signIn }
 }
 
 if (import.meta.main) {
@@ -189,7 +168,7 @@ if (import.meta.main) {
   }
   const demo = prepare(mode)
   console.log(`A demonstration copy of OpenCode: ${MODES[mode].title}.`)
-  console.log("Its own home and data, a fake yc, a fake AI Studio. Exit with /exit or Ctrl+C.")
+  console.log("Its own home and data, a fake sign-in server, a fake AI Studio. Exit with /exit or Ctrl+C.")
   // `--standalone`: without the background service. The service listens on one
   // port for the whole machine, and that port belongs to the OpenCode you work in.
   const child = spawn("opencode", ["--standalone"], { cwd: demo.project, env: demo.env, stdio: "inherit" })

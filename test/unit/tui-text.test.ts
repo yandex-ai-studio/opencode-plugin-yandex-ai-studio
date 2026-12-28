@@ -24,25 +24,15 @@ import {
 const usage = (primaryPercent: number, secondaryPercent = 0) => ({ primaryPercent, secondaryPercent })
 
 describe("auth toasts", () => {
-  test("waiting for the browser login names the profile and the time limit", () => {
-    expect(authWaitingMessage("sandbox", 5 * 60_000)).toBe(
-      "Sign in to Yandex Cloud (profile \"sandbox\"): a browser is open for you to log in. Waiting up to 5 min.",
-    )
-    expect(authWaitingMessage(undefined, 90_000)).toBe(
-      "Sign in to Yandex Cloud (the default profile): a browser is open for you to log in. Waiting up to 2 min.",
-    )
-    // The OAuth sign-in has no profile: the plugin opened the browser itself.
-    expect(authWaitingMessage(undefined, 90_000, "oauth")).toBe(
-      "Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to 2 min.",
-    )
+  test("waiting for the browser login names the time limit", () => {
+    expect(authWaitingMessage(5 * 60_000)).toBe("Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to 5 min.")
+    expect(authWaitingMessage(90_000)).toBe("Sign in to Yandex AI Studio: a browser is open for you to log in. Waiting up to 2 min.")
   })
 
   test("success shows the time of day the token is valid until", () => {
-    expect(authSucceededMessage(0, "yc", "12:34:56")).toBe("IAM token refreshed (valid until 12:34:56)")
+    expect(authSucceededMessage(0, "12:34:56")).toBe("Signed in to Yandex AI Studio (the token is valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
-    expect(authSucceededMessage(expiresAt)).toBe(`IAM token refreshed (valid until ${new Date(expiresAt).toLocaleTimeString()})`)
-    // The OAuth sign-in is no token of the CLI: the message speaks of the sign-in.
-    expect(authSucceededMessage(0, "oauth", "12:34:56")).toBe("Signed in to Yandex AI Studio (the token is valid until 12:34:56)")
+    expect(authSucceededMessage(expiresAt)).toBe(`Signed in to Yandex AI Studio (the token is valid until ${new Date(expiresAt).toLocaleTimeString()})`)
   })
 })
 
@@ -64,42 +54,37 @@ describe("the window of the sign-in", () => {
     expect(SIGN_IN_WINDOW.waiting(5 * 60_000)).toBe(
       "Finish the sign-in in the browser. OpenCode waits up to 5 min; closing this window cancels the sign-in.",
     )
-    expect(SIGN_IN_WINDOW.profile("sandbox")).toBe("Profile: sandbox")
-    // The OAuth sign-in: the plugin opened the browser itself.
-    expect(SIGN_IN_WINDOW.leadOauth).toBe("A browser is open for you to sign in to Yandex AI Studio.")
   })
 
   test("the lines follow the stage: what is waited for while the browser is open", () => {
-    expect(signInWindowLines({ stage: "closed", method: "yc" })).toEqual([])
+    expect(signInWindowLines({ stage: "closed" })).toEqual([])
     expect(signInWindowLines(undefined)).toEqual([])
-    expect(signInWindowLines({ stage: "browser", method: "yc", profile: "sandbox", timeoutMs: 5 * 60_000 })).toEqual([
+    expect(signInWindowLines({ stage: "browser", timeoutMs: 5 * 60_000 })).toEqual([
       { text: SIGN_IN_WINDOW.lead, tone: "base" },
       { text: SIGN_IN_WINDOW.waiting(5 * 60_000), tone: "muted" },
-      { text: "Profile: sandbox", tone: "muted" },
     ])
-    // Without the option `profile`, and for the OAuth sign-in.
-    expect(signInWindowLines({ stage: "browser", method: "oauth", timeoutMs: 1 })).toEqual([
-      { text: SIGN_IN_WINDOW.leadOauth, tone: "base" },
-      { text: SIGN_IN_WINDOW.waiting(1), tone: "muted" },
-    ])
+    // Less than a minute: the time is said in seconds.
+    expect(signInWindowLines({ stage: "browser", timeoutMs: 30_000 })[1]?.text).toBe(
+      "Finish the sign-in in the browser. OpenCode waits up to 30 s; closing this window cancels the sign-in.",
+    )
   })
 
   test("the lines follow the stage: the reason of a failure stays until the window is closed", () => {
-    expect(signInWindowLines({ stage: "error", method: "yc", reason: "yc is not installed", timedOut: false })).toEqual([
+    expect(signInWindowLines({ stage: "error", reason: "The browser sign-in was not completed within 300 s", timedOut: true })).toEqual([
       { text: "The sign-in did not happen.", tone: "base" },
-      { text: "yc is not installed", tone: "error" },
+      { text: "The browser sign-in was not completed within 300 s", tone: "error" },
       { text: "Close this window to go on. To sign in, run /yc-auth.", tone: "muted" },
     ])
   })
 
   test("the lines follow the stage: the account of the token is waited for, and a request that is asked again", () => {
     // The token is there; the folder of its account is what is waited for.
-    expect(signInWindowLines({ stage: "account", method: "yc" })).toEqual([
+    expect(signInWindowLines({ stage: "account" })).toEqual([
       { text: "The sign-in is done. The account is being loaded: the subscriptions are asked for the folder.", tone: "base" },
       { text: "Closing this window cancels the sign-in. Without the folder Yandex AI Studio has no models.", tone: "muted" },
     ])
     // A request for the account failed and is asked again: the reason is above.
-    expect(signInWindowLines({ stage: "retry", method: "yc", reason: "The subscriptions did not answer: HTTP 500" })).toEqual([
+    expect(signInWindowLines({ stage: "retry", reason: "The subscriptions did not answer: HTTP 500" })).toEqual([
       { text: "The subscriptions did not answer: HTTP 500", tone: "base" },
       { text: "The request is asked again. Closing this window cancels the sign-in.", tone: "muted" },
     ])
@@ -141,7 +126,7 @@ function report(changes: Changes = {}): DebugReport {
     options: {
       baseURL: "https://api.example/v1/",
       folderId: "b1gfolder00000000000",
-      profile: "sandbox",
+      tokenTtlMs: 1000,
       usageEndpoint: null,
       models: ["gpt://a/latest"],
     },
@@ -188,7 +173,7 @@ describe("the /yc-debug window", () => {
     expect(lines).toMatchObject({
       baseURL: "https://api.example/v1/",
       folderId: "b1gfolder00000000000",
-      profile: "sandbox",
+      tokenTtlMs: "1000",
       usageEndpoint: "off",
       models: '["gpt://a/latest"]',
     })
@@ -216,10 +201,10 @@ describe("the /yc-debug window", () => {
 
   test("names the keys of the config that are not options of this version, as a warning", () => {
     const withIgnored = () =>
-      report({ options: { profile: "sandbox" }, unknownOptions: ["modelPrefixes", "modelsEndpoint"] })
+      report({ options: { tokenTtlMs: 1000 }, unknownOptions: ["modelPrefixes", "modelsEndpoint"] })
     const lines = debugLines(withIgnored())
     // The keys are not among the options; they are named right after them.
-    expect(lines[1]).toMatchObject({ kind: "row", label: "profile", text: "sandbox" })
+    expect(lines[1]).toMatchObject({ kind: "row", label: "tokenTtlMs", text: "1000" })
     expect(lines[2]).toMatchObject({
       kind: "row",
       label: "Ignored",
@@ -232,18 +217,20 @@ describe("the /yc-debug window", () => {
   })
 
   test("says nothing about ignored keys when every key of the config is an option", () => {
-    const lines = debugLines(report({ options: { profile: "sandbox" } }), NOW)
+    const lines = debugLines(report({ options: { tokenTtlMs: 1000 } }), NOW)
     expect(lines.some((line) => line.kind === "row" && line.label === "Ignored")).toBe(false)
     // The empty list is not sent by the server part, but it is allowed by the contract.
     expect(debugLines(report({ options: {}, unknownOptions: [] }), NOW).some((line) => line.kind === "row" && line.label === "Ignored")).toBe(false)
   })
 
   test("names where the folder came from, and when it is not found", () => {
-    expect(rows(report({ subscription: { folder: { id: "b1g", source: "yc" } } }))).toMatchObject({
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "option" } } }))).toMatchObject({
       Folder: "b1g",
-      "Folder source": "from the yc profile",
+      "Folder source": "from the options",
     })
     expect(rows(report({ subscription: { folder: { id: "b1g", source: "subscriptions" } } }))).toMatchObject({ Folder: "b1g", "Folder source": "from the subscription" })
+    // A source this version does not know is named as such, not guessed.
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "guess" as "option" } } }))["Folder source"]).toBe("unknown source")
     const none = report({ subscription: { folder: null } })
     expect(rows(none).Folder).toBe("not found")
     expect(rows(none)).not.toHaveProperty("Folder source")
@@ -278,16 +265,16 @@ describe("the /yc-debug window", () => {
     expect(debugText(both, NOW)).toContain("Folder name: fixtures-folder")
 
     // A name that did not come has no row: here the folder was named and its cloud was refused. The cloud keeps its id.
-    const folderOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc", name: "the folder" }, cloudId: "yc.c" } }))
+    const folderOnly = rows(report({ subscription: { folder: { id: "b1g", source: "option", name: "the folder" }, cloudId: "yc.c" } }))
     expect(folderOnly["Folder name"]).toBe("the folder")
     expect(folderOnly["Cloud"]).toBe("yc.c")
     expect(folderOnly).not.toHaveProperty("Cloud name")
-    const cloudOnly = rows(report({ subscription: { folder: { id: "b1g", source: "yc" }, cloudId: "yc.c", cloudName: "the cloud" } }))
+    const cloudOnly = rows(report({ subscription: { folder: { id: "b1g", source: "option" }, cloudId: "yc.c", cloudName: "the cloud" } }))
     expect(cloudOnly["Cloud"]).toBe("yc.c")
     expect(cloudOnly["Cloud name"]).toBe("the cloud")
     expect(cloudOnly).not.toHaveProperty("Folder name")
     // A cloud nobody named has no row at all.
-    expect(rows(report({ subscription: { folder: { id: "b1g", source: "yc" } } }))).not.toHaveProperty("Cloud")
+    expect(rows(report({ subscription: { folder: { id: "b1g", source: "option" } } }))).not.toHaveProperty("Cloud")
   })
 
   test("shows the chosen subscription after the folder, with every field the API gave but its folder and its cloud", () => {
@@ -340,8 +327,8 @@ describe("the /yc-debug window", () => {
     expect(rows(missing)).not.toHaveProperty("Error")
   })
 
-  test("the OAuth sign-in: what it keeps follows the token, with the two cases that need the browser again as warnings", () => {
-    const oauth = (token: Partial<DebugReport["token"]>) => report({ token: { state: "valid", refreshing: false, method: "oauth", ...token } })
+  test("what the sign-in keeps follows the token, with the two cases that need the browser again as warnings", () => {
+    const oauth = (token: Partial<DebugReport["token"]>) => report({ token: { state: "valid", refreshing: false, ...token } })
     const present = oauth({ refresh: "present", refreshedAt: NOW - 5 * MINUTE, key: "present" })
     expect(rows(present)["Refresh token"]).toBe("present")
     expect(rows(present)["Last refresh"]).toBe("5 min ago")
@@ -356,9 +343,9 @@ describe("the /yc-debug window", () => {
     expect(rows(oauth({ key: "unreadable" }))["Sign-in key"]).toBe("unreadable")
     expect(colours(oauth({ key: "unreadable" }))["Sign-in key"]).toBe("error")
     expect(rows(oauth({ key: "not created yet" }))["Sign-in key"]).toBe("not created yet")
-    // What was not said is not shown; `yc` keeps nothing of the kind.
+    // What was not said is not shown.
     expect(rows(oauth({ refreshedAt: undefined }))).not.toHaveProperty("Last refresh")
-    expect(rows(report({ token: { state: "valid", refreshing: false, method: "yc" } }))).not.toHaveProperty("Refresh token")
+    expect(rows(report({ token: { state: "valid", refreshing: false } }))).not.toHaveProperty("Refresh token")
     expect(rows(report({ token: { state: "valid", refreshing: false } }))).not.toHaveProperty("Sign-in key")
     // The copy keeps the rows next to the token.
     expect(debugText(present, NOW)).toMatch(/Token: t0ken-…\(31\)\s+Refresh token: present\s+Last refresh: 5 min ago\s+Sign-in key: present/)
@@ -395,18 +382,18 @@ describe("the /yc-debug window", () => {
     expect(colours(signedOut).Error).toBe("error")
     // The copy keeps the two lines next to each other.
     expect(debugText(signedOut)).toMatch(/State: signed out\s+Error: The browser sign-in was not completed within 300 s/)
-    // The attempt broke before the browser: the output of `yc` may be several lines.
+    // The attempt broke before the browser: the reason may be several lines, and they become one.
     const failed = report({
       token: {
         state: "failed",
         refreshing: false,
         expiresAt: undefined,
-        error: "yc iam create-token exited with code 1: EWRONGPROFILE\n  profile not found\n",
+        error: "the sign-in server did not answer\n  Connection refused\n",
       },
     })
     expect(rows(failed).State).toBe("failed")
     expect(colours(failed).State).toBe("error")
-    expect(rows(failed).Error).toBe("yc iam create-token exited with code 1: EWRONGPROFILE profile not found")
+    expect(rows(failed).Error).toBe("the sign-in server did not answer Connection refused")
     expect(rows(failed)).not.toHaveProperty("Valid until")
     // The browser is open: the state is named, and there is no reason yet.
     const interactive = report({ token: { state: "interactive", refreshing: true } })
@@ -501,11 +488,11 @@ describe("the /yc-debug window", () => {
 describe("debugText: the window for copy c", () => {
   test("has a heading on its own line and a row as name and value", () => {
     expect(
-      debugText(report({ options: { profile: "sandbox" }, models: { remoteCheckedAt: NOW - 5 * MINUTE } }), NOW),
+      debugText(report({ options: { folderId: "b1gfolder00000000000" }, models: { remoteCheckedAt: NOW - 5 * MINUTE } }), NOW),
     ).toBe(
       [
         "Options",
-        "  profile: sandbox",
+        "  folderId: b1gfolder00000000000",
         "",
         "Subscription Info",
         "  Folder: b1gfolder00000000000",

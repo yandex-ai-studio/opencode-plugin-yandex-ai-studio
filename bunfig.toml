@@ -2,6 +2,12 @@
 # The interface part is drawn in the unit tests by the test renderer of OpenTUI:
 # the first script makes Solid run in its client build under Bun, with reactivity.
 # The second fails any request that tries to leave the machine; see test/setup/no-network.ts.
-# The third sends the data directory of OpenCode, and so the log of the plugin,
+# The third keeps the plugin from opening the browser of the desktop; see test/setup/no-browser.ts.
+# The fourth sends the data directory of OpenCode, and so the log of the plugin,
 # to a temporary one; see test/setup/log-home.ts.
-preload = ["@opentui/solid/preload", "./test/setup/no-network.ts", "./test/setup/log-home.ts"]
+preload = [
+  "@opentui/solid/preload",
+  "./test/setup/no-network.ts",
+  "./test/setup/no-browser.ts",
+  "./test/setup/log-home.ts",
+]

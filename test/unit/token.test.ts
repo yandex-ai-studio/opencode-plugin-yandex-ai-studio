@@ -18,9 +18,8 @@ import {
   type TokenAccount,
   type TokenState,
 } from "../../src/token.js"
-import { cleanYcEnv, DEFAULT_QUIET_TIMEOUT_MS, YcCancelledError, YcExitError, YcTimeoutError } from "../../src/token-yc.js"
 import { TokenSourceError } from "../../src/token-source.js"
-import { fakeYc, tempDir } from "./helpers/fake-yc.js"
+import { fakeSource, tempDir } from "./helpers/fake-source.js"
 import { fakeHost, freshToken } from "./helpers/token-host.js"
 
 const dir = tempDir("yandex-ai-studio-token-")
@@ -29,28 +28,25 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const TOKEN = "t0ken-0123456789-abcdefghijklmnop"
 
 /**
- * A manager with a fake `yc` and short timeouts, so every scenario runs in
- * milliseconds. The quiet timeout is long by default: starting the fake
- * `yc` (a program of `node`) takes longer than a few tens of milliseconds
- * on a slow runner, and a test about the browser would end with the quiet
- * timeout instead of the one of the browser. The tests of the quiet
- * timeout itself pass a short one.
+ * A manager with a fake source and short timeouts, so every scenario runs
+ * in milliseconds. The source gets the same limit of the sign-in as the
+ * manager, as the OAuth source does in the plugin.
  */
 function managerWith(host: TokenManagerHost, options: Partial<TokenManagerOptions> = {}) {
-  const yc = fakeYc()
+  const interactiveTimeoutMs = options.interactiveTimeoutMs ?? 200
+  const source = fakeSource({ interactiveTimeoutMs })
   const manager = new TokenManager(
     {
       lockPath: join(dir, `lock-${Math.random()}.lock`),
-      spawn: yc.spawn,
-      quietTimeoutMs: 2_000,
-      interactiveTimeoutMs: 200,
+      source: source.source,
+      interactiveTimeoutMs,
       tokenTtlMs: 3_600_000,
       safetyMs: 60_000,
       ...options,
     },
     host,
   )
-  return { manager, yc }
+  return { manager, source }
 }
 
 /** Waits until `predicate` holds, so a call that is still in flight has started its work. */
@@ -62,19 +58,6 @@ async function until(predicate: () => boolean): Promise<void> {
   throw new Error("condition was not reached in time")
 }
 
-describe("cleanYcEnv", () => {
-  test("removes the yc credential variables and keeps the rest", () => {
-    const env = { PATH: "/bin", YC_API_KEY: "k", YC_TOKEN: "t", YC_IAM_TOKEN: "i", YC_SERVICE_ACCOUNT_KEY: "s", YC_SERVICE_ACCOUNT_KEY_FILE: "/f" }
-    expect(cleanYcEnv(env)).toEqual({ PATH: "/bin" })
-  })
-
-  test("does not mutate the environment it was given", () => {
-    const env = { PATH: "/bin", YC_TOKEN: "t" }
-    cleanYcEnv(env)
-    expect(env).toEqual({ PATH: "/bin", YC_TOKEN: "t" })
-  })
-})
-
 describe("redact", () => {
   test("keeps only the first six characters and the length", () => {
     expect(redact("t0ken-0123456789-abcdefghijklmnop")).toBe("t0ken-…(33)")
@@ -83,8 +66,8 @@ describe("redact", () => {
 
 describe("TokenManager", () => {
   test("default timings", () => {
-    expect([DEFAULT_QUIET_TIMEOUT_MS, DEFAULT_REFRESH_INTERVAL_MS, DEFAULT_SAFETY_MS, DEFAULT_TOKEN_TTL_MS]).toEqual([
-      10_000, 30 * 60_000, 60 * 60_000, 12 * 60 * 60_000,
+    expect([DEFAULT_REFRESH_INTERVAL_MS, DEFAULT_SAFETY_MS, DEFAULT_TOKEN_TTL_MS]).toEqual([
+      30 * 60_000, 60 * 60_000, 12 * 60 * 60_000,
     ])
   })
 
@@ -92,7 +75,7 @@ describe("TokenManager", () => {
     const { host, store } = fakeHost()
     const OLD = "t0ken-old-0123456789"
     const lockPath = join(dir, `lock-${Math.random()}.lock`)
-    const { manager, yc } = managerWith(host, { lockPath })
+    const { manager, source } = managerWith(host, { lockPath })
     store.set("iam-token", freshToken(OLD))
     expect((await manager.ensure()).token).toBe(OLD)
 
@@ -104,8 +87,8 @@ describe("TokenManager", () => {
     // That window is done, and nobody signed in: the token is asked for here.
     await unlink(lockPath)
     const NEW = "t0ken-new-0123456789"
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.succeed(NEW)
+    await until(() => source.calls.length === 1)
+    source.calls[0].succeed(NEW)
     expect((await forced).token).toBe(NEW)
     expect(manager.peek()).toBe(NEW)
   })
@@ -114,7 +97,7 @@ describe("TokenManager", () => {
     const { host, store } = fakeHost()
     const OLD = "t0ken-old-0123456789"
     const lockPath = join(dir, `lock-${Math.random()}.lock`)
-    const { manager, yc } = managerWith(host, { lockPath })
+    const { manager, source } = managerWith(host, { lockPath })
     store.set("iam-token", freshToken(OLD))
     await manager.ensure()
 
@@ -126,7 +109,7 @@ describe("TokenManager", () => {
     const OTHER = "t0ken-signed-in-elsewhere-0123456789"
     store.set("iam-token", freshToken(OTHER))
     expect((await forced).token).toBe(OTHER)
-    expect(yc.calls).toHaveLength(0)
+    expect(source.calls).toHaveLength(0)
   })
 
   describe("a job under the lock of the refresh that is free", () => {
@@ -169,12 +152,12 @@ describe("TokenManager", () => {
     })
   })
 
-  test("a valid stored token is used without calling yc", async () => {
+  test("a valid stored token is used without asking the source", async () => {
     const { host, store, events } = fakeHost()
     store.set("iam-token", freshToken())
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     expect((await manager.ensure()).token).toBe("t0ken-fresh-0123456789")
-    expect(yc.calls).toHaveLength(0)
+    expect(source.calls).toHaveLength(0)
     expect(manager.isValid()).toBe(true)
     expect(manager.isExpired()).toBe(false)
     // A token that was there from the start is no news: nothing is told to the interface part.
@@ -182,15 +165,15 @@ describe("TokenManager", () => {
   })
 
   test("the initial state is the manager's from the start, before any refresh", async () => {
-    // The first refresh may wait for `yc`; the state of the token is known before it.
+    // The first refresh may wait for the sign-in; the state of the token is known before it.
     const saved = freshToken("t0ken-saved-0123456789")
-    const { manager, yc } = managerWith(fakeHost().host, { initial: saved })
+    const { manager, source } = managerWith(fakeHost().host, { initial: saved })
 
     expect(manager.peek()).toBe("t0ken-saved-0123456789")
     expect(manager.status()).toEqual({ refreshing: false, expired: false, expiresAt: saved.expiresAt })
     // The saved token is used as the one loaded from the storage would be.
     expect((await manager.ensure()).token).toBe("t0ken-saved-0123456789")
-    expect(yc.calls).toHaveLength(0)
+    expect(source.calls).toHaveLength(0)
   })
 
   test("an expired initial token is reported as expired, not as missing", () => {
@@ -207,40 +190,29 @@ describe("TokenManager", () => {
     expect(manager.status()).toEqual({ refreshing: false, expired: true })
   })
 
-  test("without a token it runs `yc iam create-token`, saves the token and reports success", async () => {
+  test("without a token it asks the source, saves the token and reports success", async () => {
     const { host, store, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    expect(yc.calls[0]).toMatchObject({ command: "yc", args: ["iam", "create-token"] })
+    await until(() => source.calls.length === 1)
+    expect(source.calls).toHaveLength(1)
     expect(manager.status()).toMatchObject({ refreshing: true, expired: true })
-    yc.calls[0].child.succeed(TOKEN)
+    source.calls[0].succeed(TOKEN)
     const state = await pending
     expect(state.token).toBe(TOKEN)
     expect(state.expiresAt).toBeGreaterThan(Date.now() + 3_500_000)
     expect(store.get("iam-token")).toEqual(state)
-    expect(events).toEqual([{ type: "auth.succeeded", profile: undefined, expiresAt: state.expiresAt }])
+    expect(events).toEqual([{ type: "auth.succeeded", expiresAt: state.expiresAt }])
   })
 
-  test("the profile option adds `--profile` and is reported in events", async () => {
-    const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host, { profile: "sandbox" })
-    const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    expect(yc.calls[0].args).toEqual(["iam", "create-token", "--profile", "sandbox"])
-    yc.calls[0].child.succeed(TOKEN)
-    await pending
-    expect(events).toEqual([expect.objectContaining({ type: "auth.succeeded", profile: "sandbox" })])
-  })
-
-  test("concurrent ensure() calls share one `yc` run", async () => {
+  test("concurrent ensure() calls share one attempt", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const calls = [manager.ensure(), manager.ensure(), manager.ensure()]
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(yc.calls).toHaveLength(1)
-    yc.calls[0].child.succeed(TOKEN)
+    expect(source.calls).toHaveLength(1)
+    source.calls[0].succeed(TOKEN)
     const states = await Promise.all(calls)
     expect(states.map((s) => s.token)).toEqual([TOKEN, TOKEN, TOKEN])
   })
@@ -248,21 +220,21 @@ describe("TokenManager", () => {
   test("a stored token close to expiry is replaced", async () => {
     const { host, store } = fakeHost()
     store.set("iam-token", { token: "t0ken-old-0123456789", expiresAt: Date.now() + 30_000 })
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.succeed(TOKEN)
+    await until(() => source.calls.length === 1)
+    source.calls[0].succeed(TOKEN)
     expect((await pending).token).toBe(TOKEN)
   })
 
   test("force() replaces a token that is still valid and skips the storage fallback", async () => {
     const { host, store } = fakeHost()
     store.set("iam-token", freshToken())
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.force()
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     expect(store.get("iam-token")?.token).toBe("t0ken-fresh-0123456789")
-    yc.calls[0].child.succeed(TOKEN)
+    source.calls[0].succeed(TOKEN)
     expect((await pending).token).toBe(TOKEN)
     expect(store.get("iam-token")?.token).toBe(TOKEN)
   })
@@ -271,17 +243,17 @@ describe("TokenManager", () => {
     const { host, store } = fakeHost()
     const OLD = "t0ken-old-0123456789"
     store.set("iam-token", freshToken(OLD))
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     expect((await manager.ensure()).token).toBe(OLD)
     expect(manager.held()).toBe(OLD)
 
     // The forced refresh goes on: the memory of the manager is empty on purpose.
     const pending = manager.force()
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     expect(manager.peek()).toBeUndefined()
     expect(manager.held()).toBe(OLD)
 
-    yc.calls[0].child.succeed(TOKEN)
+    source.calls[0].succeed(TOKEN)
     expect((await pending).token).toBe(TOKEN)
     expect(manager.held()).toBe(TOKEN)
   })
@@ -295,18 +267,18 @@ describe("TokenManager", () => {
 
     test("a token that replaces another one without the browser keeps the account found for it, and so does the next one", async () => {
       const { host, store } = fakeHost()
-      const { manager, yc } = expiredWithAccount(host, { tokenTtlMs: 20 })
+      const { manager, source } = expiredWithAccount(host, { tokenTtlMs: 20 })
       const first = manager.ensure()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed("t0ken-one-0123456789")
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed("t0ken-one-0123456789")
       expect((await first).account).toEqual(ACCOUNT)
       expect(store.get("iam-token")?.account).toEqual(ACCOUNT)
 
       // The next token is asked for without the browser too: the account goes on.
       await until(() => manager.status().expired)
       const second = manager.ensure()
-      await until(() => yc.calls.length === 2)
-      yc.calls[1].child.succeed("t0ken-two-0123456789")
+      await until(() => source.calls.length === 2)
+      source.calls[1].succeed("t0ken-two-0123456789")
       expect((await second).token).toBe("t0ken-two-0123456789")
       expect((await second).account).toEqual(ACCOUNT)
     })
@@ -328,10 +300,10 @@ describe("TokenManager", () => {
 
     test("a token made through the browser looks for the account anew: the person may have chosen another one", async () => {
       const { host, asked } = withAccount(async () => ACCOUNT)
-      const { manager, yc } = expiredWithAccount(host)
+      const { manager, source } = expiredWithAccount(host)
       const pending = manager.ensure()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.interactiveLogin(TOKEN, 10)
+      await until(() => source.calls.length === 1)
+      source.calls[0].interactiveLogin(TOKEN, 10)
       expect((await pending).account).toEqual(ACCOUNT)
       expect(asked).toEqual([TOKEN])
       expect(manager.account()).toEqual(ACCOUNT)
@@ -339,10 +311,10 @@ describe("TokenManager", () => {
 
     test("the token of /yc-auth looks for the account anew too: the account outside of OpenCode may have changed", async () => {
       const { host, asked } = withAccount(async () => ACCOUNT)
-      const { manager, yc } = expiredWithAccount(host)
+      const { manager, source } = expiredWithAccount(host)
       const pending = manager.force()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed(TOKEN)
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed(TOKEN)
       expect((await pending).account).toEqual(ACCOUNT)
       expect(asked).toEqual([TOKEN])
     })
@@ -353,10 +325,10 @@ describe("TokenManager", () => {
         if (++calls === 1) throw new TokenSourceError("the subscriptions did not answer", false, "HTTP 500", false, false, true)
         return ACCOUNT
       })
-      const { manager, yc } = managerWith(host)
+      const { manager, source } = managerWith(host)
       const pending = manager.ensure()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed(TOKEN)
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed(TOKEN)
       // The first request failed: nothing is saved yet, and the host is told what is asked again.
       await until(() => events.some((event) => event.type === "account.retry"))
       expect(store.get("iam-token")).toBeUndefined()
@@ -381,11 +353,11 @@ describe("TokenManager", () => {
         const { host, store, marks, events } = withAccount(async () => {
           throw noFolder()
         })
-        const { manager, yc } = managerWith(host)
+        const { manager, source } = managerWith(host)
         const pending = manager.ensure()
-        await until(() => yc.calls.length === 1)
-        if (way === "succeed") yc.calls[0].child.succeed(TOKEN)
-        else yc.calls[0].child.interactiveLogin(TOKEN, 10)
+        await until(() => source.calls.length === 1)
+        if (way === "succeed") source.calls[0].succeed(TOKEN)
+        else source.calls[0].interactiveLogin(TOKEN, 10)
         await expect(pending).rejects.toThrow("no subscription with a folder")
         expect(store.get("iam-token")).toBeUndefined()
         expect(marks.failedAttempt).toMatchObject({ step: "account", browser: way === "interactiveLogin" })
@@ -396,10 +368,10 @@ describe("TokenManager", () => {
 
     test("the user closes the window while the account is waited for: the sign-in is cancelled, and the token is not saved", async () => {
       const { host, store, marks, events } = withAccount(neverAnswered)
-      const { manager, yc } = managerWith(host)
+      const { manager, source } = managerWith(host)
       const pending = manager.ensure()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed(TOKEN)
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed(TOKEN)
       await until(() => events.some((event) => event.type === "account.waiting"))
       expect(manager.cancel()).toBe(true)
       await expect(pending).rejects.toThrow("the sign-in was cancelled")
@@ -410,17 +382,17 @@ describe("TokenManager", () => {
       expect(events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
       // From now the plugin asks for no sign-in by itself.
       await expect(manager.ensure()).rejects.toBeInstanceOf(SignInStoppedError)
-      expect(yc.calls).toHaveLength(1)
+      expect(source.calls).toHaveLength(1)
     })
 
     test("after a cancelled step of the account the token that was to be replaced goes on being used", async () => {
       const { host, store, events } = withAccount(neverAnswered)
       store.set("iam-token", freshToken(OLD))
-      const { manager, yc } = managerWith(host)
+      const { manager, source } = managerWith(host)
       expect((await manager.ensure()).token).toBe(OLD)
       const forced = manager.force()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed(TOKEN)
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed(TOKEN)
       await until(() => events.some((event) => event.type === "account.waiting"))
       manager.cancel()
       await expect(forced).rejects.toThrow("the sign-in was cancelled")
@@ -442,140 +414,86 @@ describe("TokenManager", () => {
     expect(manager.isExpired(999_999)).toBe(true)
   })
 
-  test("a missing `yc` binary is reported as YcExitError", async () => {
-    const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
-    const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.failWith(new Error("spawn yc ENOENT"))
-    const err = await pending.catch((e: unknown) => e)
-    expect(err).toBeInstanceOf(YcExitError)
-    expect((err as YcExitError).exitCode).toBe(-1)
-    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("ENOENT"), timedOut: false, cancelled: false }])
-  })
-
-  test("a non-zero exit code is reported with the stderr tail", async () => {
+  test("an attempt that fails before the browser was opened is reported as failed, with the reason of the source", async () => {
     const { host, events, logs } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
-    const err = (await pending.catch((e: unknown) => e)) as YcExitError
-    expect(err).toBeInstanceOf(YcExitError)
-    expect(err.exitCode).toBe(1)
-    expect(err.message).toContain("EWRONGPROFILE")
-    expect(events[0]).toMatchObject({ type: "auth.failed", timedOut: false })
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail("EWRONGPROFILE")
+    const err = (await pending.catch((e: unknown) => e)) as TokenSourceError
+    expect(err).toBeInstanceOf(TokenSourceError)
+    expect(err.interactive).toBe(false)
+    expect(err.message).toContain("/yc-auth")
+    expect(manager.phase()).toBe("failed")
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "EWRONGPROFILE" })
+    expect(events).toEqual([{ type: "auth.failed", reason: expect.stringContaining("EWRONGPROFILE"), timedOut: false, cancelled: false }])
     // No token was obtained, so nothing sensitive can reach the logs.
     expect(JSON.stringify(logs)).not.toContain(TOKEN)
   })
 
-  test("an empty token on a zero exit is still an error", async () => {
-    const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
-    const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.closeAfter(0)
-    expect(await pending.catch((e: unknown) => e)).toBeInstanceOf(YcExitError)
-  })
-
-  test("a silent `yc` is killed after the quiet timeout", async () => {
+  test("the browser login is announced to the manager, and a slow one is not cut short", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host, { quietTimeoutMs: 40 })
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    const err = (await pending.catch((e: unknown) => e)) as YcTimeoutError
-    expect(err).toBeInstanceOf(YcTimeoutError)
-    expect(err.interactive).toBe(false)
-    expect(yc.calls[0].child.killed).toBe(true)
-    expect(err.message).toContain("quiet")
-    expect(events).toEqual([{ type: "auth.failed", profile: undefined, reason: expect.stringContaining("quiet"), timedOut: true, cancelled: false }])
-  })
-
-  test("the browser login is announced and may take longer than the quiet timeout", async () => {
-    const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host, { quietTimeoutMs: 40 })
-    const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    // 80 ms is past the 40 ms quiet timeout but well inside the 5 s default.
-    yc.calls[0].child.interactiveLogin(TOKEN, 80)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 80)
     expect((await pending).token).toBe(TOKEN)
-    expect(yc.calls[0].child.killed).toBe(false)
+    expect(source.calls[0].stopped).toBe(false)
     expect(events.map((e) => e.type)).toEqual(["auth.waiting", "auth.succeeded"])
     expect(events[0]).toMatchObject({ type: "auth.waiting", timeoutMs: 200 })
   })
 
   test("an unfinished browser login times out as interactive", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
-    const err = (await pending.catch((e: unknown) => e)) as YcTimeoutError
-    expect(err).toBeInstanceOf(YcTimeoutError)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
+    const err = (await pending.catch((e: unknown) => e)) as TokenSourceError
+    expect(err).toBeInstanceOf(TokenSourceError)
+    expect(err.timedOut).toBe(true)
     expect(err.interactive).toBe(true)
     expect(err.message).toContain("/yc-auth")
     expect(events.map((e) => e.type)).toEqual(["auth.waiting", "auth.failed"])
   })
 
-  test("`yc` never receives yc credentials from the environment", async () => {
-    const { host } = fakeHost()
-    const saved = process.env.YC_API_KEY
-    process.env.YC_API_KEY = "must-not-leak"
-    try {
-      const { manager, yc } = managerWith(host)
-      const pending = manager.ensure()
-      await until(() => yc.calls.length === 1)
-      yc.calls[0].child.succeed(TOKEN)
-      await pending
-      const env = yc.calls[0].env ?? {}
-      // Windows spells the variable `Path`; names there are case-insensitive.
-      const value = (name: string) => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1]
-      expect(value("YC_API_KEY")).toBeUndefined()
-      expect(value("PATH")).toBe(process.env.PATH)
-    } finally {
-      if (saved === undefined) delete process.env.YC_API_KEY
-      else process.env.YC_API_KEY = saved
-    }
-  })
-
   test("logs never contain the raw token", async () => {
     const { host, logs } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.succeed(TOKEN)
+    await until(() => source.calls.length === 1)
+    source.calls[0].succeed(TOKEN)
     await pending
     expect(JSON.stringify(logs)).not.toContain(TOKEN)
-    expect(JSON.stringify(logs)).toContain(redact(TOKEN))
   })
 
   test("with autologin off a failed attempt without a token stops the plugin: ensure() starts nothing, force() starts a new attempt", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host, { autologin: false })
+    const { manager, source } = managerWith(host, { autologin: false })
     const first = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
-    const err = (await first.catch((e: unknown) => e)) as YcExitError
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail("EWRONGPROFILE")
+    const err = (await first.catch((e: unknown) => e)) as TokenSourceError
     expect(err.message).toContain("EWRONGPROFILE")
 
     expect(manager.phase()).toBe("failed")
-    expect(manager.failure()).toEqual({ kind: "failed", reason: "yc iam create-token exited with code 1: EWRONGPROFILE" })
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "EWRONGPROFILE" })
     // The event tells what to do.
     expect(events).toEqual([
-      { type: "auth.failed", profile: undefined, reason: expect.stringContaining("/yc-auth"), timedOut: false, cancelled: false },
+      { type: "auth.failed", reason: expect.stringContaining("/yc-auth"), timedOut: false, cancelled: false },
     ])
     // The state is settled: a background cause starts no new attempt.
     const second = manager.ensure().catch((e: unknown) => e)
     expect(await second).toBeInstanceOf(SignInStoppedError)
     expect((await second as SignInStoppedError).message).toContain("EWRONGPROFILE")
     expect(await manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(yc.calls).toHaveLength(1)
+    expect(source.calls).toHaveLength(1)
     expect(manager.phase()).toBe("failed")
 
     // The command /yc-auth starts a new attempt.
     const third = manager.force()
-    await until(() => yc.calls.length === 2)
-    yc.calls[1].child.succeed(TOKEN)
+    await until(() => source.calls.length === 2)
+    source.calls[1].succeed(TOKEN)
     expect((await third).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
@@ -585,18 +503,19 @@ describe("TokenManager", () => {
     // The option `autologin` is on: a background cause starts a new attempt,
     // as the plugin did before the states without a sign-in were named.
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const first = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.closeAfter(1)
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail("the sign-in server did not answer")
     await first.catch(() => {})
     expect(manager.phase()).toBe("failed")
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "the sign-in server did not answer" })
 
     // The periodic check comes: a new attempt, and the state still tells of the failure until it ends.
     const second = manager.ensure()
-    await until(() => yc.calls.length === 2)
+    await until(() => source.calls.length === 2)
     expect(manager.phase()).toBe("refreshing")
-    yc.calls[1].child.succeed(TOKEN)
+    source.calls[1].succeed(TOKEN)
     expect((await second).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
@@ -604,21 +523,22 @@ describe("TokenManager", () => {
 
   test("cancel() stops the sign-in whose browser is open and leaves the state signed-out", async () => {
     const { host, events } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
 
     expect(manager.cancel()).toBe(true)
-    expect(await pending.catch((e: unknown) => e)).toBeInstanceOf(YcCancelledError)
-    expect(yc.calls[0].child.killed).toBe(true)
+    const err = (await pending.catch((e: unknown) => e)) as TokenSourceError
+    expect(err).toBeInstanceOf(TokenSourceError)
+    expect(err.cancelled).toBe(true)
+    expect(source.calls[0].stopped).toBe(true)
     expect(manager.phase()).toBe("signed-out")
     expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
     // The event tells the interface part; it is not a timeout, so no notification about the time is needed.
     expect(events.at(-1)).toEqual({
       type: "auth.failed",
-      profile: undefined,
       reason: expect.stringContaining("cancelled"),
       timedOut: false,
       // The user stopped the sign-in: the interface part has nothing to report.
@@ -631,34 +551,34 @@ describe("TokenManager", () => {
 
   test("cancel() with no browser sign-in to cancel does nothing", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     expect(manager.cancel()).toBe(false)
 
-    // A quiet attempt is not the user's to cancel: it ends by itself.
+    // An attempt that opened no browser is not the user's to cancel: it ends by itself.
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     expect(manager.cancel()).toBe(false)
-    yc.calls[0].child.succeed(TOKEN)
+    source.calls[0].succeed(TOKEN)
     expect((await pending).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
   })
 
   test("an unfinished browser login leaves the state signed-out with the reason", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 100 })
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
     // The state while the browser is open.
     await until(() => manager.phase() === "interactive")
     await pending.catch(() => {})
 
     expect(manager.phase()).toBe("signed-out")
-    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 0 s" })
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 1 s" })
     // The new attempt, in a test of milliseconds.
     const again = manager.force()
-    await until(() => yc.calls.length === 2)
-    yc.calls[1].child.succeed(TOKEN)
+    await until(() => source.calls.length === 2)
+    source.calls[1].succeed(TOKEN)
     expect((await again).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
   })
@@ -668,11 +588,11 @@ describe("TokenManager", () => {
    * or by a cancel. It is started by a background cause, or by the user
    * (`force`) when a usable token is already there.
    */
-  const failsInBrowser = async (manager: TokenManager, yc: ReturnType<typeof fakeYc>, { cancel = false, force = false } = {}) => {
-    const call = yc.calls.length
+  const failsInBrowser = async (manager: TokenManager, source: ReturnType<typeof fakeSource>, { cancel = false, force = false } = {}) => {
+    const call = source.calls.length
     const pending = (force ? manager.force() : manager.ensure()).catch((e: unknown) => e)
-    await until(() => yc.calls.length === call + 1)
-    yc.calls[call].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === call + 1)
+    source.calls[call].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
     if (cancel) manager.cancel()
     await pending
@@ -680,32 +600,32 @@ describe("TokenManager", () => {
 
   test("three browser sign-ins in a row without a sign-in stop the plugin asking by itself; /yc-auth starts again", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 100 })
 
-    await failsInBrowser(manager, yc)
-    await failsInBrowser(manager, yc)
-    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 0 s" })
-    expect(yc.calls).toHaveLength(2)
+    await failsInBrowser(manager, source)
+    await failsInBrowser(manager, source)
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The browser sign-in was not completed within 1 s" })
+    expect(source.calls).toHaveLength(2)
 
     // The third one is the last the plugin starts by itself; the reason says what to do.
-    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, source)
     expect(manager.phase()).toBe("signed-out")
     expect(manager.failure()).toEqual({
       kind: "signed-out",
       reason:
-        "The browser sign-in was not completed within 0 s. The browser sign-in did not end in a sign-in 3 times in a row: " +
+        "The browser sign-in was not completed within 1 s. The browser sign-in did not end in a sign-in 3 times in a row: " +
         "the plugin will not ask for a sign-in by itself again. Run the /yc-auth command, or start opencode again.",
     })
 
     // A background cause starts nothing now.
     const refused = (await manager.ensure().catch((e: unknown) => e)) as SignInStoppedError
     expect(refused).toBeInstanceOf(SignInStoppedError)
-    expect(yc.calls).toHaveLength(3)
+    expect(source.calls).toHaveLength(3)
 
     // The user asks: the count starts again.
     const again = manager.force()
-    await until(() => yc.calls.length === 4)
-    yc.calls[3].child.succeed(TOKEN)
+    await until(() => source.calls.length === 4)
+    source.calls[3].succeed(TOKEN)
     expect((await again).token).toBe(TOKEN)
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
@@ -713,12 +633,12 @@ describe("TokenManager", () => {
 
   test("a cancelled sign-in counts like one that was not completed", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
 
-    await failsInBrowser(manager, yc, { cancel: true })
-    await failsInBrowser(manager, yc, { cancel: true })
+    await failsInBrowser(manager, source, { cancel: true })
+    await failsInBrowser(manager, source, { cancel: true })
     expect(manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
-    await failsInBrowser(manager, yc, { cancel: true })
+    await failsInBrowser(manager, source, { cancel: true })
     expect(manager.failure()?.reason).toContain("3 times in a row")
     expect(await manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
   })
@@ -726,55 +646,55 @@ describe("TokenManager", () => {
   test("a sign-in that ends well starts the count again", async () => {
     // The token lives for a moment only, so that the plugin asks again soon after the success.
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100, tokenTtlMs: 400, safetyMs: 100 })
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 100, tokenTtlMs: 400, safetyMs: 100 })
 
-    await failsInBrowser(manager, yc)
-    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, source)
+    await failsInBrowser(manager, source)
     const signedIn = manager.ensure()
-    await until(() => yc.calls.length === 3)
-    yc.calls[2].child.succeed(TOKEN)
+    await until(() => source.calls.length === 3)
+    source.calls[2].succeed(TOKEN)
     await signedIn
     expect(manager.phase()).toBe("valid")
     await Bun.sleep(500)
 
     // Two more are not the third in a row: had the count gone on, the first of them would have been the third.
-    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, source)
     expect(manager.failure()?.reason).not.toContain("3 times in a row")
-    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, source)
     expect(manager.failure()?.reason).not.toContain("3 times in a row")
-    await failsInBrowser(manager, yc)
+    await failsInBrowser(manager, source)
     expect(manager.failure()?.reason).toContain("3 times in a row")
-    expect(yc.calls).toHaveLength(6)
+    expect(source.calls).toHaveLength(6)
     expect(await manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(yc.calls).toHaveLength(6)
+    expect(source.calls).toHaveLength(6)
   })
 
   test("the count of the browser sign-ins is shared by the windows: a window that failed nothing itself asks no more once it is full, and /yc-auth there starts again", async () => {
     const lockPath = join(dir, `lock-${Math.random()}.lock`)
     const { shared, first } = windows({ interactiveTimeoutMs: 100, lockPath })
-    await failsInBrowser(first.manager, first.yc)
-    await failsInBrowser(first.manager, first.yc)
+    await failsInBrowser(first.manager, first.source)
+    await failsInBrowser(first.manager, first.source)
     expect(shared.marks.failedAttempt).toMatchObject({ browser: true, browserSignIns: 2 })
 
     // A copy that failed nothing itself (a window of OpenCode that opened later) takes the count of the others for its own.
     const later = managerWith(shared.host, { lockPath, interactiveTimeoutMs: 100 })
     expect(await later.manager.asksByItself()).toBe(true)
-    await failsInBrowser(later.manager, later.yc)
+    await failsInBrowser(later.manager, later.source)
     expect(shared.marks.failedAttempt).toMatchObject({ browser: true, browserSignIns: 3 })
 
     // The count is full: a new window asks for no sign-in by itself, although it failed nothing itself.
     const newest = managerWith(shared.host, { lockPath })
     expect(await newest.manager.asksByItself()).toBe(false)
     expect(await newest.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(newest.yc.calls).toHaveLength(0)
+    expect(newest.source.calls).toHaveLength(0)
     expect(newest.manager.phase()).toBe("signed-out")
     expect(newest.manager.failure()?.reason).toContain("3 times in a row")
     expect(newest.manager.failure()?.reason).toContain("/yc-auth")
 
     // The user asks in that window: the count starts again, in every window.
     const again = newest.manager.force()
-    await until(() => newest.yc.calls.length === 1)
-    newest.yc.calls[0].child.succeed(TOKEN)
+    await until(() => newest.source.calls.length === 1)
+    newest.source.calls[0].succeed(TOKEN)
     expect((await again).token).toBe(TOKEN)
     expect(shared.marks.failedAttempt).toBeUndefined()
     expect(await first.manager.asksByItself()).toBe(true)
@@ -782,20 +702,20 @@ describe("TokenManager", () => {
 
   test("attempts that broke before the browser was opened are not counted", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     // Each attempt fails at once; the user is asked for nothing.
     for (let attempt = 0; attempt < SIGN_IN_ATTEMPTS_LIMIT + 2; attempt++) {
       const pending = manager.ensure().catch((e: unknown) => e)
-      await until(() => yc.calls.length === attempt + 1)
-      yc.calls[attempt].child.closeAfter(1)
+      await until(() => source.calls.length === attempt + 1)
+      source.calls[attempt].fail("the sign-in server did not answer")
       await pending
     }
-    expect(manager.failure()).toEqual({ kind: "failed", reason: "yc iam create-token exited with code 1" })
+    expect(manager.failure()).toEqual({ kind: "failed", reason: "the sign-in server did not answer" })
 
     // The plugin goes on asking by itself, and the next attempt may succeed.
     const next = manager.ensure()
-    await until(() => yc.calls.length === SIGN_IN_ATTEMPTS_LIMIT + 3)
-    yc.calls.at(-1)!.child.succeed(TOKEN)
+    await until(() => source.calls.length === SIGN_IN_ATTEMPTS_LIMIT + 3)
+    source.calls.at(-1)!.succeed(TOKEN)
     expect((await next).token).toBe(TOKEN)
   })
 
@@ -806,7 +726,7 @@ describe("TokenManager", () => {
     const { host } = fakeHost()
     // The attempts are given a whole second here, so that the waiting state
     // is seen whatever the load is.
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 1_000 })
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 1_000 })
     const at: Record<string, string | undefined> = {}
     const emit = host.emit
     host.emit = async (event) => {
@@ -816,8 +736,8 @@ describe("TokenManager", () => {
 
     // A browser sign-in that is cancelled.
     const first = manager.ensure().catch((e: unknown) => e)
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
     manager.cancel()
     await first
@@ -826,15 +746,15 @@ describe("TokenManager", () => {
 
     // A sign-in that ends well.
     const second = manager.ensure()
-    await until(() => yc.calls.length === 2)
-    yc.calls[1].child.succeed(TOKEN)
+    await until(() => source.calls.length === 2)
+    source.calls[1].succeed(TOKEN)
     await second
     expect(at["auth.succeeded"]).toBe("valid")
 
     // A sign-in that is not completed in time.
     manager.force().catch(() => {})
-    await until(() => yc.calls.length === 3)
-    yc.calls[2].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 3)
+    source.calls[2].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
     await until(() => manager.phase() !== "interactive")
     expect(at["auth.failed"]).toBe(manager.phase())
@@ -845,7 +765,7 @@ describe("TokenManager", () => {
     // forced refresh asked at that moment (the API has just rejected the new
     // token) must not join the finished attempt: it would bring the same token back.
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 1_000 })
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 1_000 })
     const FIRST = "t0ken-first-0123456789-abcdef"
     const SECOND = "t0ken-second-0123456789-abcdef"
     let asked: Promise<TokenState> | undefined
@@ -856,56 +776,56 @@ describe("TokenManager", () => {
     }
 
     const first = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.succeed(FIRST)
+    await until(() => source.calls.length === 1)
+    source.calls[0].succeed(FIRST)
     expect((await first).token).toBe(FIRST)
 
     // The forced refresh is its own attempt, with its own token.
-    await until(() => yc.calls.length === 2)
-    yc.calls[1].child.succeed(SECOND)
+    await until(() => source.calls.length === 2)
+    source.calls[1].succeed(SECOND)
     expect((await asked!).token).toBe(SECOND)
     expect(manager.peek()).toBe(SECOND)
   })
 
-  test("a failure after the browser was opened is a signed-out state, whatever the exit code says", async () => {
+  test("a failure after the browser was opened is a signed-out state, whatever the reason of the source says", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
-    yc.calls[0].child.closeAfter(1)
-    const err = (await pending.catch((e: unknown) => e)) as YcExitError
-    expect(err.interactive).toBe(true)
-    expect(err.message).toContain("/yc-auth")
+    source.calls[0].fail("the browser came back without the code")
+    const err = (await pending.catch((e: unknown) => e)) as TokenSourceError
+    expect(err.timedOut).toBe(false)
     expect(manager.phase()).toBe("signed-out")
+    expect(manager.failure()).toEqual({ kind: "signed-out", reason: "the browser came back without the code" })
   })
 
   test("a failure while a usable token is saved does not stop the plugin", async () => {
-    // A working sign-in is not lost to one failed check: the quiet refresh is retried as before.
+    // A working sign-in is not lost to one failed check: the next refresh is asked for as before.
     const saved = freshToken()
     const { host, store } = fakeHost(new Map([["iam-token", saved]]))
     store.set("iam-token", saved)
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     // /yc-auth discards the saved token and fails.
     const forced = manager.force()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.closeAfter(1)
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail()
     await forced.catch(() => {})
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
     expect(manager.peek()).toBe(saved.token)
-    // The next check needs no `yc`.
+    // The next check needs no new token.
     expect((await manager.ensure()).token).toBe(saved.token)
-    expect(yc.calls).toHaveLength(1)
+    expect(source.calls).toHaveLength(1)
   })
 
   test("with autologin off, while the plugin has stopped, a token signed in from another instance is taken from the storage", async () => {
     const { host, store, events } = fakeHost()
-    const { manager, yc } = managerWith(host, { autologin: false })
+    const { manager, source } = managerWith(host, { autologin: false })
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.closeAfter(1)
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail()
     await pending.catch(() => {})
     expect(manager.phase()).toBe("failed")
 
@@ -915,7 +835,7 @@ describe("TokenManager", () => {
     expect(token.token).toBe("t0ken-elsewhere-0123456789")
     expect(manager.phase()).toBe("valid")
     expect(manager.failure()).toBeUndefined()
-    expect(yc.calls).toHaveLength(1)
+    expect(source.calls).toHaveLength(1)
     // The interface part is told as after a sign-in of this window: its state
     // line leaves the error, which it would keep without the event.
     expect(events.at(-1)).toMatchObject({ type: "auth.succeeded", expiresAt: token.expiresAt })
@@ -938,8 +858,8 @@ describe("TokenManager", () => {
    */
   const askedElsewhere = async (first: ReturnType<typeof managerWith>, second: ReturnType<typeof managerWith>) => {
     const pending = first.manager.ensure().catch((e: unknown) => e)
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => first.manager.phase() === "interactive")
     const waiting = second.manager.ensure().catch((e: unknown) => e)
     await until(() => second.manager.isWaitingForAnother())
@@ -954,7 +874,7 @@ describe("TokenManager", () => {
     await pending
     const err = (await waiting) as Error
     expect(err.message).toContain("the sign-in was not completed in another window of OpenCode while this one waited for it")
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(second.manager.phase()).toBe("signed-out")
     expect(await second.manager.asksByItself()).toBe(false)
     expect(shared.marks.failedAttempt).toMatchObject({ browser: true })
@@ -963,12 +883,12 @@ describe("TokenManager", () => {
 
     // A background cause of the second window starts no attempt: the asking stays with the window that asked.
     expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     const again = first.manager.ensure()
-    await until(() => first.yc.calls.length === 2)
+    await until(() => first.source.calls.length === 2)
 
     // That sign-in ends well: the second window takes the token, is told of it, and may ask again.
-    first.yc.calls[1].child.succeed(TOKEN)
+    first.source.calls[1].succeed(TOKEN)
     await again
     expect(await second.manager.sync()).toBe("adopted")
     expect(second.manager.peek()).toBe(TOKEN)
@@ -984,7 +904,7 @@ describe("TokenManager", () => {
     expect(shared.stages).toEqual([])
 
     // The leading window writes the stage of its browser; the waiting window reads it in the storage.
-    shared.marks.window = { stage: "browser", method: "yc", timeoutMs: 2_000, at: Date.now() }
+    shared.marks.window = { stage: "browser",  timeoutMs: 2_000, at: Date.now() }
     await until(() => shared.stages.length === 1)
     expect(shared.stages[0]).toMatchObject({ stage: "browser", timeoutMs: 2_000 })
 
@@ -995,7 +915,7 @@ describe("TokenManager", () => {
 
     // The stage changes while the sign-in is still waited for: the window was closed without cancelling
     // anything, as when the attempt is over. The waiting window is told.
-    shared.marks.window = { stage: "closed", method: "yc", at: Date.now() }
+    shared.marks.window = { stage: "closed",  at: Date.now() }
     await until(() => shared.stages.length === 2)
     expect(shared.stages[1]).toMatchObject({ stage: "closed" })
 
@@ -1012,9 +932,9 @@ describe("TokenManager", () => {
     await pending
 
     // The second window does not leave the asking to the first one: it asks itself.
-    await until(() => second.yc.calls.length === 1)
+    await until(() => second.source.calls.length === 1)
     const OWN = "t0ken-own-window-0123456789"
-    second.yc.calls[0].child.succeed(OWN)
+    second.source.calls[0].succeed(OWN)
     expect((await forced).token).toBe(OWN)
     expect(((await waiting) as TokenState).token).toBe(OWN)
     expect(second.manager.phase()).toBe("valid")
@@ -1028,8 +948,8 @@ describe("TokenManager", () => {
     expect(await second.manager.asksByItself()).toBe(false)
 
     const forced = second.manager.force()
-    await until(() => second.yc.calls.length === 1)
-    second.yc.calls[0].child.succeed(TOKEN)
+    await until(() => second.source.calls.length === 1)
+    second.source.calls[0].succeed(TOKEN)
     expect((await forced).token).toBe(TOKEN)
   })
 
@@ -1041,19 +961,19 @@ describe("TokenManager", () => {
     await pending
     await waiting
 
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(second.manager.phase()).toBe("signed-out")
     expect(second.manager.failure()?.reason).toContain("signed out in another window of OpenCode")
     expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(shared.store.has("iam-token")).toBe(false)
   })
 
   test("the sign-out in another window ends the browser sign-in of the window that asked, and that window asks for no more", async () => {
     const { shared, first, second } = windows({ interactiveTimeoutMs: 5_000 })
     const pending = first.manager.ensure().catch((e: unknown) => e)
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => first.manager.phase() === "interactive")
 
     // The user signs out in the second window while the browser of the first one is open.
@@ -1065,7 +985,7 @@ describe("TokenManager", () => {
     expect(await first.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
     // The browser tab is of no use: its sign-in is not kept, even if it were completed now.
     expect(shared.store.has("iam-token")).toBe(false)
-    expect(first.yc.calls).toHaveLength(1)
+    expect(first.source.calls).toHaveLength(1)
     expect(shared.events.filter((event) => event.type === "auth.failed").at(-1)).toMatchObject({
       type: "auth.failed",
       reason: expect.stringContaining("signed out in another window of OpenCode"),
@@ -1075,8 +995,8 @@ describe("TokenManager", () => {
   test("the window of the sign-in closed in another window of OpenCode cancels the browser sign-in of the window that leads it", async () => {
     const { shared, first, second } = windows({ interactiveTimeoutMs: 60_000 })
     const pending = first.manager.ensure().catch((e: unknown) => e)
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => first.manager.phase() === "interactive")
     const logCount = shared.logs.length
 
@@ -1084,10 +1004,11 @@ describe("TokenManager", () => {
     second.manager.windowClosedElsewhere()
     expect(first.manager.phase()).toBe("interactive")
 
-    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: Date.now() }
+    shared.marks.window = { stage: "closed",  cancelled: true, at: Date.now() }
     first.manager.windowClosedElsewhere()
-    expect(await pending).toBeInstanceOf(YcCancelledError)
-    expect(first.yc.calls[0].child.killed).toBe(true)
+    const err = (await pending.catch((e: unknown) => e)) as TokenSourceError
+    expect(err.cancelled).toBe(true)
+    expect(first.source.calls[0].stopped).toBe(true)
     expect(first.manager.phase()).toBe("signed-out")
     expect(first.manager.failure()).toEqual({ kind: "signed-out", reason: "The sign-in was cancelled" })
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", reason: expect.stringContaining("cancelled"), cancelled: true })
@@ -1101,16 +1022,16 @@ describe("TokenManager", () => {
   test("the copy that leads the sign-in reads the stage of the window from the storage by itself: a window closed after its browser opened cancels the sign-in, one closed before does not", async () => {
     const { shared, first } = windows({ interactiveTimeoutMs: 60_000 })
     const pending = first.manager.ensure().catch((e: unknown) => e)
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => first.manager.phase() === "interactive")
     // A closed window written before the browser opened belongs to an earlier attempt.
-    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: 1 }
+    shared.marks.window = { stage: "closed",  cancelled: true, at: 1 }
     await Bun.sleep(SIGN_OUT_WATCH_MS + 300)
     expect(first.manager.phase()).toBe("interactive")
 
     // The window is closed in another window now (the event may not have come: the watch of the attempt sees it).
-    shared.marks.window = { stage: "closed", method: "yc", cancelled: true, at: Date.now() }
+    shared.marks.window = { stage: "closed",  cancelled: true, at: Date.now() }
     await pending
     expect(first.manager.phase()).toBe("signed-out")
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
@@ -1125,18 +1046,18 @@ describe("TokenManager", () => {
       return ACCOUNT
     }
     const pending = first.manager.ensure()
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.succeed(TOKEN)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].succeed(TOKEN)
     await until(() => answer !== undefined)
     // The server part writes the stage of the window while the account is looked for.
-    shared.marks.window = { stage: "account", method: "yc", at: Date.now() }
+    shared.marks.window = { stage: "account",  at: Date.now() }
     const waiting = second.manager.ensure()
     await until(() => second.manager.isWaitingForAnother())
 
     // Longer than the time limit of the sign-in: the limit starts anew while the stage is `account`.
     await Bun.sleep(350)
     expect(second.manager.isWaitingForAnother()).toBe(true)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(shared.stages.map((stage) => stage.stage)).toContain("account")
 
     // The account is found: that sign-in ends, and this window takes its token with the account.
@@ -1144,7 +1065,7 @@ describe("TokenManager", () => {
     expect((await pending).account).toEqual(ACCOUNT)
     expect((await waiting).account).toEqual(ACCOUNT)
     expect(second.manager.account()).toEqual(ACCOUNT)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
   })
 
   test("a window that waited for a sign-in that ended at the step of the account in another window asks for no sign-in by itself", async () => {
@@ -1153,10 +1074,10 @@ describe("TokenManager", () => {
     shared.host.account = async () =>
       new Promise<TokenAccount | undefined>((_resolve, reject) => (fail = reject))
     const pending = first.manager.ensure()
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.succeed(TOKEN)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].succeed(TOKEN)
     await until(() => fail !== undefined)
-    shared.marks.window = { stage: "account", method: "yc", at: Date.now() }
+    shared.marks.window = { stage: "account",  at: Date.now() }
     const waiting = second.manager.ensure().catch((e: unknown) => e)
     await until(() => second.manager.isWaitingForAnother())
 
@@ -1165,7 +1086,7 @@ describe("TokenManager", () => {
     await expect(pending).rejects.toThrow("no subscription with a folder")
     const err = (await waiting) as Error
     expect(err.message).toContain("another window of OpenCode")
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(second.manager.phase()).toBe("signed-out")
     expect(await second.manager.asksByItself()).toBe(false)
   })
@@ -1177,8 +1098,8 @@ describe("TokenManager", () => {
       throw new TokenSourceError("the account has no subscription with a folder", false)
     }
     const failed = first.manager.ensure()
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.succeed(TOKEN)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].succeed(TOKEN)
     await expect(failed).rejects.toThrow("no subscription with a folder")
     expect(shared.marks.failedAttempt).toMatchObject({ step: "account" })
 
@@ -1186,15 +1107,15 @@ describe("TokenManager", () => {
     await second.manager.sync()
     expect(second.manager.phase()).toBe("signed-out")
     await expect(second.manager.ensure()).rejects.toBeInstanceOf(SignInStoppedError)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     // The copy that failed by itself keeps asking again, like after any other final failure.
     expect(await first.manager.asksByItself()).toBe(true)
 
     // The command of the user asks anew, in the window where it is run.
     shared.host.account = async () => ACCOUNT
     const forced = second.manager.force()
-    await until(() => second.yc.calls.length === 1)
-    second.yc.calls[0].child.succeed(TOKEN)
+    await until(() => second.source.calls.length === 1)
+    second.source.calls[0].succeed(TOKEN)
     expect((await forced).account).toEqual(ACCOUNT)
   })
 
@@ -1207,27 +1128,27 @@ describe("TokenManager", () => {
     await pending
     const err = (await waiting) as Error
     expect(err.message).toContain("the sign-in was cancelled in another window of OpenCode")
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     expect(second.manager.phase()).toBe("signed-out")
     expect(await second.manager.asksByItself()).toBe(false)
     // The interface part is told that the user stopped it: there is nothing to report.
     expect(shared.events.at(-1)).toMatchObject({ type: "auth.failed", cancelled: true })
     expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
   })
 
   test("after an attempt of another window that broke before the browser, the window that waited asks as before", async () => {
     // Only a browser sign-in that was not completed is left to the window that asked.
-    const { first, second } = windows({ quietTimeoutMs: 1_000 })
+    const { first, second } = windows()
     const pending = first.manager.ensure().catch((e: unknown) => e)
-    await until(() => first.yc.calls.length === 1)
+    await until(() => first.source.calls.length === 1)
     const waiting = second.manager.ensure().catch((e: unknown) => e)
     await until(() => second.manager.isWaitingForAnother())
-    first.yc.calls[0].child.closeAfter(1)
+    first.source.calls[0].fail()
     await pending
 
-    await until(() => second.yc.calls.length === 1)
-    second.yc.calls[0].child.succeed(TOKEN)
+    await until(() => second.source.calls.length === 1)
+    second.source.calls[0].succeed(TOKEN)
     expect(((await waiting) as TokenState).token).toBe(TOKEN)
     expect(second.manager.phase()).toBe("valid")
   })
@@ -1256,15 +1177,15 @@ describe("TokenManager", () => {
     expect(second.manager.phase()).toBe("signed-out")
     expect(second.manager.failure()?.reason).toContain("signed out in another window of OpenCode")
     expect(await second.manager.ensure().catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(second.yc.calls).toHaveLength(0)
+    expect(second.source.calls).toHaveLength(0)
     // It is told of the sign-out once; the log says it once too.
     expect(await second.manager.sync()).toBeUndefined()
     expect(shared.logs.filter((line) => line.message === "signed out in another instance of the plugin: the token is forgotten")).toHaveLength(1)
 
     // A sign-in in the first window ends the sign-out in the second one too.
     const signedIn = first.manager.force()
-    await until(() => first.yc.calls.length === 1)
-    first.yc.calls[0].child.succeed(OTHER)
+    await until(() => first.source.calls.length === 1)
+    first.source.calls[0].succeed(OTHER)
     await signedIn
     expect(await second.manager.sync()).toBe("adopted")
     expect(second.manager.phase()).toBe("valid")
@@ -1274,49 +1195,49 @@ describe("TokenManager", () => {
     const { shared } = windows()
     const REJECTED = "t0ken-rejected-0123456789"
     shared.store.set("iam-token", freshToken(REJECTED))
-    const { manager, yc } = managerWith(shared.host)
+    const { manager, source } = managerWith(shared.host)
     expect((await manager.ensure()).token).toBe(REJECTED)
 
     // Another window signed in meanwhile: its token is used, and nothing is asked.
     const NEWER = "t0ken-newer-0123456789"
     shared.store.set("iam-token", freshToken(NEWER))
     expect((await manager.renew(REJECTED)).token).toBe(NEWER)
-    expect(yc.calls).toHaveLength(0)
+    expect(source.calls).toHaveLength(0)
     // The token the manager has is not the one the API rejected: it is used as it is.
     expect((await manager.renew(REJECTED)).token).toBe(NEWER)
 
     // The API rejects that one too, and the storage holds no other: the rejected one is not taken again.
     const one = manager.renew(NEWER)
     const two = manager.renew(NEWER)
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     expect(manager.peek()).toBeUndefined()
     const THIRD = "t0ken-third-0123456789"
-    yc.calls[0].child.succeed(THIRD)
+    source.calls[0].succeed(THIRD)
     expect((await one).token).toBe(THIRD)
     expect((await two).token).toBe(THIRD)
-    expect(yc.calls).toHaveLength(1)
+    expect(source.calls).toHaveLength(1)
     expect(shared.logs.find((line) => line.message === "token refresh started")?.data).toMatchObject({ reason: "rejected" })
   })
 
   test("renew() is a background cause: the browser sign-ins go on being counted, and after the sign-out it starts nothing", async () => {
     const { host, store } = fakeHost()
-    const { manager, yc } = managerWith(host, { interactiveTimeoutMs: 100 })
-    await failsInBrowser(manager, yc)
-    await failsInBrowser(manager, yc)
+    const { manager, source } = managerWith(host, { interactiveTimeoutMs: 100 })
+    await failsInBrowser(manager, source)
+    await failsInBrowser(manager, source)
 
     // An answer 401 of the API causes the third browser sign-in, which is the last the plugin starts by itself.
     const third = manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)
-    await until(() => yc.calls.length === 3)
-    yc.calls[2].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 3)
+    source.calls[2].interactiveLogin(TOKEN, 5_000)
     await third
     expect(manager.failure()?.reason).toContain("3 times in a row")
     expect(await manager.renew("t0ken-rejected-0123456789").catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
-    expect(yc.calls).toHaveLength(3)
+    expect(source.calls).toHaveLength(3)
 
     // After the sign-out of the user the answer 401 only tells that there is no token: nothing is started.
     const signedIn = manager.force()
-    await until(() => yc.calls.length === 4)
-    yc.calls[3].child.succeed(TOKEN)
+    await until(() => source.calls.length === 4)
+    source.calls[3].succeed(TOKEN)
     const token = (await signedIn).token
     await manager.signOut()
     expect(await manager.renew(token).catch((e: unknown) => e)).toBeInstanceOf(SignInStoppedError)
@@ -1327,7 +1248,7 @@ describe("TokenManager", () => {
 
   test("the state of the sign-in follows the token and the attempt", async () => {
     const { host } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     expect(manager.phase()).toBe("missing")
 
     // An expired token that was never replaced.
@@ -1335,9 +1256,9 @@ describe("TokenManager", () => {
     expect(expired.manager.phase()).toBe("expired")
 
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
+    await until(() => source.calls.length === 1)
     expect(manager.phase()).toBe("refreshing")
-    yc.calls[0].child.succeed(TOKEN)
+    source.calls[0].succeed(TOKEN)
     await pending
     expect(manager.phase()).toBe("valid")
   })
@@ -1348,43 +1269,40 @@ describe("the log of the token manager", () => {
 
   test("a sign-in through the browser: the transitions go to info, the steps to debug, the token only as its beginning", async () => {
     const { host, logs } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 30)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 30)
     await pending
     expect(at(logs, "info")).toEqual(["token refresh started", "the browser sign-in is waiting for the user", "token refreshed"])
-    expect(at(logs, "debug")).toEqual(["refresh lock acquired", "yc started", "yc returned a token"])
     expect(at(logs, "warn")).toEqual([])
     const refreshed = logs.find((line) => line.message === "token refreshed")!
     expect(refreshed.data).toMatchObject({ interactive: true })
     expect(typeof refreshed.data?.tookMs).toBe("number")
     expect(JSON.stringify(logs)).not.toContain(TOKEN)
-    expect(JSON.stringify(logs)).toContain(redact(TOKEN))
   })
 
   test("a failed attempt is a warning with the state it led to and the error", async () => {
     const { host, logs } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.stderrAfter("EWRONGPROFILE\n").closeAfter(1)
+    await until(() => source.calls.length === 1)
+    source.calls[0].fail("EWRONGPROFILE")
     await pending.catch(() => {})
     expect(logs.at(-1)).toMatchObject({
       level: "warn",
       message: "sign-in attempt failed",
       data: { state: "failed", browserSignIns: 0, error: expect.stringContaining("EWRONGPROFILE") },
     })
-    expect(at(logs, "debug")).toContain("yc finished without a token")
     expect(JSON.stringify(logs)).not.toContain(TOKEN)
   })
 
   test("a cancelled sign-in is named", async () => {
     const { host, logs } = fakeHost()
-    const { manager, yc } = managerWith(host)
+    const { manager, source } = managerWith(host)
     const pending = manager.ensure()
-    await until(() => yc.calls.length === 1)
-    yc.calls[0].child.interactiveLogin(TOKEN, 5_000)
+    await until(() => source.calls.length === 1)
+    source.calls[0].interactiveLogin(TOKEN, 5_000)
     await until(() => manager.phase() === "interactive")
     expect(manager.cancel()).toBe(true)
     await pending.catch(() => {})

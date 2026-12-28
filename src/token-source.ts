@@ -1,9 +1,9 @@
 /**
  * Where the token comes from. The manager of the token (`src/token.ts`)
  * owns the life of the sign-in: the states, the lock, the events and the
- * retries. A source only knows how to ask for a token. The Yandex Cloud CLI
- * is one (`src/token-yc.ts`); the sign-in of the browser is to become
- * another.
+ * retries. A source only knows how to ask for a token. The source is the
+ * sign-in through the browser (`src/token-oauth.ts`); the tests of the
+ * manager use a stand-in (`test/unit/helpers/fake-source.ts`).
  */
 /** Never log a raw IAM token; use this instead. */
 export function redact(token: string): string {
@@ -17,23 +17,16 @@ export interface TokenSource {
    */
   acquire(handlers: TokenSourceHandlers): Promise<string>
   /**
-   * The fields of the lifecycle events that tell which way the sign-in goes:
-   * the profile of `yc`, or the way itself (`method`) when it is not `yc`.
+   * What the source knows about its sign-in, for the window of
+   * `/yc-debug`: the refresh token, when it was last used, and its key.
    */
-  readonly event: { readonly profile?: string; readonly method?: "yc" | "oauth" }
-  /**
-   * What the source knows about its own way of signing in, for the window of
-   * `/yc-debug`: of the OAuth sign-in, the refresh token, when it was last
-   * used, and its key. Nothing to show for `yc`.
-   */
-  details?(): Promise<TokenSourceDetails>
+  details(): Promise<TokenSourceDetails>
   /**
    * The user signs out. The manager has forgotten the token it knew and
    * passes it; the source revokes what the server would keep without it and
-   * forgets what it kept itself. A source that keeps nothing (`yc`: its
-   * sign-in belongs to `yc`) has no sign-out.
+   * forgets what it kept itself.
    */
-  signOut?(accessToken: string | undefined): Promise<SignOutResult>
+  signOut(accessToken: string | undefined): Promise<SignOutResult>
 }
 
 /**
@@ -49,7 +42,7 @@ export interface SignOutResult {
   readonly problems: string[]
 }
 
-/** What a source tells about itself; every field is optional, as only some sources have it. */
+/** What a source tells about itself; every field is optional, as a source that cannot get a token tells only what it knows (`unusableOAuthSource` in `src/token-oauth.ts`). */
 export interface TokenSourceDetails {
   /** `present`: a refresh token is saved; `none`: the account gets none, so the sign-in is repeated when the token ends; `rejected`: the server refused it for good. */
   readonly refresh?: "present" | "none" | "rejected"
