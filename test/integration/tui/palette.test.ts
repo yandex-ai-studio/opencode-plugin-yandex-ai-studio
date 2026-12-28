@@ -23,7 +23,7 @@ describe.skipIf(!CAN_RUN)("the commands of the plugin in the command palette", (
     const screen = await fx.openTui()
     // The plugin signs in at its start, and its toast lives three seconds. The quota comes after that sign-in,
     // so once it is shown the toast can be waited to be gone: the same words come again after the command.
-    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.waitFor("YC[29%/35%]", 120_000)
     await gone(screen, "Signed in to Yandex AI Studio")
     screen.write("\x10")
     await screen.waitFor("Search commands")
@@ -36,12 +36,12 @@ describe.skipIf(!CAN_RUN)("the commands of the plugin in the command palette", (
     // server, and OpenCode runs it inside a session.
     await screen.waitFor("Signed in to Yandex AI Studio")
     expect(screen.lines().some((line) => line.includes("ctrl+p commands"))).toBe(true)
-  }, 60_000)
+  }, 180_000)
 
   test("the palette offers the sign-out, and from the palette it opens no session", async () => {
     // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
     const screen = await fx.open({}, { folderId: undefined })
-    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.waitFor("YC[29%/35%]", 120_000)
     screen.write("\x10")
     await screen.waitFor("Search commands")
     screen.write("yandex ai studio: sign out")
@@ -49,9 +49,9 @@ describe.skipIf(!CAN_RUN)("the commands of the plugin in the command palette", (
     screen.write("\r")
 
     await screen.waitFor("Signed out of Yandex AI Studio")
-    await screen.waitFor("YC[SIGN IN]", 40_000)
+    await screen.waitFor("YC[SIGN IN]", 120_000)
     // The tokens are revoked as the command does it, and the home screen stays.
     expect(fx.oauth.requests.filter((request) => request.path === "/iam/v1/refreshTokens:revoke")).toHaveLength(1)
     expect(screen.lines().some((line) => line.includes("ctrl+p commands"))).toBe(true)
-  }, 120_000)
+  }, 360_000)
 })

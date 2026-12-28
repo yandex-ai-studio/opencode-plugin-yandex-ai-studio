@@ -110,7 +110,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
       term.resize(next.cols, next.rows)
       screen.resize(next.cols, next.rows)
     },
-    async waitFor(text, timeoutMs = 20_000) {
+    async waitFor(text, timeoutMs = 60_000) {
       const limit = Date.now() + timeoutMs
       // A regular expression tells a line apart from other lines of the screen that hold the same words.
       const shown = (line: string) => (typeof text === "string" ? line.includes(text) : text.test(line))
@@ -129,7 +129,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
       await sleep(500)
       term.write("\r")
       // The command runs once the prompt is cleared.
-      const limit = Date.now() + 10_000
+      const limit = Date.now() + 30_000
       while (Date.now() < limit) {
         if (!lines().some((line) => line.trimEnd().endsWith(`  ${name}`))) return
         await sleep(100)
@@ -161,8 +161,18 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
 
 // ---- what the files of the tests share ----
 
-/** The timeout of a test or of a hook that starts or closes the real interface: starting it takes a few seconds. */
-export const TEST_TIMEOUT = 30_000
+/**
+ * Every limit of time in these tests is three times what a machine that runs
+ * as usual needs. A runner of CI may run slowly for a while, and a slow start
+ * is no fault of the plugin: checked live on 25 December 2026 — in one job
+ * OpenCode showed nothing for twenty seconds, in the first test of four files,
+ * and the next test of each ran as usual.
+ *
+ * The timeout of a test or of a hook that starts or closes the real
+ * interface: starting it takes a few seconds. A test that may take longer
+ * passes its own limit the same way: three times what it needs.
+ */
+export const TEST_TIMEOUT = 90_000
 
 const USAGE = "/v1/api/codex/usage"
 export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
@@ -219,7 +229,7 @@ export function onView(screen: Tui): OnView | undefined {
 
 /** Waits until the footer names these rows of the body as on view, then tells how many rows the body has. */
 export async function showsRows(screen: Tui, first: number, last: number): Promise<number> {
-  const limit = Date.now() + 5_000
+  const limit = Date.now() + 15_000
   while (Date.now() < limit) {
     const view = onView(screen)
     if (view?.first === first && view.last === last) return view.total
@@ -234,7 +244,7 @@ export const OUR_MODEL_LABEL = "Alice AI LLM Flash Yandex AI Studio"
 export const OPENCODE_MODEL_LABEL = "Muse Ember 1.1 Free OpenCode"
 
 /** Waits until no line of the screen says `text` any more; a toast lives about ten seconds, so what waits for one to go gives longer. */
-export async function gone(screen: Tui, text: string, timeoutMs = 10_000): Promise<void> {
+export async function gone(screen: Tui, text: string, timeoutMs = 30_000): Promise<void> {
   const limit = Date.now() + timeoutMs
   while (screen.lines().some((line) => line.includes(text))) {
     if (Date.now() > limit) throw new Error(`"${text}" is still on the screen:\n${screen.lines().join("\n")}`)
@@ -256,7 +266,7 @@ export const shown = (screen: Tui, text: string) => screen.lines().some((line) =
  */
 export async function openDebug(screen: Tui): Promise<string[]> {
   await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
-  const limit = Date.now() + 40_000
+  const limit = Date.now() + 120_000
   while (Date.now() < limit) {
     const lines = screen.lines()
     if (lines.some((line) => /\bState\s{2,}\S/.test(line))) return lines
@@ -270,7 +280,7 @@ export async function openDebug(screen: Tui): Promise<string[]> {
  * waited for may come in more than one shape, and on a slow runner the shape
  * is not to be guessed by a pause.
  */
-export async function either(screen: Tui, texts: readonly string[], timeoutMs = 20_000): Promise<string> {
+export async function either(screen: Tui, texts: readonly string[], timeoutMs = 60_000): Promise<string> {
   const limit = Date.now() + timeoutMs
   while (Date.now() < limit) {
     const found = texts.find((text) => shown(screen, text))
@@ -333,7 +343,7 @@ export async function interrupt(screen: Tui, message: string): Promise<void> {
   const retrying = () => screen.lines().some((line) => /Retrying in \d+s/.test(line))
   const interruptible = () => screen.lines().some((line) => /\besc\s+interrupt\b/.test(line))
   const onItsWay = () => retrying() || interruptible()
-  const limit = Date.now() + 15_000
+  const limit = Date.now() + 45_000
   while (!retrying() && Date.now() < limit) await Bun.sleep(100)
   while (onItsWay() && Date.now() < limit) {
     screen.write("\x1b")
@@ -349,7 +359,7 @@ export async function interrupt(screen: Tui, message: string): Promise<void> {
   // The message that was not answered is back in the prompt input; it is removed from there.
   screen.write("\x7f".repeat(message.length))
   const inTheInput = () => promptInput(screen).some((row) => new RegExp(`^\\s*┃\\s+${message}(\\s|$)`).test(row))
-  const cleared = Date.now() + 5_000
+  const cleared = Date.now() + 15_000
   while (inTheInput() && Date.now() < cleared) await Bun.sleep(100)
   if (inTheInput()) throw new Error(`the message is still in the prompt input:\n${screen.lines().join("\n")}`)
 }
@@ -382,7 +392,7 @@ export async function startSession(screen: Tui, text = "hello"): Promise<void> {
   // right of it on the same row. (The title of the session is not waited for: a model that answers at
   // once gives the session the name of the answer.)
   const inTheBox = () => screen.lines().some((line) => new RegExp(`^\\s*┃\\s+${text}(\\s|$)`).test(line))
-  const limit = Date.now() + 20_000
+  const limit = Date.now() + 60_000
   while (!inTheBox() && Date.now() < limit) await Bun.sleep(100)
   if (!inTheBox()) throw new Error(`the message is not in a session:\n${screen.lines().join("\n")}`)
 }
@@ -546,7 +556,7 @@ export async function unloadLocation(directory: string): Promise<void> {
     const body: unknown = await listed.json()
     return Array.isArray(body) && body.some((location) => (location as { directory?: string }).directory === directory)
   }
-  const limit = Date.now() + 5_000
+  const limit = Date.now() + 15_000
   for (let absentSince: number | undefined; ; ) {
     const unloaded = await unload()
     if (unloaded.status !== 204) throw new Error(`the server did not unload ${directory}: the route answered ${unloaded.status}`)

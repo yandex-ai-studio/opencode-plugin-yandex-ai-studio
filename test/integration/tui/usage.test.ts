@@ -60,7 +60,7 @@ describe.skipIf(!CAN_RUN)("the quota in the TUI", () => {
     // log in its own time, so the refusal is waited for.
     const log = join(fx.box.dir, "data", "opencode", "log", "opencode.log")
     const refusals = () => (readFileSync(log, "utf8").match(/http\.url=\/api\/rpc\/yandex-ai-studio\/.*http\.status=400/g) ?? []).length
-    const limit = Date.now() + 5_000
+    const limit = Date.now() + 15_000
     while (Date.now() < limit && refusals() === 0) await Bun.sleep(100)
     if (refusals() === 0) throw new Error("the server did not refuse the first call of /yc-usage: the server part of the directory was already there")
   }, TEST_TIMEOUT)
@@ -115,7 +115,7 @@ describe.skipIf(!CAN_RUN)("the quota in the TUI", () => {
     })
     const aboutLimit = (line: string) => line.includes("Subscription limit reached")
     // The quota read at the start may report the limit with a toast; it goes away by itself.
-    const gone = Date.now() + 20_000
+    const gone = Date.now() + 60_000
     while (screen.lines().some(aboutLimit) && Date.now() < gone) await Bun.sleep(100)
     expect(screen.lines().some(aboutLimit)).toBe(false)
 

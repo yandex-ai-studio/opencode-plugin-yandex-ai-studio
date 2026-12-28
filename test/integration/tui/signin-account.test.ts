@@ -24,7 +24,7 @@ describe.skipIf(!CAN_RUN)("the account of the token in the window of the sign-in
     const screen = await fx.openTui(undefined, { folderId: null }, {}, { "/v1/subscriptions": notAnswering })
 
     // The quiet sign-in gives the token; the request for its account is asked again, and the window says why.
-    const window = await screen.waitFor("The request is asked again.", 40_000)
+    const window = await screen.waitFor("The request is asked again.", 120_000)
     // The lines of the window are wrapped: what it says is read as one text.
     const said = window.join(" ").replace(/\s+/g, " ")
     expect(said).toContain("The subscriptions did not answer")
@@ -39,7 +39,7 @@ describe.skipIf(!CAN_RUN)("the account of the token in the window of the sign-in
     // The user closes the window: the sign-in is cancelled, and the window is gone.
     screen.write("\x1b")
     await gone(screen, "Yandex AI Studio: sign-in")
-    await screen.waitFor("YC[SIGN IN]", 20_000)
+    await screen.waitFor("YC[SIGN IN]", 60_000)
     // Nothing is asked for any more: the plugin signs in by itself no longer, until `/yc-auth` or a new start.
     const askedAtTheEnd = asked()
     await Bun.sleep(3_000)
