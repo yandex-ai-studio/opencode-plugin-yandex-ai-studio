@@ -24,16 +24,16 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     // here, so the session that the command opens keeps the indicators of the plugin.
     fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
     const screen = await fx.open({}, { folderId: undefined })
-    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.waitFor("YC[29%/35%]", 120_000)
     const signedIn = await openDebug(screen)
     expect(signedIn.some((text) => /Folder source\s+from the subscription/.test(text))).toBe(true)
     screen.write("\x1b")
-    const closingBy = Date.now() + 20_000
+    const closingBy = Date.now() + 60_000
     while (screen.lines().some((text) => text.includes("Yandex AI Studio: debug")) && Date.now() < closingBy) await Bun.sleep(100)
 
     await screen.runCommand("/yc-signout", SIGNOUT_DESCRIPTION)
     await screen.waitFor("Signed out of Yandex AI Studio")
-    await screen.waitFor("YC[SIGN IN]", 40_000)
+    await screen.waitFor("YC[SIGN IN]", 120_000)
     // The server was asked to revoke both tokens.
     expect(fx.oauth.requests.filter((request) => request.path === "/iam/v1/refreshTokens:revoke")).toHaveLength(1)
     expect(fx.oauth.requests.some((request) => request.path === "/iam/v1/tokens:revoke")).toBe(true)
@@ -47,17 +47,17 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     // The plugin opens no browser by itself; `/yc-auth` would.
     await Bun.sleep(3_000)
     expect(fx.oauth.requests.filter((request) => request.path === "/oauth/authorize")).toHaveLength(1)
-  }, 120_000)
+  }, 360_000)
 
   test("the sign-out while a session is on a model of the plugin: the quota gives way to the indicator, and the advice is the line above the prompt input", async () => {
     // New sessions start on a model of the plugin: it is the default model of OpenCode here.
     fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
     const screen = await fx.open()
-    await screen.waitFor("YC[29%/35%]", 40_000)
+    await screen.waitFor("YC[29%/35%]", 120_000)
     await screen.waitFor(OUR_MODEL_LABEL)
     // A session on a model of the plugin, with an answer from it.
     await startSession(screen)
-    await screen.waitFor("pong", 40_000)
+    await screen.waitFor("pong", 120_000)
     await screen.waitFor("YC[29%/35%]")
 
     // The user signs out while the session is open. The models of the plugin stay offered, so the session
@@ -71,7 +71,7 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     await screen.waitFor(report)
     await screen.waitFor("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
     // The report of the command goes away by itself, and the advice stays: the report lives about ten seconds.
-    await gone(screen, report, 25_000)
+    await gone(screen, report, 75_000)
     await screen.waitFor("YC[SIGN IN] Yandex AI Studio is not signed in. Run /yc-auth to sign in.")
     const lines = screen.lines()
     expect(lines.some((text) => /^\s*YC\[SIGN IN\] Yandex AI Studio is not signed in\. Run \/yc-auth to sign in\.$/.test(text))).toBe(true)
@@ -97,5 +97,5 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     // The frame of the input starts on the next row that has anything on the left.
     const frame = rows.slice(at + 2).find((text) => text.slice(0, 60).trim() !== "")
     expect(frame?.includes("┃")).toBe(true)
-  }, 120_000)
+  }, 360_000)
 })

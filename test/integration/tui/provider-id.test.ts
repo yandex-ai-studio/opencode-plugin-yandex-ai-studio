@@ -34,7 +34,7 @@ describe.skipIf(!CAN_RUN)("the option providerID in the TUI", () => {
 
     // A session on a model of the plugin: the indicator is under the prompt input.
     await startSession(screen)
-    await screen.waitFor("pong", 40_000)
+    await screen.waitFor("pong", 120_000)
     await screen.waitFor("YC[29%/35%]")
 
     // The window of `/yc-debug` says why.

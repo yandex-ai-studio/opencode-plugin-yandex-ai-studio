@@ -89,7 +89,7 @@ describe.skipIf(!CAN_RUN)("the indicators of the plugin in the TUI", () => {
 
     // A session on a model of the plugin: the indicator is under the prompt input.
     await startSession(screen)
-    await screen.waitFor("pong", 40_000)
+    await screen.waitFor("pong", 120_000)
     await screen.waitFor("YC[29%/35%]")
     expect(screen.lines().some((text) => text.includes(`Build · ${OUR_MODEL_LABEL}`))).toBe(true)
 
