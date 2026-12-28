@@ -166,11 +166,23 @@ export default Plugin.define({
      * while the event `auth.stage` travels within one server. A window of
      * the sign-in that was closed in a window of another server is closed
      * here then, and the indicator follows.
+     *
+     * The answer is dropped when an event `auth.stage` came after the
+     * question: that answer is of the time before the change the event told
+     * of, and applying it would undo the event. `/yc-auth` asks the stage
+     * this way (`yandex-auth.changed`) at the start of the attempt, and the
+     * event of the stage `retry` overtook the answer `closed` of the stage
+     * before it (seen live on OpenCode 2.5.1: the window opened by the event
+     * closed 14 ms later, and the sign-in was waited for without a window).
      */
-    const refreshStage = () =>
-      server.call<SignInStage | null>("stage", {}, { alive: () => alive }).then((attempt) => {
+    let stageEvents = 0
+    const refreshStage = () => {
+      const askedAfter = stageEvents
+      return server.call<SignInStage | null>("stage", {}, { alive: () => alive }).then((attempt) => {
+        if (stageEvents !== askedAfter) return
         if (attempt.ok && attempt.value && alive) applyStage(attempt.value)
       })
+    }
 
     // The advice to run `/yc-auth` stays in the status line all the time the
     // state lasts, so the toast about the state comes once, when it begins.
@@ -224,6 +236,7 @@ export default Plugin.define({
         })
         notify("OpenCode is waiting for a sign-in to Yandex AI Studio", "A browser is open for you to sign in to Yandex AI Studio")
       }
+      stageEvents++
       applyStage(next)
     })
 
