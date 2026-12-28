@@ -21,6 +21,7 @@ import {
   type RunResult,
 } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
+import { PLUGIN } from "../../../src/user-agent.js"
 
 const MINUTE = 60_000
 
@@ -100,6 +101,24 @@ describe.skipIf(!CAN_RUN)("opencode run with the plugin", () => {
     expect(requestsTo("/models")).toHaveLength(0)
     expect(requestsTo("/api/codex/usage").length).toBeGreaterThan(0)
     expect(requestsTo("/subscriptions")).toHaveLength(0)
+  }, MINUTE)
+
+  test("every request to AI Studio goes with the User-Agent of OpenCode that names the plugin", async () => {
+    await signIn()
+    const before = mainChats().length
+    const result = await ask()
+    expect(result.code).toBe(0)
+
+    // The User-Agent of OpenCode — `opencode/<channel>/<version>/<name>` — with the name and the version of the
+    // package in brackets; the hook `http.request` puts it on the request to the model.
+    const chats = mainChats().slice(before)
+    expect(chats).toHaveLength(1)
+    const userAgent = chats[0]!.headers["user-agent"]
+    expect(userAgent).toMatch(/^opencode\/\S+ \([^()]+\)$/)
+    expect(userAgent?.endsWith(` (${PLUGIN})`)).toBe(true)
+    // The requests of the plugin to the API carry the same one as the request to the model.
+    expect(requestsTo("/models-codex").at(-1)!.headers["user-agent"]).toBe(userAgent)
+    expect(requestsTo("/api/codex/usage").at(-1)!.headers["user-agent"]).toBe(userAgent)
   }, MINUTE)
 
   test("a later run answers from the saved model list when the API gives none", async () => {
