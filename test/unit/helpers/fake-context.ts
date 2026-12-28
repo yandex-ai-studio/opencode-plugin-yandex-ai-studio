@@ -283,7 +283,7 @@ const LEVELS = ["debug", "info", "warn", "error"] as const
  * lines it reads are its own.
  */
 export function pluginLogFile(): string {
-  return join(process.env.XDG_DATA_HOME ?? "", "opencode", "log", "opencode-plugin-yandex-ai-studio.log")
+  return join(process.env.XDG_DATA_HOME ?? "", "opencode", "log", "opencode-yandex-ai-studio.log")
 }
 
 /**

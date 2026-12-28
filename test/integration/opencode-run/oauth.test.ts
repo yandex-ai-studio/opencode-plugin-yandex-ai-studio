@@ -33,7 +33,7 @@ function ask(browser: Record<string, string> = {}, options: Record<string, unkno
 }
 
 /** The log of the plugin in the data directory of this OpenCode. */
-const pluginLog = () => Bun.file(join(box.dir, "data", "opencode", "log", "opencode-plugin-yandex-ai-studio.log")).text()
+const pluginLog = () => Bun.file(join(box.dir, "data", "opencode", "log", "opencode-yandex-ai-studio.log")).text()
 
 /** The request of the conversation itself (not the request for the title of the session). */
 const mainChats = () => studio.requests.filter((request) => request.method === "POST" && Array.isArray((request.body as { tools?: unknown }).tools))

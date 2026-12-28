@@ -29,7 +29,7 @@ import { dirname, join } from "node:path"
 
 export type Level = "debug" | "info" | "warn" | "error"
 
-export const LOG_FILE_NAME = "opencode-plugin-yandex-ai-studio.log"
+export const LOG_FILE_NAME = "opencode-yandex-ai-studio.log"
 export const LOG_MAX_BYTES = 50 * 1024 * 1024
 export const LOG_KEEP_BYTES = 25 * 1024 * 1024
 export const LOG_TRIM_INTERVAL_MS = 60 * 60 * 1000
