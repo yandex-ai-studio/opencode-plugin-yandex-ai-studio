@@ -8,6 +8,11 @@ on:
       - "LICENSE*"
   pull_request:
     paths-ignore: *docs-only
+  # Once a day the tests run without a change: the host and the plugin SDK
+  # move on while the repository stands still (`latest` of the matrix is
+  # whatever is newest today). The time is UTC.
+  schedule:
+    - cron: "30 3 * * *"
 
 # Cancel the runs of a pull request when new commits are pushed to it.
 concurrency:
