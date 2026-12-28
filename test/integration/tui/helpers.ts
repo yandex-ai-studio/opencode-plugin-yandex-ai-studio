@@ -17,6 +17,7 @@ import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
 import { FOLDER, sandbox, startFakeStudio, type RecordedRequest, type ScriptedAnswer } from "../opencode-run/helpers.js"
+import { LOG_FILE_NAME, logDirectory } from "../../../src/log.js"
 
 export const COLS = 140
 export const ROWS = 40
@@ -73,6 +74,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  */
 const DISPLAY_VARIABLES = ["DISPLAY", "WAYLAND_DISPLAY"]
 
+/** How many lines of the log of the plugin the message of a failure of the screen tells. */
+const PLUGIN_LOG_TAIL = 80
+/** A line of the log of the plugin is cut to this length in the message of a failure. */
+const PLUGIN_LOG_LINE = 400
+
 export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): Tui {
   const cols = size.cols ?? COLS
   const rows = size.rows ?? ROWS
@@ -99,6 +105,24 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
   const everyRow = () =>
     Array.from({ length: screen.rows }, (_, y) => screen.buffer.active.getLine(y)!.translateToString().trimEnd())
   const lines = () => everyRow().filter((line) => line.trim() !== "")
+  /**
+   * The end of the log of the server part of the plugin of this interface.
+   * The screen alone does not say what came of a command: whether the server
+   * part was asked, what it asked for and what it was answered. The lines
+   * are read when the test has failed, for the file is gone with the sandbox.
+   */
+  const pluginLogTail = () => {
+    const file = join(logDirectory(env), LOG_FILE_NAME)
+    let all: string[]
+    try {
+      all = readFileSync(file, "utf8").split("\n")
+    } catch {
+      return `The plugin wrote no log yet (${file}).`
+    }
+    while (all.at(-1) === "") all.pop()
+    const tail = all.slice(-PLUGIN_LOG_TAIL).map((line) => (line.length > PLUGIN_LOG_LINE ? `${line.slice(0, PLUGIN_LOG_LINE)}…` : line))
+    return `The last ${tail.length} of ${all.length} lines of the plugin log (${file}):\n${tail.join("\n")}`
+  }
 
   return {
     write: (data) => term.write(data),
@@ -118,7 +142,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
         if (lines().some(shown)) return lines()
         await sleep(100)
       }
-      throw new Error(`"${text}" did not appear on the screen within ${timeoutMs} ms:\n${lines().join("\n")}`)
+      throw new Error(`"${text}" did not appear on the screen within ${timeoutMs} ms:\n${lines().join("\n")}\n${pluginLogTail()}`)
     },
     async runCommand(name, description, beforeSubmit) {
       term.write(name)
@@ -134,7 +158,7 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
         if (!lines().some((line) => line.trimEnd().endsWith(`  ${name}`))) return
         await sleep(100)
       }
-      throw new Error(`"${name}" was not submitted:\n${lines().join("\n")}`)
+      throw new Error(`"${name}" was not submitted:\n${lines().join("\n")}\n${pluginLogTail()}`)
     },
     async close() {
       for (let attempt = 0; attempt < 2; attempt++) {
