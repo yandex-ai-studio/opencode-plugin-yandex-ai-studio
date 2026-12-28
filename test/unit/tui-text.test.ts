@@ -118,7 +118,7 @@ type Changes = { [K in keyof DebugReport]?: Partial<DebugReport[K]> }
 
 const NOW = Date.UTC(2026, 11, 10, 12)
 
-const LOG_FILE = "/home/me/.local/share/opencode/log/opencode-plugin-yandex-ai-studio.log"
+const LOG_FILE = "/home/me/.local/share/opencode/log/opencode-yandex-ai-studio.log"
 
 /** A report of the `debug` method with the common values; tests change what they need. */
 function report(changes: Changes = {}): DebugReport {

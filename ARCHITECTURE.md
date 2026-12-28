@@ -111,7 +111,7 @@ AI Studio сообщает плагину идентификаторы folder и
 
 ## Журнал (`src/log.ts`)
 
-Серверная часть плагина пишет сообщения в свой файл: `~/.local/share/opencode/log/opencode-plugin-yandex-ai-studio.log`, рядом с `opencode.log`. Плагину на Promise API нечем писать в журнал самого OpenCode (заявка на `ctx.log` — https://github.com/anomalyco/opencode/issues/52619), а консоль ему запрещена: её вывод уходит в потоки процесса OpenCode, где первая строка stdout для `--standalone` — сигнал готовности сервера.
+Серверная часть плагина пишет сообщения в свой файл: `~/.local/share/opencode/log/opencode-yandex-ai-studio.log`, рядом с `opencode.log`. Плагину на Promise API нечем писать в журнал самого OpenCode (заявка на `ctx.log` — https://github.com/anomalyco/opencode/issues/52619), а консоль ему запрещена: её вывод уходит в потоки процесса OpenCode, где первая строка stdout для `--standalone` — сигнал готовности сервера.
 
 Правила файла повторяют правила журнала OpenCode 2.5.1:
 
