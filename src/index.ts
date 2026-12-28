@@ -3,6 +3,7 @@ import { pluginCommands } from "./commands.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
 import { providerIdOf, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { pluginUserAgent } from "./user-agent.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -271,6 +272,10 @@ export default Plugin.define({
     const providerID = Provider.ID.make(providerIdOf(o))
     const baseURL = o.baseURL ?? DEFAULT_BASE_URL
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
+    // Every request to AI Studio goes with the `User-Agent` of OpenCode that names the plugin (`src/user-agent.ts`):
+    // the requests of the plugin to the API take it as an option, the requests to the models are changed by the hook
+    // of `http.request` below.
+    const userAgent = pluginUserAgent(ctx.app)
 
     // The folder comes from the option or from the subscriptions API. The
     // provider is registered without waiting for the sign-in that finds
@@ -673,7 +678,7 @@ export default Plugin.define({
           const final = (detail: string) => new TokenSourceError(`Yandex AI Studio: ${detail}. ${NO_FOLDER_ADVICE}`, false, detail)
           let subs: readonly UserSubscription[]
           try {
-            subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log, signal })
+            subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log, signal, userAgent })
           } catch (err) {
             signal.throwIfAborted()
             // An answer that may pass (5xx, 429, a network that is down) is asked again by the manager; any other answer is final.
@@ -802,7 +807,7 @@ export default Plugin.define({
       const round = ++usage.round
       const run = (async () => {
         try {
-          const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId, log })
+          const snapshot = await fetchCodexUsage(usageEndpoint, token, { folderId, log, userAgent })
           if (token !== manager.held()) return
           usage.snapshot = snapshot
           usage.checkedAt = Date.now()
@@ -942,7 +947,7 @@ export default Plugin.define({
           // in another window of OpenCode). Self-heal: replace the token and
           // retry the listing once.
           const fetchCatalog = async () =>
-            allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder, log }))
+            allCodex(await fetchCodexModels(codexModelsEndpoint, currentToken, { folderId: folder, log, userAgent }))
           let curated: readonly CodexCatalogModel[]
           try {
             curated = await fetchCatalog()
@@ -1256,6 +1261,15 @@ export default Plugin.define({
     const usageTimer =
       usageEndpoint === undefined ? undefined : setInterval(() => void refreshUsage(true), 5 * 60_000)
 
+    // ---- the `User-Agent` of the requests to the models ----
+    // OpenCode puts its own `User-Agent` on every request to a model and gives the finished request to this hook; the
+    // header is changed in place, on the same request object (a replaced request is read back whole, body included).
+    // The hook is asked for every provider: a session hook of the Promise API takes no provider filter.
+    const userAgentHook = await ctx.session.hook("http.request", async (event) => {
+      if (event.model.providerID !== providerID) return
+      event.request.headers.set("user-agent", pluginUserAgent(ctx.app, event.request.headers.get("user-agent")))
+    })
+
     // ---- 401 rescue + 429 rate-limit backoff ----
     const retryHook = await ctx.session.hook("retry", async (event) => {
       if (event.model.providerID !== providerID) return
@@ -1395,6 +1409,7 @@ export default Plugin.define({
       clearInterval(windowTimer)
       subscription.abort()
       void retryHook.dispose()
+      void userAgentHook.dispose()
       log.info("plugin unloaded")
       // The lines that wait are written before the log is closed.
       void log.dispose()

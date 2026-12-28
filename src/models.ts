@@ -62,8 +62,8 @@ export interface CodexUsage {
 /** What the requests to AI Studio and to Resource Manager report to the log. */
 export type RequestLog = Pick<Logger, "debug" | "warn">
 
-/** The options every request to AI Studio takes. */
-type FetchOptions = { timeoutMs?: number; signal?: AbortSignal; log?: RequestLog }
+/** The options every request to AI Studio takes. `userAgent` is the `User-Agent` of the request (`src/user-agent.ts`). */
+type FetchOptions = { timeoutMs?: number; signal?: AbortSignal; log?: RequestLog; userAgent?: string }
 
 /**
  * The servers the requests go to, as the log names them. `api` is AI Studio
@@ -113,6 +113,7 @@ export async function fetchCodexUsage(
         authorization: `Bearer ${token}`,
         accept: "application/json",
         ...(opts.folderId ? { "x-folder-id": opts.folderId } : {}),
+        ...(opts.userAgent ? { "user-agent": opts.userAgent } : {}),
       },
       signal: controller.signal,
     })
@@ -196,6 +197,7 @@ export async function fetchSubscriptions(
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/json",
+        ...(opts.userAgent ? { "user-agent": opts.userAgent } : {}),
       },
       signal: controller.signal,
     })
@@ -253,6 +255,7 @@ export async function fetchCodexModels(
         accept: "application/json",
         // The Codex endpoint takes the folder from this header (not OpenAI-Project).
         ...(opts.folderId ? { "x-folder-id": opts.folderId } : {}),
+        ...(opts.userAgent ? { "user-agent": opts.userAgent } : {}),
       },
       signal: controller.signal,
     })

@@ -116,6 +116,8 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
 
   const ctx = {
     options,
+    /** What OpenCode tells the plugin about itself; the `User-Agent` of the requests is built from it. */
+    app: { name: "opencode", version: "2.5.1", channel: "stable" },
     storage: {
       get: async (key: string) => storage.get(key),
       set: async (key: string, value: unknown) => {

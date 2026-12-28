@@ -7,6 +7,7 @@ import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
 import { type DebugReport, type Report, type UsageRefresh } from "../../src/rpc.js"
+import { PLUGIN } from "../../src/user-agent.js"
 import {
   fakeContext,
   pluginLog,
@@ -1869,6 +1870,54 @@ describe("the debug method", () => {
     context.storage.set("failed-sign-in", { at: Date.now(), browser: true, browserSignIns: 3, method: "yc" })
     expect(await count()).toBe(3)
     expect(context.contractViolations).toEqual([])
+  })
+})
+
+describe("the User-Agent of the requests to Yandex AI Studio", () => {
+  /** What a request to a model looks like when OpenCode gives it to the hook: the `User-Agent` of OpenCode is already on it. */
+  type HttpEvent = { model: { providerID: string }; request: Request }
+  const OPENCODE = "opencode/stable/2.5.1/opencode"
+  const expected = `${OPENCODE} (${PLUGIN})`
+  const hookOf = (context: FakeContext) => context.hooks.get("http.request") as ((event: HttpEvent) => Promise<void>) | undefined
+
+  test("the requests of the plugin to the API go with the User-Agent of OpenCode that names the plugin; other servers get none", async () => {
+    // The names of the folder and of its cloud are asked of Yandex Cloud: a request of the plugin to another server.
+    overrides["/endpoints"] = () => ({ body: { endpoints: [{ id: "resource-manager", address: CLOUD }] } })
+    overrides[`/resource-manager/v1/folders/${FOLDER}`] = () => ({ body: cloudFixture("folder.json") })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: `${CLOUD}/` }, { [STORAGE_KEY]: storedState() })
+    await context.handlers.debug(undefined as never)
+
+    const studio = http.calls.filter((call) => call.url.startsWith(BASE))
+    expect(studio.some((call) => call.url.endsWith("/models-codex"))).toBe(true)
+    expect(studio.some((call) => call.url.endsWith("/api/codex/usage"))).toBe(true)
+    expect([...new Set(studio.map((call) => call.headers["user-agent"]))]).toEqual([expected])
+    const cloud = http.calls.filter((call) => call.url.startsWith(CLOUD))
+    expect(cloud.length).toBeGreaterThan(0)
+    expect(cloud.filter((call) => call.headers["user-agent"] !== undefined)).toEqual([])
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("the hook of http.request names the plugin on a request to a model of the provider and keeps the other requests", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    const hook = hookOf(context)
+    expect(hook).toBeDefined()
+
+    const request = new Request(`${ENDPOINT}/chat/completions`, { method: "POST", headers: { "user-agent": OPENCODE, authorization: "Bearer t0ken" } })
+    const event: HttpEvent = { model: { providerID: "yandex-ai-studio" }, request }
+    await hook!(event)
+    // The header is changed on the request OpenCode gave: a replaced request would be read back whole, body included.
+    expect(event.request).toBe(request)
+    expect(request.headers.get("user-agent")).toBe(expected)
+    expect(request.headers.get("authorization")).toBe("Bearer t0ken")
+
+    const other = new Request("https://other.invalid/v1/chat/completions", { headers: { "user-agent": OPENCODE } })
+    await hook!({ model: { providerID: "other-provider" }, request: other })
+    expect(other.headers.get("user-agent")).toBe(OPENCODE)
+
+    // A request without the User-Agent of OpenCode gets one built from what OpenCode told about itself.
+    const bare = new Request(`${ENDPOINT}/chat/completions`, { method: "POST" })
+    await hook!({ model: { providerID: "yandex-ai-studio" }, request: bare })
+    expect(bare.headers.get("user-agent")).toBe(expected)
   })
 })
 
