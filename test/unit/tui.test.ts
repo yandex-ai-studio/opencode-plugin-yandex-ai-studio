@@ -248,6 +248,25 @@ describe("the interface part of the plugin", () => {
       await dialogBecomes(false)
     })
 
+    test("an answer of the stage that comes after an event of a newer stage is dropped: the window the event opened stays open", async () => {
+      // `/yc-auth` asks the stage at the start of its attempt (`yandex-auth.changed`). The answer tells of the time
+      // before the attempt, and the event of the stage the attempt opened can come first (seen live on OpenCode 2.5.1).
+      const answer = Promise.withResolvers<Record<string, unknown>>()
+      fake.answers.stage = () => answer.promise
+      fake.emit("yandex-auth.changed", {})
+      fake.emit("auth.stage", { stage: "retry", reason: "The subscriptions did not answer" })
+      expect(fake.dialogOpen()).toBe(true)
+      await Bun.sleep(20)
+      answer.resolve({ stage: "closed" })
+      await Bun.sleep(50)
+      expect(fake.dialogOpen()).toBe(true)
+
+      // An answer that no event overtook is applied as before.
+      fake.answers.stage = () => ({ stage: "closed" })
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      await dialogBecomes(false)
+    })
+
     test("the event about the browser opens the window, and the end of the attempt closes it; the server part is not asked to close it", async () => {
       const asked = closes()
       browser()
