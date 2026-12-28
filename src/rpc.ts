@@ -1,8 +1,8 @@
 import { Rpc } from "@opencode/plugin/rpc"
-import { SIGN_IN_STAGES, type SignInStage, type SignInStageName } from "./signin-stage.js"
+import { SIGN_IN_STAGES, type FolderChoice, type SignInStage, type SignInStageName } from "./signin-stage.js"
 import type { SignInState } from "./token.js"
 
-export type { SignInStage } from "./signin-stage.js"
+export type { FolderChoice, SignInStage } from "./signin-stage.js"
 
 
 /**
@@ -183,6 +183,33 @@ export interface Report {
   readonly variant: "info" | "success" | "warning" | "error"
 }
 
+/** A folder of the account as the method `folders` offers it (see `FolderChoice`): with whether it is the one the plugin works with. */
+export interface FolderOffer extends FolderChoice {
+  /** True for the folder the plugin works with now. */
+  readonly current: boolean
+}
+
+/** The answer of the method `choose`: whether the choice of a folder was taken, and otherwise why. */
+export interface ChoiceTaken {
+  readonly accepted: boolean
+  readonly reason?: string
+}
+
+/**
+ * The answer of the method `folders`: the folders of the account of the
+ * token, or the reason there are none to offer.
+ */
+export interface FolderList {
+  /** Empty when there is a `reason`. */
+  readonly folders: readonly FolderOffer[]
+  /**
+   * Why there are no folders to choose from, when the plugin knows: there
+   * is no token, the option `folderId` names the folder, or the
+   * subscriptions did not answer.
+   */
+  readonly reason?: string
+}
+
 /**
  * RPC contract of the Yandex AI Studio plugin.
  *
@@ -209,6 +236,26 @@ const REPORT_REQUIRED = ["text", "variant"]
 const REPORT_OUTPUT = { type: "object", properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false } as const
 
 /**
+ * A folder the account has, as the contract carries it (see `FolderChoice`
+ * in `src/signin-stage.ts`): its id and its cloud, which the subscription
+ * names, and the names Resource Manager of Yandex Cloud gives when it
+ * answers in time.
+ */
+const FOLDER_CHOICE_PROPERTIES = {
+  id: { type: "string" },
+  cloudId: { type: "string" },
+  /** The name of the folder, from Resource Manager; absent when it did not answer in time. */
+  name: { type: "string" },
+  /** The name of the cloud of the folder, from Resource Manager; absent when it did not answer in time. */
+  cloudName: { type: "string" },
+} as const
+const FOLDER_CHOICE_REQUIRED = ["id", "cloudId"]
+const FOLDER_CHOICES = {
+  type: "array",
+  items: { type: "object", properties: FOLDER_CHOICE_PROPERTIES, required: FOLDER_CHOICE_REQUIRED, additionalProperties: false },
+}
+
+/**
  * The stage of the window of the sign-in as the contract carries it (see
  * `src/signin-stage.ts` for the life of the window): every field of every
  * stage, each present only with its own stage.
@@ -219,6 +266,8 @@ const STAGE_PROPERTIES = {
   cancelled: { type: "boolean" },
   /** Only with `browser`: how long the browser sign-in may take. */
   timeoutMs: { type: "number" },
+  /** Only with `choose`: the folders of the account, among which the user chooses one. */
+  folders: FOLDER_CHOICES,
   /** Only with `retry` and `error`: what failed — a request that is asked again, or the sign-in that did not happen. */
   reason: { type: "string" },
   /** Only with `error`: the browser sign-in was not completed in time. */
@@ -290,6 +339,64 @@ export const YandexAuth = Rpc.define({
      */
     signOut: {
       input: { type: "object", properties: {}, additionalProperties: false },
+      output: REPORT_OUTPUT,
+    },
+    /**
+     * The user chose a folder in the window of the sign-in (the stage
+     * `choose`), in whatever window of OpenCode. The choice goes to the
+     * storage of the plugin, where the copy whose sign-in waits for it
+     * reads it; the answer says whether the folder is one of those the
+     * window offers, and why it is not.
+     */
+    choose: {
+      input: { type: "object", properties: { folderId: { type: "string" } }, required: ["folderId"], additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          /** The choice was taken: the sign-in goes on with the folder. */
+          accepted: { type: "boolean" },
+          /** Why the choice was not taken; absent when it was. */
+          reason: { type: "string" },
+        },
+        required: ["accepted"],
+        additionalProperties: false,
+      },
+    },
+    /**
+     * The folders of the account of the token, for the window of
+     * `/yc-switch-folder` (see `FolderList`). Without `names` the answer
+     * comes at once, with the ids alone; with `names` it waits for the
+     * names from Yandex Cloud, never longer than a few seconds.
+     */
+    folders: {
+      input: { type: "object", properties: { names: { type: "boolean" } }, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          folders: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { ...FOLDER_CHOICE_PROPERTIES, /** True for the folder the plugin works with now. */ current: { type: "boolean" } },
+              required: [...FOLDER_CHOICE_REQUIRED, "current"],
+              additionalProperties: false,
+            },
+          },
+          /** Why there are no folders to choose from; absent when there are. */
+          reason: { type: "string" },
+        },
+        required: ["folders"],
+        additionalProperties: false,
+      },
+    },
+    /**
+     * Switches the folder of the account to the chosen one, the way
+     * `/yc-switch-folder` does in the terminal: the record of the token
+     * gets the new account, and every window of OpenCode follows. The
+     * answer is the report of the command, for the window that asked.
+     */
+    chooseFolder: {
+      input: { type: "object", properties: { folderId: { type: "string" } }, required: ["folderId"], additionalProperties: false },
       output: REPORT_OUTPUT,
     },
     usage: {

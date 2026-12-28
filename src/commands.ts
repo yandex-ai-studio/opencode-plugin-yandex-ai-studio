@@ -37,7 +37,7 @@ export interface CommandSpec {
    *   for the same action, and no session is opened.
    */
   readonly run:
-    | { readonly kind: "window"; readonly window: "debug" | "usage" }
+    | { readonly kind: "window"; readonly window: "debug" | "usage" | "folder" }
     | { readonly kind: "action"; readonly method: "signIn" | "signOut" }
 }
 
@@ -76,8 +76,15 @@ export function pluginCommands(): readonly CommandSpec[] {
       name: "yc-usage",
       id: "yandex-ai-studio.usage",
       title: "Yandex AI Studio: usage",
-      description: "Show Yandex AI Studio subscription usage and rate limits",
+      description: "Show Yandex AI Studio subscription usage and limits",
       run: { kind: "window", window: "usage" },
+    },
+    {
+      name: "yc-switch-folder",
+      id: "yandex-ai-studio.switch-folder",
+      title: "Yandex AI Studio: switch folder",
+      description: "Choose the folder Yandex AI Studio works with",
+      run: { kind: "window", window: "folder" },
     },
   ]
 }

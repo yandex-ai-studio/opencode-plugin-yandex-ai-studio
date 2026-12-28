@@ -2,9 +2,9 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import { pluginCommands } from "./commands.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
-import { providerIdOf, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import { pluginUserAgent } from "./user-agent.js"
-import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type SignInStage, type SignInStep } from "./signin-stage.js"
+import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
   DEFAULT_REFRESH_INTERVAL_MS,
@@ -109,6 +109,20 @@ const FAILED_SIGN_IN_KEY = "failed-sign-in"
  * plugin keeps the stage here.
  */
 const SIGN_IN_WINDOW_KEY = "sign-in-window"
+/**
+ * The folder the user chose in the window of the sign-in (see
+ * `chooseAmong`): when, and which. The copy whose sign-in waits for the
+ * choice reads it from here, whatever window of OpenCode the choice was
+ * made in and whatever copy of the plugin was asked.
+ */
+const FOLDER_CHOICE_KEY = "folder-choice"
+/**
+ * How often the copy whose sign-in waits for the choice of a folder looks
+ * into the storage, in ms. The event of the contract tells a copy of the
+ * same server of OpenCode at once; the look is for a choice made in
+ * another server of OpenCode, whose event does not travel this far.
+ */
+const CHOICE_WATCH_MS = 500
 type Mark = { at: number }
 type FailedSignInMark = Mark & { browser: boolean; cancelled?: boolean; browserSignIns?: number; step?: "account"; pid?: number }
 
@@ -285,6 +299,16 @@ export default Plugin.define({
     let folderSource: "option" | "subscriptions" | undefined = o.folderId ? "option" : undefined
     /** The subscription the folder was taken from, with every field of the answer; for the debug window. */
     let selectedSubscription: Readonly<Record<string, string>> | undefined
+    /**
+     * The subscriptions of the current token as they were last asked for,
+     * for the window of `/yc-switch-folder`: the method `folders` asks them
+     * once with the ids alone and again with the names, and the switch
+     * itself needs the subscription of the chosen folder. Data of the
+     * account, like the quota: kept in the memory of this copy and
+     * forgotten when the account changes (`forgetAccount`,
+     * `followTheAccount`).
+     */
+    let listed: { readonly token: string; readonly subs: readonly UserSubscription[] | undefined; readonly error?: string } | undefined
 
     const subscriptionsEndpoint = `${baseURL.replace(/\/+$/, "")}/subscriptions`
     // Yandex Cloud is asked for the names of the folder and of its cloud; only the window of `/yc-debug` shows them.
@@ -333,6 +357,34 @@ export default Plugin.define({
         const cloudId = folder?.cloudId ?? selectedSubscription?.cloud_id
         const cloud = cloudId === undefined ? undefined : await resourceManager.cloud(cloudId, ask)
         return withoutEmpty({ folderName: folder?.name, cloudId, cloudName: cloud?.name })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    /**
+     * The names of several folders of the account and of their clouds, as
+     * Resource Manager of Yandex Cloud gives them (`src/resource-manager.ts`),
+     * for the window that offers the folders (the stage `choose` and the
+     * window of `/yc-switch-folder`). All the requests together take at
+     * most `NAMES_TIMEOUT_MS`; a name that did not come is absent, and the
+     * window shows the id in its place. The cloud of a folder is the one
+     * the answer about the folder names, or else the one the subscription
+     * names. Nothing is asked without the lookups.
+     */
+    const namesOf = async (token: string, folders: readonly FolderChoice[]): Promise<readonly FolderChoice[]> => {
+      if (resourceManager === undefined) return folders
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), NAMES_TIMEOUT_MS)
+      const ask = { token, signal: controller.signal }
+      try {
+        return await Promise.all(
+          folders.map(async (folder) => {
+            const info = await resourceManager.folder(folder.id, ask)
+            const cloudId = info?.cloudId ?? folder.cloudId
+            const cloud = cloudId === undefined ? undefined : await resourceManager.cloud(cloudId, ask)
+            return { id: folder.id, cloudId, ...(info?.name !== undefined ? { name: info.name } : {}), ...(cloud?.name !== undefined ? { cloudName: cloud.name } : {}) }
+          }),
+        )
       } finally {
         clearTimeout(timer)
       }
@@ -452,6 +504,21 @@ export default Plugin.define({
       signOut: async () => {
         await setupOver
         return signOutNow()
+      },
+      /** The folder the user chose in the window of the sign-in, from whatever window of OpenCode; whether it was taken as one of those the window offers. */
+      choose: async (input: unknown): Promise<ChoiceTaken> => {
+        await setupOver
+        return chooseInSignIn(String((input as { folderId: string }).folderId))
+      },
+      /** The folders of the account of the token, for the window of `/yc-switch-folder` (see `FolderList`). */
+      folders: async (input: unknown): Promise<FolderList> => {
+        await setupOver
+        return offeredFolders((input as { names?: boolean } | null)?.names === true)
+      },
+      /** Switches the folder of the account to the chosen one (`/yc-switch-folder`); the answer is the report of the command, for the window that asked. */
+      chooseFolder: async (input: unknown): Promise<Report> => {
+        await setupOver
+        return switchFolderNow(String((input as { folderId: string }).folderId))
       },
       usage: async () => {
         await setupOver
@@ -591,10 +658,11 @@ export default Plugin.define({
      * browser sign-ins.
      */
     const readMarks = async () => {
-      const [signedOut, own, window] = await Promise.all([
+      const [signedOut, own, window, choice] = await Promise.all([
         ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
         ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
         ctx.storage.get(SIGN_IN_WINDOW_KEY),
+        ctx.storage.get(FOLDER_CHOICE_KEY) as Promise<{ at?: unknown; folderId?: unknown } | undefined>,
       ])
       // The stage of the window of the sign-in, for the copy whose browser is open for it.
       const stage = readSignInStage(window)
@@ -612,6 +680,79 @@ export default Plugin.define({
             }
           : {}),
         ...(stage !== undefined ? { window: stage } : {}),
+        // The folder chosen in the window of the sign-in, when the record is one.
+        ...(typeof choice?.at === "number" && typeof choice.folderId === "string" ? { choice: { at: choice.at, folderId: choice.folderId } } : {}),
+      }
+    }
+    /**
+     * Ends the wait of `chooseAmong` at once: the copy whose sign-in waits
+     * for the choice gets the event of the contract when the choice is
+     * written by another copy of this server of OpenCode (see the
+     * subscription on `yandex-auth.changed` below).
+     */
+    let choiceArrived: (() => void) | undefined
+    /**
+     * The account has several folders: the window of the sign-in offers
+     * them (the stage `choose`) until the user chooses one, in whatever
+     * window of OpenCode. The choice is written into the storage by the
+     * method `choose` — by whatever copy of the plugin was asked — and is
+     * read from here. Meanwhile the names of the folders are asked of
+     * Yandex Cloud, and the stage is written anew when they come: the
+     * window shows the ids until then. Closing the window cancels the
+     * sign-in like any wait of the account step: the signal is aborted.
+     */
+    const chooseAmong = async (token: string, subs: readonly UserSubscription[], signal: AbortSignal): Promise<{ folderId: string; subscription: Readonly<Record<string, string>> }> => {
+      const openedAt = Date.now()
+      log.info("the account has several folders: the user chooses one", { folders: subs.map((s) => s.folderId) })
+      const offered = (named: readonly FolderChoice[] | undefined): FolderChoice[] =>
+        subs.map((s) => {
+          const names = named?.find((folder) => folder.id === s.folderId)
+          return {
+            id: s.folderId,
+            cloudId: names?.cloudId ?? s.cloudId,
+            ...(names?.name !== undefined ? { name: names.name } : {}),
+            ...(names?.cloudName !== undefined ? { cloudName: names.cloudName } : {}),
+          }
+        })
+      await applyStep({ kind: "choose", folders: offered(undefined) })
+      // The names take at most a few seconds all together; a name that did not come is absent, and that is no failure.
+      void namesOf(token, subs.map((s) => ({ id: s.folderId, cloudId: s.cloudId })))
+        .then((named) => applyStep({ kind: "choose", folders: offered(named) }))
+        .catch((err: Error) => void log.debug("the names of the folders did not come", { error: err.message }))
+      try {
+        for (;;) {
+          signal.throwIfAborted()
+          const chosen = (await readMarks()).choice
+          if (chosen !== undefined && chosen.at >= openedAt) {
+            const sub = subs.find((s) => s.folderId === chosen.folderId)
+            if (sub !== undefined) {
+              await ctx.storage.remove(FOLDER_CHOICE_KEY).catch(() => {})
+              log.info("the folder of the account is chosen", { folder: sub.folderId })
+              return { folderId: sub.folderId, subscription: sub.raw }
+            }
+          }
+          // The look comes again after a pause, or at once when the event of the choice arrives.
+          await new Promise<void>((resolve, reject) => {
+            const done = () => {
+              clearTimeout(timer)
+              signal.removeEventListener("abort", aborted)
+              if (choiceArrived === wake) choiceArrived = undefined
+            }
+            const wake = () => {
+              done()
+              resolve()
+            }
+            const aborted = () => {
+              done()
+              reject(signal.reason)
+            }
+            const timer = setTimeout(wake, CHOICE_WATCH_MS)
+            choiceArrived = wake
+            signal.addEventListener("abort", aborted, { once: true })
+          })
+        }
+      } finally {
+        choiceArrived = undefined
       }
     }
     const manager = new TokenManager(
@@ -695,13 +836,17 @@ export default Plugin.define({
               again,
             )
           }
-          const first = subs.find((s) => s.folderId)
+          // One row per folder: several subscriptions of the account may name the same folder.
+          const withFolder = subs.filter((s) => s.folderId)
+          const first = withFolder[0]
           if (first === undefined) throw final(NO_FOLDER)
-          if (subs.length > 1) {
-            log.warn("the user has several active subscriptions; the first one is taken, set folderId if another one is needed", { subscriptions: subs.length })
+          const folders = [...new Map(withFolder.map((s) => [s.folderId, s] as const)).values()]
+          if (folders.length === 1) {
+            if (subs.length > 1) log.warn("the user has several active subscriptions; the first one is taken, set folderId if another one is needed", { subscriptions: subs.length })
+            log.info("folder-id from the subscription", { folder: first.folderId, tariff: first.tariffId ?? "?" })
+            return { folderId: first.folderId, subscription: first.raw }
           }
-          log.info("folder-id from the subscription", { folder: first.folderId, tariff: first.tariffId ?? "?" })
-          return { folderId: first.folderId, subscription: first.raw }
+          return chooseAmong(token, folders, signal)
         },
         emit: async (event) => {
           try {
@@ -904,6 +1049,7 @@ export default Plugin.define({
      */
     const forgetAccount = () => {
       selectedSubscription = undefined
+      listed = undefined
       if (folderSource === "subscriptions") adoptFolder(undefined, true)
       forgetUsage()
     }
@@ -1129,6 +1275,7 @@ export default Plugin.define({
      */
     const followTheAccount = () => {
       forgetUsage()
+      listed = undefined
       void kickRefresh()
     }
     /**
@@ -1189,8 +1336,8 @@ export default Plugin.define({
           // The state of the token is that of the storage now; what follows is asked for in the background.
           tokenTaken()
         }
-        // The token is another one: everything of its account is asked for anew.
-        if (elsewhere === "adopted") return followTheAccount()
+        // The token is another one, or the same token with another folder: everything of its account is asked for anew.
+        if (elsewhere === "adopted" || elsewhere === "account") return followTheAccount()
         if (elsewhere === "signed-out") {
           // Nothing of the account that signed out in the other window is shown any more, and the provider
           // is given no token of it: `sync()` left the manager without one.
@@ -1218,6 +1365,8 @@ export default Plugin.define({
       try {
         for await (const _event of await ctx.event.subscribe({ types: [`rpc.${YandexAuth.id}.yandex-auth.changed`], signal: subscription.signal })) {
           log.debug("the shared sign-in changed in another copy of the plugin: the storage is read anew")
+          // The change may be the folder chosen in the window of the sign-in: the copy that waits for it looks at once.
+          choiceArrived?.()
           void checkOtherWindows("event")
         }
       } catch (err) {
@@ -1379,6 +1528,106 @@ export default Plugin.define({
     const actions: Record<"signIn" | "signOut", (tell: (text: string) => void) => Promise<Report>> = {
       signIn: signInNow,
       signOut: signOutNow,
+    }
+
+    // ---- the choice of a folder ----
+    /**
+     * The user chose a folder in the window of the sign-in (the method
+     * `choose`, from whatever window of OpenCode). The stage `choose` is
+     * the one that offers the folders, so the choice is kept in the
+     * storage for the copy whose sign-in waits for it — in this server of
+     * OpenCode or in another — and every copy of this server is told at
+     * once by the event of the contract. Answers whether the folder is one
+     * of those the window offers.
+     */
+    const chooseInSignIn = async (folderId: string): Promise<ChoiceTaken> => {
+      const stage = await readStage()
+      if (stage.stage !== "choose") {
+        log.warn("a folder was chosen while the window of the sign-in offers none", { folder: folderId })
+        return { accepted: false, reason: "the sign-in is not choosing a folder any more" }
+      }
+      if (!stage.folders.some((folder) => folder.id === folderId)) {
+        log.warn("a folder was chosen that the window of the sign-in does not offer", { folder: folderId })
+        return { accepted: false, reason: "the folder is not among those the sign-in offers" }
+      }
+      await ctx.storage.set(FOLDER_CHOICE_KEY, { at: Date.now(), folderId } as unknown as Parameters<typeof ctx.storage.set>[1])
+      log.info("the user chose the folder of the account in the window of the sign-in", { folder: folderId })
+      void announceChanged()
+      return { accepted: true }
+    }
+    /**
+     * The subscriptions of the token for the window of
+     * `/yc-switch-folder`: those of the last ask with the same token, or a
+     * new ask. A failure is kept with them, for the reason the window
+     * shows; the next ask tries again.
+     */
+    const subscriptionsOf = async (token: string): Promise<readonly UserSubscription[] | undefined> => {
+      if (listed?.token === token) return listed.subs
+      try {
+        const subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log, userAgent })
+        listed = { token, subs }
+        return subs
+      } catch (err) {
+        listed = { token, subs: undefined, error: (err as Error).message }
+        return undefined
+      }
+    }
+    /**
+     * The folders of the account of the token, for the window of
+     * `/yc-switch-folder` (the method `folders`): one per folder, each with
+     * whether it is the one the plugin works with now. With `names` the
+     * answer waits for the names from Yandex Cloud, at most a few seconds;
+     * without them it comes at once. The reason when there are no folders
+     * to offer: the option `folderId` names the folder, there is no token,
+     * or the subscriptions did not answer or gave no folder.
+     */
+    const offeredFolders = async (names: boolean): Promise<FolderList> => {
+      if (o.folderId) return { folders: [], reason: "The option folderId names the folder Yandex AI Studio works with. Remove the option to choose a folder here." }
+      const token = manager.held()
+      if (token === undefined) return { folders: [], reason: "Sign in to Yandex AI Studio first: run /yc-auth." }
+      const subs = await subscriptionsOf(token)
+      if (subs === undefined) return { folders: [], reason: `The subscriptions did not answer: ${listed?.error ?? "unknown error"}.` }
+      const folders = [...new Map(subs.filter((s) => s.folderId).map((s) => [s.folderId, s] as const)).values()]
+      if (folders.length === 0) return { folders: [], reason: `${NO_FOLDER}.` }
+      const current = manager.account()?.folderId
+      const offered = folders.map((s) => ({ id: s.folderId, cloudId: s.cloudId }))
+      const named = names ? await namesOf(token, offered) : offered
+      return { folders: named.map((folder) => withoutEmpty({ ...folder, current: folder.id === current })) }
+    }
+    /**
+     * The action of `/yc-switch-folder` (the method `chooseFolder`): the
+     * record of the token gets the chosen folder with its subscription,
+     * under the lock of the refresh; every other window of OpenCode follows
+     * by the event of the contract, as after a sign-in of another account.
+     * The report goes to the window that asked, and no event repeats it.
+     */
+    const switchFolderNow = async (chosen: string): Promise<Report> => {
+      log.info("a switch of the folder is asked for", { folder: chosen })
+      if (o.folderId) {
+        return { text: "The option folderId names the folder Yandex AI Studio works with. Remove the option to choose a folder in OpenCode.", variant: "warning" }
+      }
+      const token = manager.held()
+      if (token === undefined) return { text: "Sign in to Yandex AI Studio first: run /yc-auth.", variant: "warning" }
+      const subs = await subscriptionsOf(token)
+      const sub = subs?.find((s) => s.folderId === chosen)
+      if (sub === undefined) {
+        return {
+          text:
+            subs === undefined
+              ? `Could not switch the folder: the subscriptions did not answer: ${listed?.error ?? "unknown error"}.`
+              : "Could not switch the folder: the account has no such folder.",
+          variant: "error",
+        }
+      }
+      if (folderSource === "subscriptions" && folderId === sub.folderId) return { text: `Yandex AI Studio works with the folder ${sub.folderId} already.`, variant: "info" }
+      const switched = await manager.switchAccount({ folderId: sub.folderId, subscription: sub.raw })
+      if (!switched) {
+        return { text: "Yandex AI Studio is signing in or refreshing its token in another window of OpenCode: try again in a moment.", variant: "warning" }
+      }
+      takeTheAccount()
+      followTheAccount()
+      await ctx.provider.reload()
+      return { text: `Yandex AI Studio now works with the folder ${sub.folderId} (${sub.cloudId}).`, variant: "success" }
     }
 
     // Everything the methods need is declared: a method called before this moment was waiting for it (`setupOver`).

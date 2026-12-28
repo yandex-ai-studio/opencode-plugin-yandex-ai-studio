@@ -7,21 +7,22 @@
  * plugin for every directory it works with, and the copies share nothing
  * but the storage of the plugin: the stage lives there, so the window is
  * the same in every window of OpenCode. The copy that leads the sign-in
- * writes the stages `browser`, `account`, `retry` and `error` and the
- * return to `closed`; the user closing the window in any window of
- * OpenCode writes `closed` too, with `cancelled` when a sign-in was
+ * writes the stages `browser`, `account`, `choose`, `retry` and `error`
+ * and the return to `closed`; the user closing the window in any window
+ * of OpenCode writes `closed` too, with `cancelled` when a sign-in was
  * waited for. A change is told to every window by the event `auth.stage`;
  * a window that starts later asks the method `stage`, for an event is not
  * repeated.
  *
  *            the browser opens        there is a token         the folder is found
- *   closed ──────────────────► browser ─────────────────► account ─────────────────► closed
- *     ▲  ▲                       │                        │   ▲
- *     │  │                       │                        │   │ a request failed: it is asked
- *     │  │                       │ the attempt failed,    ▼   │ again, as long as the window is open
- *     │  │                       │ and no token is there retry ─┘
- *     │  │                       ▼
- *     │  └────────────────────── browser, account, retry: the user closes the window, and the sign-in is cancelled
+ *   closed ──────────────────► browser ─────────────────> account ─────────────────► closed
+ *     ▲  ▲                       │                        │   ▲  │ the account has several folders
+ *     │  │                       │                        │   │  ▼
+ *     │  │                       │ the attempt failed,    │   │ choose ── the folder is chosen ──┐
+ *     │  │                       │ and no token is there  ▼   │  ▲                               │
+ *     │  │                       │                       retry ─┘  │ a request failed: it is      │
+ *     │  │                       ▼                                  asked again, as long as the window is open
+ *     │  └────────────────────── browser, account, choose, retry: the user closes the window, and the sign-in is cancelled
  *     └───────────────────────── error: the user closes the window
  *
  * The sign-in is made of a token and the folder of its account. When the
@@ -29,11 +30,28 @@
  * name it), the subscriptions are asked for it
  * (`account`); a request that failed is asked again (`retry`) as long as
  * the window is open, and closing the window cancels the sign-in: no
- * token is kept without its folder.
+ * token is kept without its folder. An account with several folders asks
+ * which one to work with (`choose`): the window offers them until the
+ * user chooses one, in whatever window of OpenCode.
  */
 
+/**
+ * A folder the account has, as the window of the sign-in offers it. The
+ * id and the cloud are those of the subscription; the names come from
+ * Resource Manager of Yandex Cloud, and are absent when it did not answer
+ * in time.
+ */
+export interface FolderChoice {
+  readonly id: string
+  readonly cloudId: string
+  /** The name of the folder, as Resource Manager of Yandex Cloud gives it; absent when it did not answer. */
+  readonly name?: string
+  /** The name of the cloud the folder is in, as Resource Manager gives it; absent when it did not answer. */
+  readonly cloudName?: string
+}
+
 /** Every stage of the window, in the order of the life of the sign-in. */
-export const SIGN_IN_STAGES = ["closed", "browser", "account", "retry", "error"] as const
+export const SIGN_IN_STAGES = ["closed", "browser", "account", "choose", "retry", "error"] as const
 export type SignInStageName = (typeof SIGN_IN_STAGES)[number]
 
 /** The stage of the window of the sign-in, as the contract and the storage carry it. */
@@ -42,6 +60,8 @@ export type SignInStage =
   | { readonly stage: "browser"; readonly timeoutMs: number }
   /** The token is there, and the folder of its account is looked for. */
   | { readonly stage: "account" }
+  /** The account has several folders, and the user chooses one; the stage is written anew when their names come. */
+  | { readonly stage: "choose"; readonly folders: readonly FolderChoice[] }
   /** A request for the account failed and is asked again; `reason` says what failed. */
   | { readonly stage: "retry"; readonly reason: string }
   | { readonly stage: "error"; readonly reason: string; readonly timedOut: boolean }
@@ -58,6 +78,8 @@ export type SignInStep =
   | { readonly kind: "browser"; readonly timeoutMs: number }
   /** There is a token, and the folder of the account is looked for (the subscriptions are asked). */
   | { readonly kind: "account" }
+  /** The account has several folders: they are offered until the user chooses one; the step comes again with their names. */
+  | { readonly kind: "choose"; readonly folders: readonly FolderChoice[] }
   /** A request for the account failed and is asked again. */
   | { readonly kind: "retry"; readonly reason: string }
   /** There is a token and its folder: the attempt succeeded, another window signed in, or a token that can still be used was kept. */
@@ -85,7 +107,7 @@ export function windowOpen(stage: SignInStage | undefined): boolean {
  * in `src/index.ts`).
  */
 export function waitedFor(stage: SignInStage | undefined): boolean {
-  return stage?.stage === "browser" || stage?.stage === "account" || stage?.stage === "retry"
+  return stage?.stage === "browser" || stage?.stage === "account" || stage?.stage === "choose" || stage?.stage === "retry"
 }
 
 /**
@@ -96,10 +118,11 @@ export function waitedFor(stage: SignInStage | undefined): boolean {
  * | `browser` | `browser` |
  * | `account` | `account` while the window is open; nothing changes while it is closed: the window is not opened for a request that may answer at once |
  * | `retry` | `retry`, and the window opens when it was closed |
+ * | `choose` | `choose` with the folders offered, and the window opens when it was closed: nothing goes on without the choice |
  * | `done` | `closed`; nothing changes while the window is closed |
  * | `failed`, cancelled | `closed`: the user stopped the sign-in, and there is nothing to show |
  * | `failed` | `error` while the window is open; nothing changes while it is closed: the failure is reported by a toast |
- * | `closed` | `closed`, with `cancelled` while the browser, the account or a retry was waited for; nothing changes while the window is closed |
+ * | `closed` | `closed`, with `cancelled` while the browser, the account, the choice or a retry was waited for; nothing changes while the window is closed |
  */
 export function nextStage(current: SignInStage | undefined, step: SignInStep): SignInStage | undefined {
   switch (step.kind) {
@@ -108,6 +131,8 @@ export function nextStage(current: SignInStage | undefined, step: SignInStep): S
     case "account":
       if (!windowOpen(current)) return undefined
       return { stage: "account" }
+    case "choose":
+      return { stage: "choose", folders: step.folders }
     case "retry":
       return { stage: "retry", reason: step.reason }
     case "done":
@@ -161,6 +186,10 @@ export function readSignInStage(value: unknown): StoredSignInStage | undefined {
       return { stage: "browser", timeoutMs: record.timeoutMs, at }
     case "account":
       return { stage: "account", at }
+    case "choose": {
+      const folders = readFolderChoices(record.folders)
+      return folders === undefined ? undefined : { stage: "choose", folders, at }
+    }
     case "retry":
       return typeof record.reason === "string" ? { stage: "retry", reason: record.reason, at } : undefined
     case "error":
@@ -170,4 +199,28 @@ export function readSignInStage(value: unknown): StoredSignInStage | undefined {
     default:
       return undefined
   }
+}
+
+/**
+ * The folders of the stage `choose` as the storage keeps them: at least
+ * one, each with its id and its cloud, the names only as text. `undefined`
+ * when the record is not one.
+ */
+function readFolderChoices(value: unknown): readonly FolderChoice[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  const folders: FolderChoice[] = []
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return undefined
+    const record = entry as Record<string, unknown>
+    if (typeof record.id !== "string" || typeof record.cloudId !== "string") return undefined
+    if (record.name !== undefined && typeof record.name !== "string") return undefined
+    if (record.cloudName !== undefined && typeof record.cloudName !== "string") return undefined
+    folders.push({
+      id: record.id,
+      cloudId: record.cloudId,
+      ...(typeof record.name === "string" ? { name: record.name } : {}),
+      ...(typeof record.cloudName === "string" ? { cloudName: record.cloudName } : {}),
+    })
+  }
+  return folders
 }

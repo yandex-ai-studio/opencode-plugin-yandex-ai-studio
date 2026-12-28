@@ -12,8 +12,10 @@ import {
   SIGN_IN_WINDOW,
   debugLines,
   debugText,
+  folderLines,
   footerFeedback,
   footerText,
+  FOLDER_WINDOW,
   limitReachedMessage,
   resetText,
   scrollHint,
@@ -88,6 +90,75 @@ describe("the window of the sign-in", () => {
       { text: "The subscriptions did not answer: HTTP 500", tone: "base" },
       { text: "The request is asked again. Closing this window cancels the sign-in.", tone: "muted" },
     ])
+  })
+
+  test("the lines follow the stage: the account has several folders, and the list is drawn under the lines (see `folderLines`)", () => {
+    const folders = [{ id: "folder-a", cloudId: "cloud-a" }, { id: "folder-b", cloudId: "cloud-b", name: "Folder B" }]
+    // Some name is missing: the window says that the names are still to come.
+    expect(signInWindowLines({ stage: "choose", folders })).toEqual([
+      { text: "The account has several folders. Choose the one Yandex AI Studio works with.", tone: "base" },
+      { text: "The names come from Yandex Cloud when it answers; the ids are always there.", tone: "muted" },
+    ])
+    // Every name is there: nothing is said about them.
+    expect(signInWindowLines({ stage: "choose", folders: [{ ...folders[0]!, name: "Folder A" }, folders[1]!] })).toEqual([
+      { text: "The account has several folders. Choose the one Yandex AI Studio works with.", tone: "base" },
+    ])
+    expect(SIGN_IN_WINDOW.picks).toBe("↑↓ move · enter choose · esc cancels the sign-in")
+  })
+})
+
+describe("the list of folders", () => {
+  const NAMED = [
+    { id: "b1gfolder000000001", cloudId: "yc.cloud-a", name: "Folder A", cloudName: "Cloud A" },
+    { id: "b1gfolder000000002", cloudId: "yc.cloud-b", name: "Folder B", cloudName: "Cloud B" },
+  ]
+  /** The left column is as wide as the longest id plus two: both rows of a folder keep the same columns. */
+  const row = (left: string, right: string) => left.padEnd(20) + right
+
+  test("two lines per folder: the names and the ids; the folder under the cursor is marked", () => {
+    expect(folderLines(NAMED, 0)).toEqual([
+      { text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
+      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { text: `  ${row("Folder B", "Cloud B")}`, tone: "base" },
+      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+    ])
+    expect(folderLines(NAMED, 1)).toEqual([
+      { text: `  ${row("Folder A", "Cloud A")}`, tone: "base" },
+      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { text: `❯ ${row("Folder B", "Cloud B")}`, tone: "selected" },
+      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+    ])
+    // The name of the cloud did not come: its id stands in its place.
+    expect(folderLines([{ ...NAMED[0]!, cloudName: undefined }], 0)[0]?.text).toBe(`❯ ${row("Folder A", "yc.cloud-a")}`)
+  })
+
+  test("a name that did not come stands as its id, and the second line is left out when no name came at all", () => {
+    expect(folderLines([{ id: "b1gfolder000000001", cloudId: "yc.cloud-a" }], 0)).toEqual([
+      { text: `❯ ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "selected" },
+    ])
+    // One of the two has a name: both get their line of ids, so that the rows stay alike.
+    expect(folderLines([{ ...NAMED[0]!, cloudName: undefined }, { id: "b1gfolder000000002", cloudId: "yc.cloud-b" }], 1)).toEqual([
+      { text: `  ${row("Folder A", "yc.cloud-a")}`, tone: "base" },
+      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { text: `❯ ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "selected" },
+      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+    ])
+  })
+
+  test("the folder the plugin works with is said so, in the window of /yc-switch-folder", () => {
+    const current = (folder: { id: string }) => folder.id === NAMED[1]!.id
+    expect(folderLines(NAMED, 0, current)).toEqual([
+      { text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
+      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { text: `  ${row("Folder B", "Cloud B")}  (current)`, tone: "base" },
+      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+    ])
+  })
+
+  test("the window of /yc-switch-folder says what it is for and how to go on", () => {
+    expect(FOLDER_WINDOW.title).toBe("Yandex AI Studio: switch folder")
+    expect(FOLDER_WINDOW.lead).toContain("every window of OpenCode")
+    expect(FOLDER_WINDOW.picks).toBe("↑↓ move · enter switch · esc keep the current folder")
   })
 })
 
