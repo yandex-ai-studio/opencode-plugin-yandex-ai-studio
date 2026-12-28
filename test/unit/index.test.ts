@@ -488,6 +488,47 @@ describe("setup()", () => {
     expect(context.handlers.usage).toBeDefined()
   })
 
+  test("a method called before the end of setup waits for it instead of falling", async () => {
+    // The methods are registered while `setup` still runs, and what they need is declared further down. A call that
+    // came in between fell (seen live on 28 December 2026: `refreshUsage` with "Cannot access 'refreshUsage' before
+    // initialization", answered with 500 `RPC call failed`, which the interface part does not ask again). Setup is
+    // stopped at its first read of the storage after the registration: the methods are there, what they need is not.
+    const context = fakeContext({ yandexCloudEndpoint: null, baseURL: BASE, folderId: FOLDER })
+    const ctx = context.ctx()
+    const read = ctx.storage.get.bind(ctx.storage)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let stopped = false
+    ;(ctx.storage as { get: (key: string) => Promise<unknown> }).get = async (key) => {
+      if (key === STORAGE_KEY && !stopped) {
+        stopped = true
+        await held
+      }
+      return read(key)
+    }
+    const settingUp = Promise.resolve(plugin.setup(ctx)).then((dispose) => cleanups.push(() => void dispose?.()))
+    while (Object.keys(context.handlers).length === 0) await Bun.sleep(10)
+    expect(stopped).toBe(true)
+
+    const called = Object.entries(context.handlers).map(async ([name, method]) => ({
+      name,
+      outcome: await Promise.race([
+        method(undefined as never).then(
+          () => "answered",
+          (err: Error) => `fell: ${err.message}`,
+        ),
+        Bun.sleep(200).then(() => "waiting"),
+      ]),
+    }))
+    const waiting = Object.keys(context.handlers).map((name) => ({ name, outcome: "waiting" }))
+    expect(await Promise.all(called)).toEqual(waiting)
+
+    release()
+    await settingUp
+  }, 20_000)
+
   test("without a token and without a browser the plugin reports a failed sign-in, stops there and stays usable", async () => {
     const server = signInServer({}, "none")
     const context = await start({ baseURL: BASE, folderId: FOLDER, ...server.options })
