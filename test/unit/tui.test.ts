@@ -26,7 +26,7 @@ const debugReport = (): DebugReport => ({
   token: { state: "valid", refreshing: false, preview: "t0ken-…(31)", browserSignIns: 0 },
   models: { total: 13, configured: 2, remote: 11, fromSavedList: false },
   usage: { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
-  log: { file: "/tmp/opencode-plugin-yandex-ai-studio.log", level: "INFO" },
+  log: { file: "/tmp/opencode-yandex-ai-studio.log", level: "INFO" },
 })
 
 describe("the interface part of the plugin", () => {

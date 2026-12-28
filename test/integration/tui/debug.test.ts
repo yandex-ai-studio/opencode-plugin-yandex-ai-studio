@@ -28,7 +28,7 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
     expect(window.some((line) => /Plan\s+enterprise/.test(line))).toBe(true)
     expect(window.some((line) => /State\s+valid/.test(line))).toBe(true)
     // The log of the plugin: its file, to look into when something is off.
-    expect(window.some((line) => /File\s+.*opencode-plugin-yandex-ai-studio\.log/.test(line))).toBe(true)
+    expect(window.some((line) => /File\s+.*opencode-yandex-ai-studio\.log/.test(line))).toBe(true)
     expect(window.some((line) => /Level\s+INFO/.test(line))).toBe(true)
     expect(window.some((line) => /Windows\s+5h 29% · 7d 35%/.test(line))).toBe(true)
     // The whole window is on the screen: the sections after the quota and the footer with the keys.

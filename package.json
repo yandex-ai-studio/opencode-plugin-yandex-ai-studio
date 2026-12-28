@@ -1,8 +1,8 @@
 {
-  "name": "opencode-plugin-yandex-ai-studio",
+  "name": "opencode-yandex-ai-studio",
   "version": "0.1.0",
   "private": true,
-  "description": "OpenCode plugin: Yandex AI Studio provider with automatic IAM token refresh via `yc iam create-token`",
+  "description": "OpenCode plugin: Yandex AI Studio provider with sign-in through the Yandex account",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
