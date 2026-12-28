@@ -46,7 +46,6 @@
     "typescript": "^5.7.0"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.5.0",
-    "solid-js": "^1.9.19"
+    "@opencode/plugin": ">=2.5.0"
   }
 }
