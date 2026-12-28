@@ -527,6 +527,9 @@ describe("setup()", () => {
 
     release()
     await settingUp
+    // The copy then tries to sign in and fails, as any copy without a token and without a browser does.
+    // The line of it is written after the event, and the next test counts the lines of the log: wait for the line.
+    await untilPluginLog("error", "token refresh failed")
   }, 20_000)
 
   test("without a token and without a browser the plugin reports a failed sign-in, stops there and stays usable", async () => {
