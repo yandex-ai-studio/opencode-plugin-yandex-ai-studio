@@ -16,7 +16,7 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
 import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
-import { FOLDER, sandbox, startFakeStudio, type ScriptedAnswer } from "../opencode-run/helpers.js"
+import { FOLDER, sandbox, startFakeStudio, type RecordedRequest, type ScriptedAnswer } from "../opencode-run/helpers.js"
 
 export const COLS = 140
 export const ROWS = 40
@@ -175,9 +175,13 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
 export const TEST_TIMEOUT = 90_000
 
 const USAGE = "/v1/api/codex/usage"
-export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and rate limits"
+export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and limits"
 export const DEBUG_DESCRIPTION = "Options, token, models and quota"
 export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
+/** The description of `/yc-switch-folder`. */
+export const SWITCH_FOLDER_DESCRIPTION = "Choose the folder Yandex AI Studio works with"
+/** The title of the window of `/yc-switch-folder`. */
+export const SWITCH_FOLDER_TITLE = "Yandex AI Studio: switch folder"
 /** The description of `/yc-auth`. */
 export const AUTH_DESCRIPTION = "Sign in to Yandex AI Studio again (the browser)"
 export const DEBUG_TITLE = "Yandex AI Studio: debug"
@@ -430,15 +434,16 @@ export interface Fixture {
    * Starts the interface with the plugin signed in and waits for the home
    * screen: the browser is the stand-in of the sandbox, and it signs in at
    * once. `usage` replaces the answer about the quota, `pluginOptions` and
-   * `size` go to the plugin and to the terminal, and `script` holds the
-   * answers the fake Resource Manager gives before its fixtures (see
-   * `startFakeStudio`).
+   * `size` go to the plugin and to the terminal, `script` holds the
+   * answers the fake Resource Manager gives before its fixtures, and
+   * `answers` replaces the answer of a path for good (see `startFakeStudio`).
    */
   openTui(
     usage?: Record<string, unknown>,
     pluginOptions?: Record<string, unknown>,
     size?: Size,
     script?: Record<string, ScriptedAnswer[]>,
+    answers?: Record<string, (request: RecordedRequest) => Response>,
   ): Promise<Tui>
   /**
    * Starts the interface with the sign-in pointed at the fake sign-in
@@ -498,10 +503,10 @@ export function fixture(): Fixture {
       studio.close()
       box.cleanup()
     },
-    openTui: async (usage, pluginOptions = {}, size = {}, script = {}) => {
-      if (usage !== undefined || Object.keys(script).length > 0) {
+    openTui: async (usage, pluginOptions = {}, size = {}, script = {}, answers = {}) => {
+      if (usage !== undefined || Object.keys(script).length > 0 || Object.keys(answers).length > 0) {
         studio.close()
-        studio = startFakeStudio(script, usage === undefined ? {} : { [USAGE]: () => Response.json(usage) })
+        studio = startFakeStudio(script, { ...(usage === undefined ? {} : { [USAGE]: () => Response.json(usage) }), ...answers })
       }
       pointedAtFakes(pluginOptions)
       return startAtHome({}, size)

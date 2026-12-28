@@ -6,7 +6,7 @@ import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
-import { type DebugReport, type Report, type UsageRefresh } from "../../src/rpc.js"
+import { type DebugReport, type FolderList, type Report, type UsageRefresh } from "../../src/rpc.js"
 import { PLUGIN } from "../../src/user-agent.js"
 import {
   fakeContext,
@@ -409,15 +409,17 @@ describe("setup()", () => {
     expect(asked.usage - asked.catalog).toBeLessThan(500)
   }, 10_000)
 
-  test.skipIf(!POSIX)("several subscriptions are reported, and the first one with a folder wins", async () => {
+  test.skipIf(!POSIX)("several subscriptions of one folder are reported, and the first one with a folder wins", async () => {
     overrides["/subscriptions"] = () => ({
-      body: { subscriptions: [{ id: "a", folder_id: "" }, { id: "b", folder_id: "folder-b" }, { id: "c", folder_id: "folder-c" }] },
+      body: { subscriptions: [{ id: "a", folder_id: "" }, { id: "b", folder_id: "folder-b" }, { id: "c", folder_id: "folder-b" }] },
     })
     const server = signInServer()
     const context = await start({ baseURL: BASE, ...server.options })
     await signedInAndSettled(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-b" })
     expect((await pluginLog()).warn.join("\n")).toMatch(/several active subscriptions.* subscriptions=3/)
+    // The subscriptions name one folder: there is nothing to choose, and no window of choice.
+    expect(context.emitted.filter((e) => e.name === "auth.stage" && (e.payload as { stage: string }).stage === "choose")).toEqual([])
   })
 
   test("an explicit folderId wins over the subscriptions", async () => {
@@ -1643,6 +1645,278 @@ describe("the debug method", () => {
       organization_id: "yc.organization-manager.fixtures",
       created_at: "2026-01-01T00:00:00.000000Z",
       tariff_id: "assfixturestariff0000",
+    })
+  })
+
+  describe("the choice of a folder", () => {
+    /** An account with two subscriptions in two folders: the window of the sign-in offers both. */
+    const TWO_FOLDERS = [
+      { id: "sub-a", folder_id: "folder-a", cloud_id: "cloud-a" },
+      { id: "sub-b", folder_id: "folder-b", cloud_id: "cloud-b" },
+    ]
+    const twoFolders = () => {
+      overrides["/subscriptions"] = () => ({ body: { subscriptions: TWO_FOLDERS } })
+    }
+    const stagesOf = (context: FakeContext) => context.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)
+    const stageIs = (context: FakeContext, stage: string) => until(`the stage ${stage}`, () => stagesOf(context).includes(stage))
+    /** The event of the contract as another copy of the plugin sends it: the bus of OpenCode gives it its full name. */
+    const changedElsewhere = (context: FakeContext) =>
+      context.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
+    /** Answers the stand-in for Yandex Cloud about the two folders and their clouds. */
+    function cloudAnswers() {
+      overrides["/endpoints"] = () => ({ body: { endpoints: [{ id: "resource-manager", address: CLOUD }] } })
+      for (const name of ["a", "b"]) {
+        overrides[`/resource-manager/v1/folders/folder-${name}`] = () => ({ body: { id: `folder-${name}`, name: `Folder ${name}`, cloud_id: `cloud-${name}` } })
+        overrides[`/resource-manager/v1/clouds/cloud-${name}`] = () => ({ body: { id: `cloud-${name}`, name: `Cloud ${name}` } })
+      }
+    }
+
+    test.skipIf(!POSIX)("an account with two folders: the window of the sign-in offers them until one is chosen, in whatever window, and the sign-in ends with it", async () => {
+      twoFolders()
+      const server = signInServer()
+      const context = await start({ baseURL: BASE, ...server.options })
+      await stageIs(context, "choose")
+      // The window offers the folders with their ids and clouds; nothing is saved while the choice is waited for.
+      expect(await context.handlers.stage(undefined as never)).toEqual({
+        stage: "choose",
+        folders: [
+          { id: "folder-a", cloudId: "cloud-a" },
+          { id: "folder-b", cloudId: "cloud-b" },
+        ],
+      })
+      expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+      // The browser was open for this sign-in, so the state says that as long as the window of the sign-in is open.
+      expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "interactive" })
+      expect(context.contractViolations).toEqual([])
+
+      // A folder the window does not offer is not taken, and the sign-in goes on waiting.
+      expect(await context.handlers.choose({ folderId: "folder-x" } as never)).toEqual({ accepted: false, reason: "the folder is not among those the sign-in offers" })
+      expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+
+      // The choice, from whatever window of OpenCode.
+      expect(await context.handlers.choose({ folderId: "folder-b" } as never)).toEqual({ accepted: true })
+      await signedInAndSettled(context)
+      expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-b" })
+      // The sign-in is saved as one record: the token and the account with the chosen folder and its subscription.
+      expect(context.storage.get(STORAGE_KEY)).toMatchObject({
+        token: expect.stringMatching(/^t1\./),
+        account: { folderId: "folder-b", subscription: { id: "sub-b", folder_id: "folder-b", cloud_id: "cloud-b" } },
+      })
+      // The models are those of the chosen folder.
+      expect(lastProvider(context).models.map((m) => String(m.id))).toContain("gpt://folder-b/glm-5.4/latest")
+      expect(stagesOf(context)).toEqual(["browser", "account", "choose", "closed"])
+      expect(context.emitted.filter((e) => e.name === "auth.succeeded")).toHaveLength(1)
+      expect(context.storage.get("folder-choice")).toBeUndefined()
+      expect((await pluginLog()).info.join("\n")).toContain('message="the folder of the account is chosen" folder=folder-b')
+    })
+
+    test.skipIf(!POSIX)("the names of the folders and of their clouds come from Yandex Cloud, and the window offers them when they do; without an answer the ids stay", async () => {
+      twoFolders()
+      cloudAnswers()
+      const server = signInServer()
+      const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD, ...server.options })
+      // The names came: the stage is written anew with them, and the window stays open.
+      await until("the names", () => JSON.stringify(context.emitted.filter((e) => e.name === "auth.stage").at(-1)?.payload).includes("Folder a"))
+      expect(await context.handlers.stage(undefined as never)).toEqual({
+        stage: "choose",
+        folders: [
+          { id: "folder-a", cloudId: "cloud-a", name: "Folder a", cloudName: "Cloud a" },
+          { id: "folder-b", cloudId: "cloud-b", name: "Folder b", cloudName: "Cloud b" },
+        ],
+      })
+      // Both folders were asked of Resource Manager once, with the token of the account.
+      const asked = http.calls.filter((call) => call.url.startsWith(`${CLOUD}/resource-manager/`)).map((call) => call.url)
+      expect(asked.sort()).toEqual(
+        [
+          `${CLOUD}/resource-manager/v1/folders/folder-a`,
+          `${CLOUD}/resource-manager/v1/folders/folder-b`,
+          `${CLOUD}/resource-manager/v1/clouds/cloud-a`,
+          `${CLOUD}/resource-manager/v1/clouds/cloud-b`,
+        ].sort(),
+      )
+      await context.handlers.choose({ folderId: "folder-a" } as never)
+      await signedInAndSettled(context)
+      expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
+      expect(context.contractViolations).toEqual([])
+    })
+
+    test.skipIf(!POSIX)("closing the window at the choice cancels the sign-in: no token is kept without its folder", async () => {
+      twoFolders()
+      const server = signInServer()
+      const context = await start({ baseURL: BASE, ...server.options })
+      await stageIs(context, "choose")
+
+      expect(await context.handlers.close(undefined as never)).toEqual({ stage: "closed", cancelled: true })
+      await until("the cancelled sign-in", () => context.emitted.some((e) => e.name === "auth.failed"))
+      expect(context.emitted.find((e) => e.name === "auth.failed")!.payload).toMatchObject({ cancelled: true })
+      expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+      expect(settings(context).headers).toBeUndefined()
+      expect(stagesOf(context)).toEqual(["browser", "account", "choose", "closed"])
+      // A choice that comes late is for nobody: the window offers nothing.
+      expect(await context.handlers.choose({ folderId: "folder-a" } as never)).toEqual({ accepted: false, reason: "the sign-in is not choosing a folder any more" })
+    })
+
+    test.skipIf(!POSIX)("a choice left in the storage before the window opened is nobody's: the sign-in waits for one of its own", async () => {
+      twoFolders()
+      const server = signInServer()
+      const context = await start({ baseURL: BASE, ...server.options }, { "folder-choice": { at: Date.now() - 60_000, folderId: "folder-b" } })
+      await stageIs(context, "choose")
+      // Longer than a look into the storage: the old choice is not taken.
+      await sleep(700)
+      expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
+      expect(await context.handlers.choose({ folderId: "folder-a" } as never)).toEqual({ accepted: true })
+      await signedInAndSettled(context)
+      expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-a" })
+    })
+
+    test.skipIf(!POSIX)("the choice made in another copy of the plugin reaches the one whose sign-in waits: by the event at once", async () => {
+      twoFolders()
+      const server = signInServer()
+      const leader = await start({ baseURL: BASE, ...server.options })
+      await stageIs(leader, "choose")
+      // A copy of another directory of the same server of OpenCode: the same storage, and no sign-in of its own.
+      const other = await start({ baseURL: BASE, autologin: false }, leader.storage)
+      expect(await other.handlers.choose({ folderId: "folder-b" } as never)).toEqual({ accepted: true })
+      // The event of the contract, as the bus of OpenCode gives it to the copy that waits.
+      leader.send("rpc.yandex-ai-studio.yandex-auth.changed", { type: "rpc.yandex-ai-studio.yandex-auth.changed", data: {} })
+      await signedInAndSettled(leader)
+      expect(settings(leader).headers).toEqual({ "OpenAI-Project": "folder-b" })
+      expect(leader.storage.get(STORAGE_KEY)).toMatchObject({ account: { folderId: "folder-b" } })
+    }, 15_000)
+
+    describe("/yc-switch-folder", () => {
+      /** The plugin with the token of an account whose two folders are asked for. */
+      const signedInWithTwo = async (options: Record<string, unknown> = {}) => {
+        twoFolders()
+        const context = await start({ baseURL: BASE, ...options }, { [STORAGE_KEY]: storedState() })
+        await settle(context)
+        return context
+      }
+
+      test("the folders of the account are offered with the one the plugin works with marked; the ids come at once and the names from Yandex Cloud", async () => {
+        cloudAnswers()
+        const context = await signedInWithTwo({ yandexCloudEndpoint: CLOUD })
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+        // The plugin works with the folder of its record; the subscriptions name it among the others.
+        overrides["/subscriptions"] = () => ({ body: { subscriptions: [...TWO_FOLDERS, { id: "sub-fixtures", folder_id: FOLDER, cloud_id: CLOUD_ID }] } })
+        expect(await context.handlers.folders({} as never)).toEqual({
+          folders: [
+            { id: "folder-a", cloudId: "cloud-a", current: false },
+            { id: "folder-b", cloudId: "cloud-b", current: false },
+            { id: FOLDER, cloudId: CLOUD_ID, current: true },
+          ],
+        })
+        // No name was asked for: nothing went to Yandex Cloud.
+        expect(http.calls.some((call) => call.url.startsWith(CLOUD))).toBe(false)
+        // The names come from Resource Manager, with the same order and the same mark.
+        expect(await context.handlers.folders({ names: true } as never)).toEqual({
+          folders: [
+            { id: "folder-a", cloudId: "cloud-a", name: "Folder a", cloudName: "Cloud a", current: false },
+            { id: "folder-b", cloudId: "cloud-b", name: "Folder b", cloudName: "Cloud b", current: false },
+            { id: FOLDER, cloudId: CLOUD_ID, current: true },
+          ],
+        })
+        // The subscriptions were asked once for both answers.
+        expect(http.calls.filter((call) => call.url.endsWith("/subscriptions"))).toHaveLength(1)
+        expect(context.contractViolations).toEqual([])
+      })
+
+      test("a subscription without a folder is not offered, and several of one folder are one row", async () => {
+        overrides["/subscriptions"] = () => ({
+          body: { subscriptions: [{ id: "x", cloud_id: "cloud-x" }, TWO_FOLDERS[0]!, { id: "sub-a2", folder_id: "folder-a", cloud_id: "cloud-a" }] },
+        })
+        const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
+        await settle(context)
+        expect(await context.handlers.folders({} as never)).toEqual({
+          folders: [{ id: "folder-a", cloudId: "cloud-a", current: false }],
+        })
+      })
+
+      test("the chosen folder becomes the one the plugin works with: the models, the header and the quota follow, and the record of the token has it", async () => {
+        const context = await signedInWithTwo()
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+        const usageAskedBefore = http.calls.filter((call) => call.url.endsWith("/api/codex/usage")).length
+
+        expect(await context.handlers.chooseFolder({ folderId: "folder-b" } as never)).toEqual({
+          text: "Yandex AI Studio now works with the folder folder-b (cloud-b).",
+          variant: "success",
+        })
+        await settle(context)
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": "folder-b" })
+        expect(lastProvider(context).models.map((m) => String(m.id))).toContain("gpt://folder-b/glm-5.4/latest")
+        expect(lastProvider(context).models.map((m) => String(m.id)).some((id) => id.includes(`gpt://${FOLDER}/`))).toBe(false)
+        expect(http.calls.filter((c) => c.url.endsWith("/models-codex")).at(-1)!.headers["x-folder-id"]).toBe("folder-b")
+        // The record of the token is written as a whole with the chosen folder and its subscription.
+        expect(context.storage.get(STORAGE_KEY)).toMatchObject({
+          token: STORED,
+          account: { folderId: "folder-b", subscription: { id: "sub-b", folder_id: "folder-b", cloud_id: "cloud-b" } },
+        })
+        // The quota is asked for again, and the subscriptions were asked once: the switch uses the list the window was given.
+        expect(http.calls.filter((call) => call.url.endsWith("/subscriptions"))).toHaveLength(1)
+        expect(http.calls.filter((call) => call.url.endsWith("/api/codex/usage")).length).toBeGreaterThan(usageAskedBefore)
+        const report = (await context.handlers.debug(undefined as never)) as DebugReport
+        expect(report.subscription.folder).toEqual({ id: "folder-b", source: "subscriptions" })
+        expect(report.subscription.selected).toMatchObject({ id: "sub-b" })
+        // The report is the answer to the window that asked: it is not sent as an event.
+        expect(reports(context)).toEqual([])
+        // The same folder again changes nothing and says so.
+        expect(await context.handlers.chooseFolder({ folderId: "folder-b" } as never)).toEqual({ text: "Yandex AI Studio works with the folder folder-b already.", variant: "info" })
+      })
+
+      test("a folder the account has not, a subscriptions request that failed, or a missing sign-in is said, and nothing changes", async () => {
+        const context = await signedInWithTwo()
+        expect(await context.handlers.chooseFolder({ folderId: "folder-x" } as never)).toEqual({
+          text: "Could not switch the folder: the account has no such folder.",
+          variant: "error",
+        })
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+        expect(context.storage.get(STORAGE_KEY)).toMatchObject({ account: theAccount(FOLDER) })
+
+        // The subscriptions did not answer: the window learns why, and nothing is switched.
+        const signedOut = await start({ baseURL: BASE, autologin: false })
+        expect(await signedOut.handlers.folders({} as never)).toEqual({ folders: [], reason: "Sign in to Yandex AI Studio first: run /yc-auth." })
+        expect(await signedOut.handlers.chooseFolder({ folderId: "folder-b" } as never)).toEqual({ text: "Sign in to Yandex AI Studio first: run /yc-auth.", variant: "warning" })
+
+        overrides["/subscriptions"] = () => ({ status: 500, body: "boom" })
+        const broken = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() })
+        await settle(broken)
+        expect(await broken.handlers.folders({} as never)).toMatchObject({ folders: [], reason: expect.stringContaining("The subscriptions did not answer") })
+        expect(await broken.handlers.chooseFolder({ folderId: "folder-b" } as never)).toMatchObject({ variant: "error", text: expect.stringContaining("Could not switch the folder: the subscriptions did not answer") })
+        expect(settings(broken).headers).toEqual({ "OpenAI-Project": FOLDER })
+      })
+
+      test("the option folderId names the folder: the window says so, and the switch is refused", async () => {
+        twoFolders()
+        const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+        await settle(context)
+        expect(await context.handlers.folders({} as never)).toEqual({
+          folders: [],
+          reason: "The option folderId names the folder Yandex AI Studio works with. Remove the option to choose a folder here.",
+        })
+        expect(await context.handlers.chooseFolder({ folderId: "folder-b" } as never)).toEqual({
+          text: "The option folderId names the folder Yandex AI Studio works with. Remove the option to choose a folder in OpenCode.",
+          variant: "warning",
+        })
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+        expect(context.storage.get(STORAGE_KEY)).toMatchObject({ account: theAccount(FOLDER) })
+      })
+
+      test("another window switched the folder: this copy follows by the event of the contract, and the models are those of the new folder", async () => {
+        const context = await signedInWithTwo()
+        expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
+        // Another copy of the plugin switched the folder: the token is the same, the account of the record is another one.
+        context.storage.set(STORAGE_KEY, { ...storedState(), account: { folderId: "folder-b", subscription: { id: "sub-b", folder_id: "folder-b" } } })
+        changedElsewhere(context)
+        await until("the folder switched elsewhere", () => settings(context).headers?.["OpenAI-Project"] === "folder-b")
+        await settle(context)
+        expect(settings(context).apiKey).toBe(STORED)
+        expect(lastProvider(context).models.map((m) => String(m.id))).toContain("gpt://folder-b/glm-5.4/latest")
+        // The account came with the record: the subscriptions were not asked at all.
+        expect(http.calls.filter((call) => call.url.endsWith("/subscriptions"))).toHaveLength(0)
+        // Nothing was announced: the window could work before and goes on working.
+        expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+        expect(((await context.handlers.folders({} as never)) as FolderList).folders.find((folder) => folder.current)).toMatchObject({ id: "folder-b" })
+      })
     })
   })
 

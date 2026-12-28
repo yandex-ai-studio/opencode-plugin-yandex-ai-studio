@@ -282,6 +282,52 @@ describe("TokenManager", () => {
       expect((await second).token).toBe("t0ken-two-0123456789")
       expect((await second).account).toEqual(ACCOUNT)
     })
+
+    test("switchAccount(): the chosen folder is saved with the token as one record, and the token that replaces this one keeps it", async () => {
+      const { host, store, logs } = fakeHost()
+      const { manager, source } = expiredWithAccount(host, { tokenTtlMs: 20 })
+      const first = manager.ensure()
+      await until(() => source.calls.length === 1)
+      source.calls[0].succeed("t0ken-one-0123456789")
+      await first
+      const OTHER: TokenAccount = { folderId: "b1gotherfolder00000", subscription: { id: "sub-2", folder_id: "b1gotherfolder00000" } }
+
+      expect(await manager.switchAccount(OTHER)).toBe(true)
+      expect(manager.account()).toEqual(OTHER)
+      // The record is written as a whole: the token with its new account.
+      expect(store.get("iam-token")).toMatchObject({ token: "t0ken-one-0123456789", account: OTHER })
+      expect(logs.filter((line) => line.message === "the folder of the account is switched")).toHaveLength(1)
+
+      // The token that replaces this one keeps the switched folder.
+      await until(() => manager.status().expired)
+      const second = manager.ensure()
+      await until(() => source.calls.length === 2)
+      source.calls[1].succeed("t0ken-two-0123456789")
+      expect((await second).account).toEqual(OTHER)
+
+      // Without a token there is no account to switch.
+      const { manager: empty } = managerWith(fakeHost().host)
+      expect(await empty.switchAccount(OTHER)).toBe(false)
+    })
+
+    test("switchAccount(): while an attempt holds the lock of the refresh the switch is refused, and the record is left to the attempt", async () => {
+      const { shared, first, second } = windows({ interactiveTimeoutMs: 300 })
+      shared.store.set("iam-token", { ...freshToken(TOKEN), account: ACCOUNT })
+      expect((await second.manager.ensure()).account).toEqual(ACCOUNT)
+
+      // The first window is signing in through the browser and holds the lock; the second is asked to switch.
+      const pending = first.manager.force()
+      await until(() => first.source.calls.length === 1)
+      first.source.calls[0].interactiveLogin(TOKEN, 50)
+      expect(await second.manager.switchAccount({ folderId: "b1gotherfolder00000", subscription: {} })).toBe(false)
+      expect(shared.store.get("iam-token")).toMatchObject({ token: TOKEN, account: ACCOUNT })
+      expect(second.manager.account()).toEqual(ACCOUNT)
+
+      // The sign-in in the browser is not completed in time, the attempt is over, and nothing was written over it: the switch goes through.
+      await pending
+      expect(await second.manager.switchAccount({ folderId: "b1gotherfolder00000", subscription: {} })).toBe(true)
+      expect(shared.store.get("iam-token")?.account?.folderId).toBe("b1gotherfolder00000")
+    })
     /** A host that finds the account of a token by `find`, and remembers the tokens it was asked for. */
     const withAccount = (find: (token: string, signal: AbortSignal) => Promise<TokenAccount | undefined>) => {
       const fake = fakeHost()
@@ -1189,6 +1235,27 @@ describe("TokenManager", () => {
     await signedIn
     expect(await second.manager.sync()).toBe("adopted")
     expect(second.manager.phase()).toBe("valid")
+  })
+
+  test("sync(): the same token with another folder was switched in another window (`/yc-switch-folder` there), and the window follows", async () => {
+    const { shared, first, second } = windows()
+    const FIRST = "t0ken-first-window-0123456789"
+    const ONE: TokenAccount = { folderId: "b1gfolder000000001", subscription: { id: "sub-1", folder_id: "b1gfolder000000001" } }
+    const TWO: TokenAccount = { folderId: "b1gfolder000000002", subscription: { id: "sub-2", folder_id: "b1gfolder000000002" } }
+    shared.store.set("iam-token", { ...freshToken(FIRST), account: ONE })
+    expect((await first.manager.ensure()).account).toEqual(ONE)
+    expect((await second.manager.ensure()).account).toEqual(ONE)
+
+    // The folder was switched in the first window: the token is the same, and the account is another one.
+    expect(await first.manager.switchAccount(TWO)).toBe(true)
+    expect(await second.manager.sync()).toBe("account")
+    expect(second.manager.peek()).toBe(FIRST)
+    expect(second.manager.account()).toEqual(TWO)
+    // Nothing is announced: the window could work before and goes on working.
+    expect(shared.events).toEqual([])
+    expect(shared.logs.filter((line) => line.message === "the folder of the account was switched in another window of OpenCode")).toHaveLength(1)
+    // Nothing changed since: nothing is said.
+    expect(await second.manager.sync()).toBeUndefined()
   })
 
   test("renew(): a token the API rejected is replaced by another one of the storage, or by a new attempt that all callers share", async () => {

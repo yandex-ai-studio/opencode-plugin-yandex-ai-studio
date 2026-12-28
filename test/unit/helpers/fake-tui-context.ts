@@ -86,9 +86,18 @@ export interface FakeTuiContext {
     readonly group?: string
     readonly palette?: true
     readonly slash?: { readonly name: string; readonly arguments?: true }
+    /** The key a window of the plugin binds a command of its own layer to (`bind` of a modal layer). */
+    readonly bind?: string
   }[]
   /** Runs a command by its id. */
   runCommand(id: string): Promise<void>
+  /**
+   * Presses the key a window of the plugin is bound to (`bind` of its modal
+   * layer of keys, as `src/tui/window.tsx` and the list of folders make one):
+   * runs the command of the open window bound to it. Answers whether there
+   * was one: no window is open, or the key is not its own.
+   */
+  press(bind: string): Promise<boolean>
   /** True while a window of the plugin is open. */
   dialogOpen(): boolean
   /** The size asked for the open window. */
@@ -162,6 +171,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
     group?: string
     palette?: true
     slash?: { name: string; arguments?: true }
+    bind?: string
     run: (input?: string) => unknown
   }[] = []
   const listeners = new Map<string, Set<(event: { data: unknown }) => void>>()
@@ -279,6 +289,12 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
     commands,
     async runCommand(id) {
       await commands.find((command) => command.id === id)?.run()
+    },
+    async press(bind) {
+      const command = commands.find((entry) => entry.bind === bind)
+      if (command === undefined) return false
+      await command.run()
+      return true
     },
     dialogOpen: () => dialog !== undefined,
     dialogSize: () => dialogOptions?.size,

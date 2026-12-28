@@ -139,6 +139,16 @@ export interface TokenMarks {
    * from here and cancels the sign-in.
    */
   readonly window?: StoredSignInStage
+  /**
+   * The user chose a folder in the window of the sign-in (the stage
+   * `choose`) in some window of OpenCode: when, in ms, and which folder.
+   * The copy whose sign-in waits for the choice reads it here; a choice
+   * older than the window that waits is nobody's.
+   */
+  readonly choice?: {
+    readonly at: number
+    readonly folderId: string
+  }
 }
 
 /**
@@ -370,6 +380,11 @@ export interface TokenManagerHost {
    * `TokenSourceError` whose `again` is true; any other rejection ends the
    * attempt. The signal is aborted when the user cancels the sign-in.
    *
+   * An account with several folders is the host's to ask about: the
+   * window of the sign-in offers them (the stage `choose`) until the user
+   * chooses one in some window of OpenCode, and the answer is the account
+   * with the folder chosen.
+   *
    * The manager makes one request per attempt and waits between the
    * attempts itself: the retries belong to the life of the sign-in, like
    * the lock. Without the method the account is never looked for.
@@ -546,6 +561,25 @@ export class TokenManager {
    */
   account(): TokenAccount | undefined {
     return this.state?.account
+  }
+
+  /**
+   * The folder of the account is switched to another one of the account
+   * (`/yc-switch-folder`): the record of the token gets the new account
+   * and is saved as a whole, under the lock of the refresh when no attempt
+   * holds it — an attempt that runs would write its own record over it.
+   * Answers whether the switch was made: `false` without a token, or while
+   * an attempt holds the lock. A token that only replaces another one keeps
+   * the new account, as it kept the old one.
+   */
+  async switchAccount(account: TokenAccount): Promise<boolean> {
+    const state = this.state
+    if (state === undefined) return false
+    return this.underFreeLock(async () => {
+      this.state = { ...state, account }
+      await this.host.save(this.state)
+      this.host.log.info("the folder of the account is switched", { folder: account.folderId })
+    })
   }
 
   /**
@@ -796,12 +830,14 @@ export class TokenManager {
   /**
    * Another instance of the plugin (another window of OpenCode) shares the
    * token through the storage and may have changed it meanwhile: signed in
-   * again, with another account perhaps, or signed out. Says what this
-   * instance did not know yet: a token it did not have (another window signed
-   * in), or a sign-out of another window. An attempt that is running reads
-   * the storage by itself.
+   * again, with another account perhaps, switched the folder of the
+   * account, or signed out. Says what this instance did not know yet: a
+   * token it did not have (another window signed in), another folder of
+   * the same token (`account`, switched by `/yc-switch-folder` in another
+   * window), or a sign-out of another window. An attempt that is running
+   * reads the storage by itself.
    */
-  async sync(): Promise<"adopted" | "signed-out" | undefined> {
+  async sync(): Promise<"adopted" | "account" | "signed-out" | undefined> {
     // An attempt that is running reads the storage by itself, and a forced
     // refresh that is about to start must not be anticipated by a token of the storage.
     if (this.inflight !== undefined || this.ignoreStorage) return undefined
@@ -825,7 +861,14 @@ export class TokenManager {
     const stored = await this.storedUsable()
     // An attempt that began meanwhile is the one to say what the token is.
     if (this.inflight !== undefined) return undefined
-    if (stored === undefined || stored.token === this.state?.token || !this.isValid(stored)) return undefined
+    if (stored === undefined || !this.isValid(stored)) return undefined
+    if (stored.token === this.state?.token) {
+      // The same token with another folder: the account was switched in another window of OpenCode.
+      if (stored.account?.folderId === this.state?.account?.folderId) return undefined
+      this.state = stored
+      this.host.log.info("the folder of the account was switched in another window of OpenCode", { folder: stored.account?.folderId })
+      return "account"
+    }
     this.adopt(stored, "another instance")
     return "adopted"
   }
@@ -1293,7 +1336,8 @@ export class TokenManager {
         await this.host.stageSeen?.(stage).catch(() => {})
       }
       // The holder is at the step of the account, and the window of the sign-in is open: the sign-in there is waited for as long as that.
-      if (stage?.stage === "account" || stage?.stage === "retry") deadline = Date.now() + this.interactiveTimeoutMs + this.lockGraceMs()
+      if (stage?.stage === "account" || stage?.stage === "choose" || stage?.stage === "retry")
+        deadline = Date.now() + this.interactiveTimeoutMs + this.lockGraceMs()
       const info = await stat(lock).catch(() => undefined)
       if (info === undefined) continue
       const holder = await readLockHolder(lock)

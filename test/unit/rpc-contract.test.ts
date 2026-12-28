@@ -35,7 +35,7 @@ async function tokenEvents(run: (attempt: FakeAttempt) => void) {
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "usage", "refreshUsage", "debug"])
+    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
@@ -52,7 +52,41 @@ describe("YandexAuth contract", () => {
       expect(schema.additionalProperties, name).toBe(false)
       for (const key of schema.required ?? []) expect(Object.keys(schema.properties ?? {}), name).toContain(key)
     }
-    for (const name of METHODS) expect(method(name).input.properties).toEqual({})
+    for (const name of METHODS) {
+      // Only the methods of the folder take an argument: which folder is meant, and whether its name is waited for.
+      expect(method(name).input.properties, name).toEqual(
+        name === "choose" || name === "chooseFolder" ? { folderId: { type: "string" } } : name === "folders" ? { names: { type: "boolean" } } : {},
+      )
+    }
+  })
+
+  test("the methods of the folder take the id of one, and answer whether the choice was taken, the folders of the account, or a report", () => {
+    const taken = method("choose").output as Schema
+    expect(validateSchema(taken, { accepted: true })).toEqual([])
+    expect(validateSchema(taken, { accepted: false, reason: "the sign-in is not choosing a folder any more" })).toEqual([])
+    expect(validateSchema(taken, { accepted: false })).toEqual([])
+    expect(validateSchema(taken, { accepted: "yes" })).not.toEqual([])
+    expect(validateSchema(taken, { accepted: true, reason: "taken" })).toEqual([])
+    expect(validateSchema(taken, { accepted: true, reason: 1 })).not.toEqual([])
+    expect(validateSchema(taken, { reason: "no" })).not.toEqual([])
+    const folders = method("folders").output as Schema
+    const list = { folders: [{ id: "b1g", cloudId: "yc.c", current: true }, { id: "b1g2", cloudId: "yc.d", name: "the folder", cloudName: "the cloud", current: false }] }
+    expect(validateSchema(folders, list)).toEqual([])
+    // The names are optional, the mark of the current folder is not.
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", name: "the folder", current: false }] })).toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c" }] })).not.toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", current: true }] })).not.toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", current: "yes" }] })).not.toEqual([])
+    // Nothing to offer goes with the reason why.
+    expect(validateSchema(folders, { folders: [], reason: "Sign in to Yandex AI Studio first: run /yc-auth." })).toEqual([])
+    expect(validateSchema(folders, { folders: [], reason: "x", extra: 1 })).not.toEqual([])
+    expect(validateSchema(folders, { reason: "x" })).not.toEqual([])
+    expect(validateSchema(folders, { folders: [], reason: 7 })).not.toEqual([])
+    // The switch answers a report, like the sign-in and the sign-out.
+    expect(method("chooseFolder").output as Schema).toEqual(eventSchema("usage.report"))
+    for (const name of ["choose", "chooseFolder"] as const) expect(validateSchema(method(name).input as Schema, {})).not.toEqual([])
+    expect(validateSchema(method("folders").input as Schema, { names: true })).toEqual([])
+    expect(validateSchema(method("folders").input as Schema, { names: "yes" })).not.toEqual([])
   })
 
   test("method inputs reject arguments and outputs accept the plugin's results", () => {
@@ -257,6 +291,7 @@ describe("YandexAuth contract", () => {
       { stage: "closed", cancelled: true },
       { stage: "browser", timeoutMs: 1 },
       { stage: "account" },
+      { stage: "choose", folders: [{ id: "b1g", cloudId: "yc.c", name: "the folder", cloudName: "the cloud" }, { id: "b1g2", cloudId: "yc.d" }] },
       { stage: "retry", reason: "asked again" },
       { stage: "error", reason: "not completed", timedOut: true },
     ]
@@ -269,7 +304,10 @@ describe("YandexAuth contract", () => {
     // `test/unit/signin-stage.test.ts`); the contract rejects a stage that
     // does not exist, a value of the wrong kind, and the way of signing in
     // that the versions before OAuth wrote into the stage.
-    expect(validateSchema(schema, { stage: "choose" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "open" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "choose", folders: "b1g" })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "choose", folders: [{ id: "b1g" }] })).not.toEqual([])
+    expect(validateSchema(schema, { stage: "choose", folders: [{ id: "b1g", cloudId: "yc.c", name: 7 }] })).not.toEqual([])
     expect(validateSchema(schema, { stage: "browser", timeoutMs: "1" })).not.toEqual([])
     expect(validateSchema(schema, { stage: "closed", cancelled: "yes" })).not.toEqual([])
     expect(validateSchema(schema, { stage: "error", reason: 1, timedOut: true })).not.toEqual([])

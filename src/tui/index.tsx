@@ -1,9 +1,10 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Show } from "solid-js"
 import { COMMAND_GROUP, pluginCommands } from "../commands.js"
-import { DEFAULT_PROVIDER_ID, type DebugReport, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { DEFAULT_PROVIDER_ID, type DebugReport, type FolderList, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
+import { FolderDialog } from "./folder.js"
 import { serverOf } from "./rpc.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
@@ -491,6 +492,34 @@ export default Plugin.define({
       context.ui.dialog.set({ size: "large" })
     }
     /**
+     * Opens the window of `/yc-switch-folder`: the folders of the account
+     * in this window of OpenCode; the choice changes the account in every
+     * window (the server part keeps it with the token). The window has no
+     * state of its own to keep: closed by the user, it changes nothing, and
+     * a switch that is made closes it — after the answer came, so the
+     * closing is not the user's doing and is not told to the server part.
+     */
+    const openFolder = () => {
+      context.ui.dialog.show(
+        () => (
+          <FolderDialog
+            context={context}
+            load={(names, options) => server.call<FolderList>("folders", { names }, options)}
+            switchTo={(folderId, options) => server.call<Report>("chooseFolder", { folderId }, options)}
+            switched={(report) => {
+              context.ui.dialog.clear()
+              context.ui.toast.show({ title: "Yandex AI Studio", message: report.text, variant: report.variant, duration: 10_000 })
+            }}
+          />
+        ),
+        () => {
+          // Closed by the user: the current folder stays.
+        },
+      )
+      // The list is a few lines long; the small window stays where OpenCode puts its dialogs.
+      context.ui.dialog.set({ size: "medium" })
+    }
+    /**
      * Asks the server part for an action of the commands of the server
      * (`/yc-auth`, `/yc-signout`), for the command palette: OpenCode runs
      * such a command inside a session, and the palette is used on the home
@@ -537,7 +566,8 @@ export default Plugin.define({
           run() {
             if (command.run.kind === "window") {
               if (command.run.window === "debug") openDebug()
-              else openUsage()
+              else if (command.run.window === "usage") openUsage()
+              else openFolder()
               return
             }
             void askAction(command.run.method)

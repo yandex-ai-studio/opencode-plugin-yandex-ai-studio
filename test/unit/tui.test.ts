@@ -48,7 +48,7 @@ describe("the interface part of the plugin", () => {
     fake.emit("usage.updated", { planType: "pro", primaryPercent, secondaryPercent: 35, limitReached: false, ...changes })
 
   /** Starts the part again, with the given answers of the server part. */
-  const restart = async (answers: Record<string, () => unknown>, options: { drawDialogs?: boolean; rows?: number } = {}) => {
+  const restart = async (answers: Record<string, (input: never) => unknown>, options: { drawDialogs?: boolean; rows?: number } = {}) => {
     stop()
     fake = fakeTuiContext(options)
     Object.assign(fake.answers, answers)
@@ -61,6 +61,9 @@ describe("the interface part of the plugin", () => {
     fake.screen.models([OTHER_MODEL, OUR_MODEL])
     fake.screen.select(model)
   }
+
+  /** A sentence as it is on the window: the renderer wraps lines, so the spaces may be line breaks. */
+  const wrapped = (sentence: string) => new RegExp(sentence.split(" ").join("\\s+"))
 
   /** Waits until the indicator in the footer shows the text. */
   const footerBecomes = async (expected: string, limitMs = 3_000) => {
@@ -278,6 +281,76 @@ describe("the interface part of the plugin", () => {
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
       expect(asked()).toBe(1)
+    })
+
+    /** Waits until the window that is open has registered its own keys (the list of folders is drawn). */
+    const keysReady = async () => {
+      for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+      expect(fake.commands.some((command) => command.bind === "enter")).toBe(true)
+    }
+
+    test("the account has several folders: the window offers them, the arrow keys move, and enter tells the chosen folder to the server part", async () => {
+      const asked: string[] = []
+      await restart(
+        {
+          choose: (input: { folderId: string }) => {
+            asked.push(input.folderId)
+            return { accepted: true }
+          },
+        },
+        { drawDialogs: true, rows: 16 },
+      )
+      browser()
+      // The names have not come yet: the window offers the ids.
+      fake.emit("auth.stage", {
+        stage: "choose",
+        folders: [
+          { id: "folder-a", cloudId: "cloud-a" },
+          { id: "folder-b", cloudId: "cloud-b" },
+        ],
+      })
+      await keysReady()
+
+      // The first folder is under the cursor; down moves to the second one, and enter chooses it.
+      expect(await fake.press("down")).toBe(true)
+      expect(await fake.press("enter")).toBe(true)
+      expect(asked).toEqual(["folder-b"])
+      // The choice was taken: nothing is said, and the window stays until the stage closes it.
+      expect(fake.toasts).toHaveLength(1)
+      expect(fake.dialogOpen()).toBe(true)
+      const text = (await fake.dialogText()).join("\n")
+      expect(text).toContain("The account has several folders.")
+      expect(text).toMatch(wrapped("The names come from Yandex Cloud when it answers; the ids are always there."))
+      expect(text).toMatch(/❯ folder-b\s+cloud-b/)
+      expect(text).toContain("enter choose")
+
+      // The names came: the stage is written anew, and the window offers them.
+      fake.emit("auth.stage", {
+        stage: "choose",
+        folders: [
+          { id: "folder-a", cloudId: "cloud-a", name: "Folder A", cloudName: "Cloud A" },
+          { id: "folder-b", cloudId: "cloud-b", name: "Folder B", cloudName: "Cloud B" },
+        ],
+      })
+      // The sign-in ends with the chosen folder: the stage closes the window as ever.
+      fake.emit("auth.stage", { stage: "closed" })
+      expect(fake.dialogOpen()).toBe(false)
+    })
+
+    test("a folder the server part does not take is said so", async () => {
+      await restart(
+        { choose: () => ({ accepted: false, reason: "the sign-in is not choosing a folder any more" }) },
+        { drawDialogs: true, rows: 16 },
+      )
+      browser()
+      fake.emit("auth.stage", { stage: "choose", folders: [{ id: "folder-a", cloudId: "cloud-a" }] })
+      await keysReady()
+      await fake.press("enter")
+      expect(fake.toasts.at(-1)).toEqual({
+        title: TITLE,
+        message: "The folder was not taken: the sign-in is not choosing a folder any more.",
+        variant: "error",
+      })
     })
 
     test("the window says that a browser is open for the sign-in to Yandex AI Studio", async () => {
@@ -799,6 +872,7 @@ describe("the interface part of the plugin", () => {
         ["yandex-ai-studio.signout", "Yandex AI Studio: sign out", undefined, undefined],
         ["yandex-ai-studio.debug", "Yandex AI Studio: debug", "yc-debug", true],
         ["yandex-ai-studio.usage", "Yandex AI Studio: usage", "yc-usage", true],
+        ["yandex-ai-studio.switch-folder", "Yandex AI Studio: switch folder", "yc-switch-folder", true],
       ])
       for (const command of fake.commands) expect([command.palette, command.group], command.id).toEqual([true, TITLE])
       // The sign-in says what it does.
@@ -904,6 +978,106 @@ describe("the interface part of the plugin", () => {
       await fake.runCommand("yandex-ai-studio.debug")
       expect(fake.dialogSize()).toBe("xlarge")
       expect(fake.dialogCentered()).toBe(true)
+      fake.closeDialog()
+    })
+
+    test("/yc-switch-folder opens the window of the folders in the window where it was given", async () => {
+      // The folders are asked of the server part at once; the names follow (see `the window of /yc-switch-folder`).
+      await restart({ folders: () => ({ folders: [] }) })
+      await fake.runCommand("yandex-ai-studio.switch-folder")
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.dialogSize()).toBe("medium")
+      expect(fake.dialogCentered()).toBeUndefined()
+      fake.closeDialog()
+      expect(fake.dialogOpen()).toBe(false)
+    })
+
+    describe("the window of /yc-switch-folder", () => {
+      const IDS = [
+        { id: "folder-a", cloudId: "cloud-a", current: true },
+        { id: "folder-b", cloudId: "cloud-b", current: false },
+      ]
+      const NAMED = [
+        { ...IDS[0]!, name: "Folder A", cloudName: "Cloud A" },
+        { ...IDS[1]!, name: "Folder B", cloudName: "Cloud B" },
+      ]
+      /** The answers of the server part for the window, and what it was asked, in order. */
+      const server = (folders: (input: { names?: boolean }) => unknown = (input) => ({ folders: input?.names === true ? NAMED : IDS })) => {
+        const asked: [string, unknown][] = []
+        const report = { text: "Yandex AI Studio now works with the folder folder-b (cloud-b).", variant: "success" }
+        const answers = {
+          folders: (input: { names?: boolean }) => {
+            asked.push(["folders", input])
+            return folders(input)
+          },
+          chooseFolder: (input: { folderId: string }) => {
+            asked.push(["chooseFolder", input])
+            return report
+          },
+        }
+        return { asked, report, answers }
+      }
+
+      test("offers the folders with the one the plugin works with marked; the ids come first and the names follow from Yandex Cloud", async () => {
+        const { report, asked, answers } = server()
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        // The window is open and the names have come: the server part was asked twice.
+        for (let i = 0; i < 200 && asked.length < 2; i++) await Bun.sleep(20)
+        expect(asked).toEqual([
+          ["folders", { names: false }],
+          ["folders", { names: true }],
+        ])
+        await Bun.sleep(50)
+        const text = (await fake.dialogText()).join("\n")
+        expect(text).toContain("Yandex AI Studio: switch folder")
+        expect(text).toMatch(wrapped("Choose the folder Yandex AI Studio works with. The choice holds in every window of OpenCode."))
+        expect(text).toContain("Folder A")
+        expect(text).toContain("Cloud A")
+        expect(text).toContain("(current)")
+        expect(text).toContain("enter switch")
+        expect(report).toBeDefined()
+      })
+
+      test("the arrow keys move and enter switches to the folder under the cursor: the report is shown and the window closes", async () => {
+        const { asked, report, answers } = server()
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+
+        // The first ask brings the ids and the second the names; the cursor is on the first folder.
+        expect(await fake.press("down")).toBe(true)
+        expect(await fake.press("enter")).toBe(true)
+        expect(asked.filter(([method]) => method === "chooseFolder")).toEqual([["chooseFolder", { folderId: "folder-b" }]])
+        expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
+        // The switch is made: the window closes itself, and that is not told to the server part as a closing by the user.
+        expect(fake.dialogOpen()).toBe(false)
+      })
+
+      test("when there is nothing to choose the window says why, and the server part is asked once", async () => {
+        const { asked, answers } = server(() => ({ folders: [], reason: "Sign in to Yandex AI Studio first: run /yc-auth." }))
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        await Bun.sleep(100)
+        const text = (await fake.dialogText()).join("\n")
+        expect(text).toContain("Sign in to Yandex AI Studio first: run /yc-auth.")
+        expect(text).toContain("Close this window to go on.")
+        expect(asked).toEqual([["folders", { names: false }]])
+      })
+
+      test("a switch the server part refuses is said so, and the window stays", async () => {
+        const { asked, answers } = server()
+        answers.chooseFolder = () => {
+          asked.push(["chooseFolder", "again"])
+          throw { type: "rpc.internal", message: "the token manager is busy" }
+        }
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        await fake.press("enter")
+        expect(fake.toasts).toEqual([{ title: TITLE, message: "The folder was not switched: the token manager is busy", variant: "error", duration: 10_000 }])
+        expect(fake.dialogOpen()).toBe(true)
+      })
     })
 
     /**

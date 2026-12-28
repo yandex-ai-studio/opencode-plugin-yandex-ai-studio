@@ -1,4 +1,4 @@
-import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, type DebugReport, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, type DebugReport, type FolderChoice, type SignInStage, type UsageRefresh } from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
 import type { HiddenBecause, ShownBecause, Visibility } from "./visibility.js"
 
@@ -61,6 +61,12 @@ export function signInWindowLines(stage: SignInStage | undefined): readonly Sign
         { text: SIGN_IN_WINDOW.account, tone: "base" },
         { text: SIGN_IN_WINDOW.cancels, tone: "muted" },
       ]
+    case "choose":
+      return [
+        { text: SIGN_IN_WINDOW.choose, tone: "base" },
+        // The window shows the ids until the names come: that is said while some name is missing.
+        ...(stage.folders.some((folder) => folder.name === undefined) ? [{ text: SIGN_IN_WINDOW.names, tone: "muted" as const }] : []),
+      ]
     case "retry":
       return [
         { text: stage.reason, tone: "base" },
@@ -93,7 +99,65 @@ export const SIGN_IN_WINDOW = {
   close: "Close this window to go on. To sign in, run /yc-auth.",
   /** A request for the account failed and is asked again: the reason is above; the window stays open, and closing it cancels the sign-in. */
   retry: "The request is asked again. Closing this window cancels the sign-in.",
+  /** The account has several folders: the window offers them (see `folderLines`) until the user chooses one. */
+  choose: "The account has several folders. Choose the one Yandex AI Studio works with.",
+  /** Shown under the list while a name is missing: the names come later, the ids are always there. */
+  names: "The names come from Yandex Cloud when it answers; the ids are always there.",
+  /** The keys of the list of folders in the window of the sign-in: closing the window is the way to give the sign-in up, as in the other stages. */
+  picks: "↑↓ move · enter choose · esc cancels the sign-in",
 } as const
+
+/**
+ * The texts of the window of `/yc-switch-folder`: the same list of folders
+ * as the window of the sign-in, opened by the command in one window of
+ * OpenCode; the choice holds in every window.
+ */
+export const FOLDER_WINDOW = {
+  title: "Yandex AI Studio: switch folder",
+  lead: "Choose the folder Yandex AI Studio works with. The choice holds in every window of OpenCode.",
+  /** Shown while the server part asks the subscriptions. */
+  loading: "Loading the folders…",
+  /** Shown under the list. */
+  picks: "↑↓ move · enter switch · esc keep the current folder",
+  /** How to go on from a window that offers nothing (there is no sign-in, or the option names the folder). */
+  close: "Close this window to go on.",
+} as const
+
+/** A line of the list of folders: the text and the colour of the theme it has. */
+export interface PickerLine {
+  readonly text: string
+  readonly tone: "base" | "muted" | "selected"
+}
+
+/**
+ * The folders of the account as a window offers them (`src/tui/picker.tsx`
+ * draws them): two lines per folder — the name of the folder and the name
+ * of its cloud, and under them their ids, in the same columns. A name that
+ * did not come stands as its id, and the line of the ids is left out when
+ * no name came at all. The folder under the cursor is marked with `❯`, and
+ * the one the plugin works with now (`current`) is said so.
+ */
+export function folderLines<Folder extends FolderChoice>(
+  folders: readonly Folder[],
+  cursor: number,
+  current: (folder: Folder) => boolean = () => false,
+): readonly PickerLine[] {
+  const named = folders.some((folder) => folder.name !== undefined || folder.cloudName !== undefined)
+  // Both rows of a folder keep the same columns: the left one is as wide as the longest of names and ids.
+  const width = Math.max(0, ...folders.flatMap((folder) => [(folder.name ?? folder.id).length, folder.id.length])) + 2
+  const row = (left: string, right: string) => `${left.padEnd(width)}${right}`
+  return folders.flatMap((folder, index) => {
+    const selected = index === cursor
+    const lines: PickerLine[] = [
+      {
+        text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${current(folder) ? "  (current)" : ""}`,
+        tone: selected ? "selected" : "base",
+      },
+    ]
+    if (named) lines.push({ text: `  ${row(folder.id, folder.cloudId)}`, tone: "muted" })
+    return lines
+  })
+}
 
 /**
  * The column where the text of the messages starts inside a session: the
@@ -243,6 +307,7 @@ const SIGN_IN_WINDOW_STAGE: Record<SignInStageName, { text: string; feedback?: F
   closed: { text: "closed" },
   browser: { text: "open: waiting for the sign-in in the browser" },
   account: { text: "open: the account of the token is being loaded" },
+  choose: { text: "open: a folder of the account is to be chosen" },
   retry: { text: "open: a request for the account is asked again", feedback: "warning" },
   error: { text: "open: the reason of a failure is shown", feedback: "error" },
 }

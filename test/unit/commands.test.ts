@@ -17,7 +17,7 @@ describe("the commands of the plugin", () => {
   })
 
   test("the sign-in and the sign-out are commands; the names keep their prefix `yc-`", () => {
-    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage"])
+    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage", "yc-switch-folder"])
   })
 
   test("the sign-in says that it goes through the browser", () => {
@@ -30,6 +30,7 @@ describe("the commands of the plugin", () => {
       ["yc-signout", { kind: "action", method: "signOut" }],
       ["yc-debug", { kind: "window", window: "debug" }],
       ["yc-usage", { kind: "window", window: "usage" }],
+      ["yc-switch-folder", { kind: "window", window: "folder" }],
     ])
   })
 })
