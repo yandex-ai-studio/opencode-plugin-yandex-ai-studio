@@ -36,11 +36,11 @@ const STORED = "t0ken-stored-0123456789-abcdef"
 
 /**
  * The record of a saved sign-in as this plugin writes it: the token and the
- * account of it — the sign-in ends with both. `way` names the version that
- * wrote the record: none (this version names no way), `"oauth"` (the version
- * that wrote its way into the record) or `"yc"` (the version that signed in
- * through `yc`: its record is not taken). `account` is `null` for a record
- * without the account of the token.
+ * account of it — the sign-in ends with both. `way` names the older
+ * version that wrote the name of its way into the record (`method`, `"yc"`
+ * or `"oauth"`): this version writes none, and a record is taken whatever
+ * it says there. `account` is `null` for a record without the account of
+ * the token.
  */
 const storedState = (
   token = STORED,
@@ -378,15 +378,14 @@ describe("setup()", () => {
     const server = signInServer()
     const context = await start(
       { baseURL: BASE, ...server.options },
-      { [STORAGE_KEY]: storedState(STORED, null, null), "token-account": { token: STORED, account: theAccount(FOLDER) } },
+      { [STORAGE_KEY]: storedState(STORED, null, null) },
     )
     await signedInAndSettled(context)
     expect(settings(context).headers).toEqual({ "OpenAI-Project": FOLDER })
-    // The subscriptions were asked once, with the token of the new sign-in, and the old record of the folder is gone.
+    // The subscriptions were asked once, with the token of the new sign-in.
     expect(studioCalls().filter((c) => c.url.endsWith("/subscriptions")).map((c) => c.headers.authorization)).toEqual([
       `Bearer ${savedToken(context)}`,
     ])
-    expect(context.storage.has("token-account")).toBe(false)
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ account: theAccount(FOLDER) })
     expect((await pluginLog()).info.some((line) => line.includes("has no account of its own and is not taken"))).toBe(true)
   })
@@ -941,19 +940,47 @@ describe("the account of the token", () => {
     })
   }
 
-  test.skipIf(!POSIX)("a record of the version that signed in through `yc` is not taken: the plugin starts without a token and signs in through the browser", async () => {
+  test.skipIf(!POSIX)("a record of the version that signed in through `yc` is taken like any other: the plugin works with its token and signs in for nothing", async () => {
     const server = signInServer()
     const context = await start({ baseURL: BASE, folderId: FOLDER, ...server.options }, { [STORAGE_KEY]: storedState(STORED, "yc") })
-    // The record of that version is still in the storage, and the provider is registered without a token.
-    expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
+    // The provider is registered with the token of that record, and the token is used.
+    expect(context.providerAdds[0].info.settings!.apiKey).toBe(STORED)
+    await settle(context)
+    expect(http.calls.some((call) => call.headers.authorization?.includes(STORED))).toBe(true)
+    expect(context.emitted.filter((e) => e.name.startsWith("auth."))).toEqual([])
+    expect(browserOpens()).toBe(0)
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("when the token of a record of the version that signed in through `yc` ends, the plugin signs in through the browser, as for any account without a refresh token", async () => {
+    const server = signInServer()
+    // The token of that version has ended, and no refresh token was ever saved: the sign-in needs the browser.
+    const context = await start({ baseURL: BASE, folderId: FOLDER, ...server.options }, { [STORAGE_KEY]: { ...storedState(STORED, "yc"), expiresAt: Date.now() - 1 } })
     await signedInAndSettled(context)
 
-    // Nothing was asked with the token of that record, and the log says once why it was not taken.
-    expect(http.calls.some((call) => call.headers.authorization?.includes(STORED))).toBe(false)
-    const log = await pluginLog()
-    expect(log.info.filter((line) => line.includes("made by the version that signed in through yc"))).toHaveLength(1)
+    expect(browserOpens()).toBe(1)
+    expect(savedToken(context)).not.toBe(STORED)
     // The record of the new sign-in names no way.
     expect(context.storage.get(STORAGE_KEY)).not.toHaveProperty("method")
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("the marks that the version that signed in through `yc` left before the start are of no consequence: the token works, and the count of browser sign-ins of another process is dropped", async () => {
+    const context = await start(
+      { baseURL: BASE, folderId: FOLDER },
+      {
+        [STORAGE_KEY]: storedState(),
+        "signed-out": { at: Date.now() - 60_000, method: "yc" },
+        "failed-sign-in": { at: Date.now() - 60_000, browser: true, browserSignIns: 3, pid: process.pid + 1, method: "yc" },
+      },
+    )
+    await settle(context)
+    // A sign-out made before this window started is not its sign-out.
+    expect(settings(context).apiKey).toBe(STORED)
+    expect(await context.handlers.status(undefined as never)).toMatchObject({ state: "valid" })
+    // The count belongs to a process that is over: it is removed at the start, and nothing is counted.
+    expect(context.storage.has("failed-sign-in")).toBe(false)
+    expect(((await context.handlers.debug(undefined as never)) as DebugReport).token.browserSignIns).toBe(0)
     expect(context.contractViolations).toEqual([])
   })
 
@@ -1794,9 +1821,9 @@ describe("the debug method", () => {
     // Another window of OpenCode opened the browser twice, and nobody signed in.
     context.storage.set("failed-sign-in", { at: Date.now(), browser: true, browserSignIns: 2 })
     expect(await count()).toBe(2)
-    // The count of the version that signed in through `yc` is not the count of this plugin.
+    // A record of the versions that named their way in it is read like any other: the way is not looked at.
     context.storage.set("failed-sign-in", { at: Date.now(), browser: true, browserSignIns: 3, method: "yc" })
-    expect(await count()).toBe(0)
+    expect(await count()).toBe(3)
     expect(context.contractViolations).toEqual([])
   })
 })

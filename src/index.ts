@@ -87,8 +87,6 @@ const NO_FOLDER = "The account has no subscription with a folder: the models wil
 const NO_FOLDER_ADVICE = "Set folderId in the plugin options, or sign in with another account (the /yc-auth command)."
 
 const STORAGE_KEY = "iam-token"
-/** What the previous version kept apart from the token: what the subscriptions answered. Nothing reads it any more; it is removed at the start. */
-const OLD_ACCOUNT_KEY = "token-account"
 /**
  * The marks that the windows of OpenCode leave each other, in ms. A window
  * takes a mark into account only when it was running at the time: one that
@@ -112,16 +110,6 @@ const FAILED_SIGN_IN_KEY = "failed-sign-in"
 const SIGN_IN_WINDOW_KEY = "sign-in-window"
 type Mark = { at: number }
 type FailedSignInMark = Mark & { browser: boolean; cancelled?: boolean; browserSignIns?: number; step?: "account"; pid?: number }
-/**
- * A record of the storage as the version that signed in through `yc` may
- * have left it: that version named its way in the record (`method`). This
- * version writes no way, and what that one left is not taken — the account
- * of the token decides the folder, the models and the quota, and they
- * must not be mixed with a sign-in of another way.
- */
-type StoredWay = { method?: string }
-/** The record when it is this sign-in's; the one made by the version that signed in through `yc` is not taken. */
-const notOfYc = <T extends StoredWay>(record: T | undefined): T | undefined => (record?.method === "yc" ? undefined : record)
 
 /**
  * The name of every option the plugin reads. The window of `/yc-debug` uses
@@ -280,8 +268,6 @@ export default Plugin.define({
     // another process belongs to a start that is over.
     const failedSignIn = (await ctx.storage.get(FAILED_SIGN_IN_KEY)) as FailedSignInMark | undefined
     if (failedSignIn !== undefined && failedSignIn.pid !== process.pid) await ctx.storage.remove(FAILED_SIGN_IN_KEY)
-    // The previous version kept what the subscriptions answered apart from the token; it is part of the record of the token now.
-    await ctx.storage.remove(OLD_ACCOUNT_KEY).catch(() => {})
     const providerID = Provider.ID.make(providerIdOf(o))
     const baseURL = o.baseURL ?? DEFAULT_BASE_URL
     const refreshIntervalMs = o.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS
@@ -543,20 +529,17 @@ export default Plugin.define({
      * the one of the manager (`held()`), which reads the storage at every
      * attempt and at every `sync()`.
      */
-    const usable = (saved: (TokenState & StoredWay) | undefined): TokenState | undefined => {
-      const state: TokenState | undefined = notOfYc(saved)
-      if (state === undefined) return undefined
-      if (state.account === undefined && accountNeeded) {
+    const usable = (saved: TokenState | undefined): TokenState | undefined => {
+      if (saved === undefined) return undefined
+      if (saved.account === undefined && accountNeeded) {
         log.info("the saved token has no account of its own and is not taken: the sign-in is made anew")
         return undefined
       }
-      return state
+      return saved
     }
-    const savedToken = (await ctx.storage.get(STORAGE_KEY)) as (TokenState & StoredWay) | undefined
-    if (savedToken?.method === "yc") log.info("the saved token was made by the version that signed in through yc, and is not taken")
-    const stored = usable(savedToken)
+    const stored = usable((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)
     /** The record of the token as the storage holds it now. */
-    const readStored = async () => usable((await ctx.storage.get(STORAGE_KEY)) as (TokenState & StoredWay) | undefined)
+    const readStored = async () => usable((await ctx.storage.get(STORAGE_KEY)) as TokenState | undefined)
     /**
      * Tells the other copies of the plugin that the shared sign-in changed;
      * each of them reads the storage by itself. The copies that did not get
@@ -573,13 +556,11 @@ export default Plugin.define({
      * browser sign-ins.
      */
     const readMarks = async () => {
-      const [savedOut, savedFailed, window] = await Promise.all([
-        ctx.storage.get(SIGN_OUT_KEY) as Promise<(Mark & StoredWay) | undefined>,
-        ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<(FailedSignInMark & StoredWay) | undefined>,
+      const [signedOut, own, window] = await Promise.all([
+        ctx.storage.get(SIGN_OUT_KEY) as Promise<Mark | undefined>,
+        ctx.storage.get(FAILED_SIGN_IN_KEY) as Promise<FailedSignInMark | undefined>,
         ctx.storage.get(SIGN_IN_WINDOW_KEY),
       ])
-      const signedOut = notOfYc(savedOut)
-      const own = notOfYc(savedFailed)
       // The stage of the window of the sign-in, for the copy whose browser is open for it.
       const stage = readSignInStage(window)
       return {
@@ -638,7 +619,7 @@ export default Plugin.define({
         attemptFailed: async (browser, cancelled, step) => {
           // The count is read and written in one place: the caller holds the
           // refresh lock, so no other copy writes the record meanwhile.
-          const own = notOfYc((await ctx.storage.get(FAILED_SIGN_IN_KEY)) as (FailedSignInMark & StoredWay) | undefined)
+          const own = (await ctx.storage.get(FAILED_SIGN_IN_KEY)) as FailedSignInMark | undefined
           const browserSignIns = (own?.browserSignIns ?? 0) + (browser ? 1 : 0)
           await ctx.storage.set(FAILED_SIGN_IN_KEY, {
             at: Date.now(),

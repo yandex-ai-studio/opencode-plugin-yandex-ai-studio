@@ -144,15 +144,14 @@ export function sameSignInStage(a: SignInStage | StoredSignInStage | undefined, 
 }
 
 /**
- * The stage as the storage holds it; `undefined` when there is none, when
- * it was written by the version that signed in through `yc` (its `method`
- * names that way: the window it speaks of is not this sign-in's), or when
- * the record is damaged.
+ * The stage as the storage holds it; `undefined` when there is none or
+ * when the record is damaged. Older versions wrote the name of their way
+ * into the record (`method`); it is not looked at.
  */
 export function readSignInStage(value: unknown): StoredSignInStage | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const record = value as Record<string, unknown>
-  if ((record.method !== undefined && record.method !== "oauth") || typeof record.at !== "number") return undefined
+  if (typeof record.at !== "number") return undefined
   const at = record.at
   switch (record.stage) {
     case "closed":

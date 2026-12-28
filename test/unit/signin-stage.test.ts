@@ -136,11 +136,10 @@ describe("the stage of the window of the sign-in", () => {
     })
 
     test("the record of the versions that named the way of signing in", () => {
-      // The version that signed in through OAuth wrote its name: the stage is taken.
+      // Older versions wrote the name of their way into the record; it is not looked at, and the stage is taken.
       expect(readSignInStage({ stage: "browser", method: "oauth", timeoutMs: 5, at: 1 })).toEqual({ stage: "browser", timeoutMs: 5, at: 1 })
-      // The version that signed in through `yc` wrote another one: its window speaks of a sign-in that is not this one.
-      expect(readSignInStage({ stage: "browser", method: "yc", timeoutMs: 5, at: 1 })).toBeUndefined()
-      expect(readSignInStage({ stage: "closed", method: "yc", at: 1 })).toBeUndefined()
+      expect(readSignInStage({ stage: "browser", method: "yc", timeoutMs: 5, at: 1 })).toEqual({ stage: "browser", timeoutMs: 5, at: 1 })
+      expect(readSignInStage({ stage: "closed", method: "yc", at: 1 })).toEqual({ stage: "closed", at: 1 })
     })
 
     test("a damaged record is no stage", () => {
