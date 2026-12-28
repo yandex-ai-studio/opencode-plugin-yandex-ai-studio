@@ -21,6 +21,10 @@ import { INSET } from "./window.js"
  * sign-in, or the option `folderId` names the folder — the window says why
  * and stays until the user closes it. Closing the window without choosing
  * changes nothing.
+ *
+ * The window takes the wide dialog of OpenCode (`large`): the list has two
+ * columns and the mark of the current folder, and its lines are cut to the
+ * width of the window rather than wrapped.
  */
 export function FolderDialog(props: {
   context: Plugin.Context
@@ -90,7 +94,7 @@ export function FolderDialog(props: {
         <text fg={theme().text.muted}>{FOLDER_WINDOW.close}</text>
       </Show>
       <Show when={folders().length > 0}>
-        <FolderPicker context={props.context} folders={folders} current={(folder) => folder.current} pick={pick} />
+        <FolderPicker context={props.context} folders={folders} current={(folder) => folder.current} pick={pick} size="large" />
         <text fg={theme().text.muted}>{FOLDER_WINDOW.picks}</text>
       </Show>
       <Show when={reason() === undefined && folders().length === 0}>

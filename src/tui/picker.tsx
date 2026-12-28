@@ -1,9 +1,10 @@
 import { TextAttributes } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
-import { For, createMemo, createSignal } from "solid-js"
+import { For, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
 import type { FolderChoice } from "../rpc.js"
 import { folderLines } from "./text.js"
+import { windowColumns, type WindowSize } from "./window.js"
 
 /**
  * The list of the folders of the account, for the window of the sign-in
@@ -15,6 +16,10 @@ import { folderLines } from "./text.js"
  * cursor stays on the folder it is on. Every window of OpenCode has a
  * cursor of its own: the list is the same everywhere.
  *
+ * The lines are cut to the width of the window (`size`, the size of the
+ * dialog of OpenCode), so that a long name does not wrap a line; the window
+ * follows a resize of the terminal.
+ *
  * What the choice does is the caller's: the window of the sign-in asks the
  * server part to take the folder for the sign-in that waits for it, the
  * window of `/yc-switch-folder` asks for the switch.
@@ -25,11 +30,21 @@ export function FolderPicker<Folder extends FolderChoice>(props: {
   /** Whether a folder is the one the plugin works with now; the window of the sign-in says that of none. */
   current?: (folder: Folder) => boolean
   pick: (folderId: string) => void
+  /** The size of the dialog of OpenCode the window is shown in. */
+  size: WindowSize
 }) {
   const [cursor, setCursor] = createSignal(0)
   const last = () => Math.max(0, props.folders().length - 1)
   // The cursor is kept on the list as it is now: a list that grew or shrank never leaves it past the end.
   const index = createMemo(() => Math.min(cursor(), last()))
+  // The window follows a resize of the terminal: the lines are cut to its width.
+  const renderer = props.context.renderer
+  const [columns, setColumns] = createSignal(renderer.width)
+  const resized = () => setColumns(renderer.width)
+  renderer.on("resize", resized)
+  onCleanup(() => {
+    renderer.off("resize", resized)
+  })
   const key = "yandex-ai-studio.folder-picker"
   props.context.keymap.layer(() => ({
     mode: "modal",
@@ -49,7 +64,7 @@ export function FolderPicker<Folder extends FolderChoice>(props: {
       },
     ],
   }))
-  const lines = createMemo(() => folderLines(props.folders(), index(), props.current))
+  const lines = createMemo(() => folderLines(props.folders(), index(), props.current, windowColumns(props.size, columns())))
 
   // The theme is read on every render, so the colours follow the current one.
   const colour = (tone: "base" | "muted" | "selected") =>

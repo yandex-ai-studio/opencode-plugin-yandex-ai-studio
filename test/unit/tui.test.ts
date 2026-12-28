@@ -48,7 +48,7 @@ describe("the interface part of the plugin", () => {
     fake.emit("usage.updated", { planType: "pro", primaryPercent, secondaryPercent: 35, limitReached: false, ...changes })
 
   /** Starts the part again, with the given answers of the server part. */
-  const restart = async (answers: Record<string, (input: never) => unknown>, options: { drawDialogs?: boolean; rows?: number } = {}) => {
+  const restart = async (answers: Record<string, (input: never) => unknown>, options: { drawDialogs?: boolean; rows?: number; width?: number } = {}) => {
     stop()
     fake = fakeTuiContext(options)
     Object.assign(fake.answers, answers)
@@ -301,6 +301,8 @@ describe("the interface part of the plugin", () => {
         { drawDialogs: true, rows: 16 },
       )
       browser()
+      // The texts of the sign-in fit the small dialog; the list of folders needs the wide one.
+      expect(fake.dialogSize()).toBe("medium")
       // The names have not come yet: the window offers the ids.
       fake.emit("auth.stage", {
         stage: "choose",
@@ -309,6 +311,7 @@ describe("the interface part of the plugin", () => {
           { id: "folder-b", cloudId: "cloud-b" },
         ],
       })
+      expect(fake.dialogSize()).toBe("large")
       await keysReady()
 
       // The first folder is under the cursor; down moves to the second one, and enter chooses it.
@@ -986,7 +989,7 @@ describe("the interface part of the plugin", () => {
       await restart({ folders: () => ({ folders: [] }) })
       await fake.runCommand("yandex-ai-studio.switch-folder")
       expect(fake.dialogOpen()).toBe(true)
-      expect(fake.dialogSize()).toBe("medium")
+      expect(fake.dialogSize()).toBe("large")
       expect(fake.dialogCentered()).toBeUndefined()
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
@@ -1037,6 +1040,22 @@ describe("the interface part of the plugin", () => {
         expect(text).toContain("(current)")
         expect(text).toContain("enter switch")
         expect(report).toBeDefined()
+      })
+
+      test("a long name is cut to the width of the window, so that the mark of the current folder stays on its line", async () => {
+        const NAME = "a-very-long-name-of-a-folder-of-the-account"
+        const CLOUD = "a-very-long-name-of-a-cloud-of-the-account"
+        const { answers } = server(() => ({ folders: [{ ...IDS[0]!, name: NAME, cloudName: CLOUD }, IDS[1]!] }))
+        await restart(answers, { drawDialogs: true, rows: 16, width: 140 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        // The window takes the wide dialog: 88 columns less the inset of the window, 3 on each side, so the row is 82 columns long
+        // and `(current)` stays on it: the name and the name of the cloud lose their middle instead.
+        expect(fake.dialogSize()).toBe("large")
+        const text = await fake.dialogText()
+        const row = text.find((line) => line.includes("(current)"))
+        expect(row).toBe("❯ a-very-long-name-o…der-of-the-account  a-very-long-nam…of-the-account  (current)")
+        expect(row?.length).toBe(82)
       })
 
       test("the arrow keys move and enter switches to the folder under the cursor: the report is shown and the window closes", async () => {

@@ -154,8 +154,10 @@ const theme = {
  * @param rows the rows of the terminal the windows are drawn on; 12 by
  *   default, which is enough for the window of the sign-in, and a window as
  *   long as `/yc-debug` needs more
+ * @param width the columns of the terminal; 140 by default. The windows cut
+ *   their lines to the width of their dialog, which follows it
  */
-export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number } = {}): FakeTuiContext {
+export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; width?: number } = {}): FakeTuiContext {
   const rows = options.rows ?? 12
   const toasts: ToastShown[] = []
   const notifications: NotificationShown[] = []
@@ -213,7 +215,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
   const ctx = {
     theme,
     // The renderer of the test: the windows listen to it for a change of size, which never comes here.
-    renderer: { height: rows, on: () => () => {}, off: () => {} },
+    renderer: { height: rows, width: options.width ?? 140, on: () => () => {}, off: () => {} },
     options: pluginOptions,
     location: { directory: "/project" },
     attention: {
@@ -250,7 +252,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number }
           if (dialog !== undefined) shut()
           dialog = { onClose }
           if (options.drawDialogs) {
-            dialog.drawn = testRender(() => render() as never, { width: 80, height: rows }).then((renderer) => {
+            dialog.drawn = testRender(() => render() as never, { width: options.width ?? 140, height: rows }).then((renderer) => {
               // The window may have been closed before the renderer was ready.
               if (dialog?.onClose !== onClose) void renderer.dispose()
               return renderer

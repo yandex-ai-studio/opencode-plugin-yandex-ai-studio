@@ -18,6 +18,20 @@ export const FRAME_ROWS = 6
 /** Free rows above the window and the same below it: the window does not touch the edges of the screen. */
 export const EDGE_ROWS = 1
 
+/** The widths of the dialogs of OpenCode by their size, in columns (`dialogWidth` in `packages/tui/src/ui/dialog.tsx` of OpenCode 2.5.1). */
+const DIALOG_WIDTH = { medium: 60, large: 88, xlarge: 116 } as const
+export type WindowSize = keyof typeof DIALOG_WIDTH
+
+/**
+ * The columns a window of the plugin has for its content in the dialog of
+ * OpenCode of the size: the dialog is as wide as `DIALOG_WIDTH` says, or as
+ * wide as the terminal less its two edges when that is narrower, and the
+ * window keeps `INSET` columns free on each side.
+ */
+export function windowColumns(size: WindowSize, columns: number): number {
+  return Math.max(1, Math.min(DIALOG_WIDTH[size], columns - 2) - 2 * INSET)
+}
+
 /**
  * How many rows the body of the window may take on a screen `rows` rows high:
  * all the screen that is left around the frame of the window and around the

@@ -117,6 +117,11 @@ export default Plugin.define({
       shown = false
       context.ui.dialog.clear()
     }
+    /**
+     * The size of the window for a stage: the list of folders needs the wide
+     * dialog, the texts fit the small one.
+     */
+    const windowSize = (stage: SignInStage | undefined): "medium" | "large" => (stage?.stage === "choose" ? "large" : "medium")
     const showWindow = () => {
       if (shown) return
       shown = true
@@ -139,7 +144,6 @@ export default Plugin.define({
           void closeWindow()
         },
       )
-      context.ui.dialog.set({ size: "medium" })
     }
     /** The user closed the window in this window of OpenCode. */
     const closeWindow = () =>
@@ -148,8 +152,11 @@ export default Plugin.define({
       })
     const applyStage = (next: SignInStage) => {
       setStage(next)
-      if (windowOpen(next)) showWindow()
-      else hideWindow()
+      if (windowOpen(next)) {
+        showWindow()
+        // The window open already takes the size of the stage that came: the list of folders needs the wide dialog.
+        context.ui.dialog.set({ size: windowSize(next) })
+      } else hideWindow()
     }
     /**
      * The stage as the server part keeps it now. Asked at the start, and
@@ -516,8 +523,8 @@ export default Plugin.define({
           // Closed by the user: the current folder stays.
         },
       )
-      // The list is a few lines long; the small window stays where OpenCode puts its dialogs.
-      context.ui.dialog.set({ size: "medium" })
+      // The list has two columns and the mark of the current folder, so the window takes the wide dialog; it stays where OpenCode puts its dialogs.
+      context.ui.dialog.set({ size: "large" })
     }
     /**
      * Asks the server part for an action of the commands of the server

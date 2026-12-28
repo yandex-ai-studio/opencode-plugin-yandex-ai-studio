@@ -129,6 +129,26 @@ export interface PickerLine {
   readonly tone: "base" | "muted" | "selected"
 }
 
+/** The mark of a row of the list (`❯ ` or two spaces) and the gap between the two columns: two columns each. */
+const ROW_INSET = 2
+const COLUMN_GAP = 2
+/** Said after the folder the plugin works with now. */
+const CURRENT = "  (current)"
+
+/**
+ * The text as short as `max` characters: a longer one loses its middle and
+ * says so with `…`, so that both its beginning and its end stay readable. The
+ * cut never splits a character that takes two code units (an emoji, say).
+ */
+export function shorten(text: string, max: number): string {
+  const chars = Array.from(text)
+  if (chars.length <= max) return text
+  if (max <= 1) return chars.slice(0, Math.max(0, max)).join("")
+  const head = Math.ceil((max - 1) / 2)
+  const tail = Math.floor((max - 1) / 2)
+  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`
+}
+
 /**
  * The folders of the account as a window offers them (`src/tui/picker.tsx`
  * draws them): two lines per folder — the name of the folder and the name
@@ -136,21 +156,50 @@ export interface PickerLine {
  * did not come stands as its id, and the line of the ids is left out when
  * no name came at all. The folder under the cursor is marked with `❯`, and
  * the one the plugin works with now (`current`) is said so.
+ *
+ * Every line is at most `width` columns, when the width is known: a line
+ * that would be longer loses the middle of its names (`shorten`), the name
+ * of the cloud first, and both columns keep their width for every row. The
+ * ids are shortened the same way, which they meet only on a narrow terminal,
+ * for they are short.
  */
 export function folderLines<Folder extends FolderChoice>(
   folders: readonly Folder[],
   cursor: number,
   current: (folder: Folder) => boolean = () => false,
+  width?: number,
 ): readonly PickerLine[] {
   const named = folders.some((folder) => folder.name !== undefined || folder.cloudName !== undefined)
-  // Both rows of a folder keep the same columns: the left one is as wide as the longest of names and ids.
-  const width = Math.max(0, ...folders.flatMap((folder) => [(folder.name ?? folder.id).length, folder.id.length])) + 2
-  const row = (left: string, right: string) => `${left.padEnd(width)}${right}`
+  // The two cells of every row of a folder: the name of the folder and of its cloud, and under them their ids.
+  const cells = folders.flatMap((folder) => [
+    [folder.name ?? folder.id, folder.cloudName ?? folder.cloudId],
+    ...(named ? [[folder.id, folder.cloudId] as const] : []),
+  ])
+  const longest = (side: 0 | 1) => Math.max(0, ...cells.map((cell) => cell[side]!.length))
+  // Both columns keep their width for every row, so that the rows stay alike.
+  let left = longest(0)
+  let right = longest(1)
+  if (width !== undefined) {
+    // What the two columns may take together: the width less the mark, the gap and, when a folder is the current one, the words that say so.
+    const room = width - ROW_INSET - COLUMN_GAP - (folders.some(current) ? CURRENT.length : 0)
+    if (left + right > room) {
+      // The share of the clouds: less than half of the room.
+      const share = Math.floor((room * 45) / 100)
+      // The names keep their width as long as the clouds fit beside them.
+      if (room - left >= share) right = Math.min(right, room - left)
+      else {
+        // The names leave the clouds less than their share: the clouds keep the share, and the names take the rest.
+        right = Math.min(right, share)
+        left = Math.max(1, Math.min(left, room - right))
+      }
+    }
+  }
+  const row = (name: string, cloud: string) => `${shorten(name, left).padEnd(left)}${" ".repeat(COLUMN_GAP)}${shorten(cloud, right)}`
   return folders.flatMap((folder, index) => {
     const selected = index === cursor
     const lines: PickerLine[] = [
       {
-        text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${current(folder) ? "  (current)" : ""}`,
+        text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${current(folder) ? CURRENT : ""}`,
         tone: selected ? "selected" : "base",
       },
     ]

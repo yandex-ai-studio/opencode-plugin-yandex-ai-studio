@@ -64,7 +64,7 @@ export function SignInWindow(props: { context: Plugin.Context; stage: Accessor<S
       </box>
       <For each={signInWindowLines(props.stage())}>{(line) => <text fg={colour(line.tone)}>{line.text}</text>}</For>
       <Show when={props.stage()?.stage === "choose"}>
-        <FolderPicker context={props.context} folders={() => (props.stage() as { folders: readonly FolderChoice[] }).folders} pick={chosen} />
+        <FolderPicker context={props.context} folders={() => (props.stage() as { folders: readonly FolderChoice[] }).folders} pick={chosen} size="large" />
         <text fg={theme().text.muted}>{SIGN_IN_WINDOW.picks}</text>
       </Show>
     </box>

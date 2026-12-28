@@ -27,6 +27,12 @@ const ONE_FOLDER = { subscriptions: [TWO_FOLDERS.subscriptions[0]!] }
 const secondFolder = {
   [`/resource-manager/v1/folders/${SECOND}`]: () => Response.json({ id: SECOND, name: SECOND_NAME, cloud_id: CLOUD, status: "ACTIVE" }),
 }
+/** A name of a folder longer than the column of the names in the window: the window cuts it to its width. */
+const LONG_NAME = "the-name-of-the-folder-is-so-long-that-the-window-of-the-list-cuts-it"
+/** The fixtures name the first folder shortly; this answer names it longly. */
+const longFirstName = {
+  [`/resource-manager/v1/folders/${FOLDER}`]: () => Response.json({ id: FOLDER, name: LONG_NAME, cloud_id: CLOUD, status: "ACTIVE" }),
+}
 
 describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
   const fx = fixture()
@@ -112,6 +118,35 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     expect(debugFolder(debug)).toMatch(new RegExp(`Folder\\s+${SECOND}\\b`))
     screen.write("\x1b")
     await gone(screen, "Yandex AI Studio: debug", 30_000)
+  }, TEST_TIMEOUT)
+
+  test("a name too long for the window is cut, and the mark of the current folder stays on the line of its folder", async () => {
+    // The folder the plugin works with is named longer than the column of the names.
+    const screen = await fx.openTui(undefined, { folderId: null }, {}, {}, {
+      ...secondFolder,
+      ...longFirstName,
+      "/v1/subscriptions": (() => {
+        let asked = 0
+        return () => Response.json(asked++ === 0 ? ONE_FOLDER : TWO_FOLDERS)
+      })(),
+    })
+    await screen.waitFor("YC[", 120_000)
+
+    await screen.runCommand("/yc-switch-folder", SWITCH_FOLDER_DESCRIPTION)
+    // The names follow the ids: the long one arrives cut.
+    await screen.waitFor(SWITCH_FOLDER_TITLE, 60_000)
+    await screen.waitFor(/❯ the-name-of-the-folder-is…/, 30_000)
+    const lines = screen.lines()
+    const at = lines.findIndex((line) => line.includes("(current)"))
+    expect(at).toBeGreaterThan(-1)
+    // The row is one line of the screen, no wider than the window of the list (82 columns): the name lost its middle, and the mark
+    // did not wrap onto the next line. The screen goes on past the dialog, so the row is read from its mark to the mark of the current folder.
+    const row = lines[at]!
+    const end = row.indexOf("(current)") + "(current)".length
+    expect(row.slice(0, end)).toMatch(/^\s*❯ the-name-of-the-folder-is….*  \(current\)$/)
+    expect(row.slice(row.indexOf("❯"), end).length, row).toBeLessThanOrEqual(82)
+    // The line under the row is the line of the ids.
+    expect(lines[at + 1]).toMatch(new RegExp(`^\\s*${FOLDER}\\s+${CLOUD}(\\s|$)`))
   }, TEST_TIMEOUT)
 
   test("closing the window of /yc-switch-folder without choosing changes nothing", async () => {

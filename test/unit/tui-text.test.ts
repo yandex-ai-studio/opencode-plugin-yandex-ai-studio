@@ -19,9 +19,11 @@ import {
   limitReachedMessage,
   resetText,
   scrollHint,
+  shorten,
   usageLines,
   usageText,
 } from "../../src/tui/text.js"
+import { windowColumns } from "../../src/tui/window.js"
 
 const usage = (primaryPercent: number, secondaryPercent = 0) => ({ primaryPercent, secondaryPercent })
 
@@ -159,6 +161,61 @@ describe("the list of folders", () => {
     expect(FOLDER_WINDOW.title).toBe("Yandex AI Studio: switch folder")
     expect(FOLDER_WINDOW.lead).toContain("every window of OpenCode")
     expect(FOLDER_WINDOW.picks).toBe("↑↓ move · enter switch · esc keep the current folder")
+  })
+
+  test("a name loses its middle when it is too long, and says so", () => {
+    expect(shorten("abcdefghij", 10)).toBe("abcdefghij")
+    expect(shorten("abcdefghij", 9)).toBe("abcd…ghij")
+    expect(shorten("abcdefghij", 8)).toBe("abcd…hij")
+    expect(shorten("abc", 1)).toBe("a")
+    expect(shorten("abc", 0)).toBe("")
+    // A character of two code units is not split by the cut.
+    expect(shorten("a😀bcdefghij", 5)).toBe("a😀…ij")
+  })
+
+  test("the columns a window has for its content: the width of the dialog less the inset of the window, and never wider than the terminal", () => {
+    expect(windowColumns("medium", 140)).toBe(54)
+    expect(windowColumns("large", 140)).toBe(82)
+    expect(windowColumns("xlarge", 140)).toBe(110)
+    // A terminal narrower than the dialog: the dialog leaves one column free at each edge.
+    expect(windowColumns("large", 70)).toBe(62)
+    expect(windowColumns("large", 20)).toBe(12)
+  })
+
+  test("a line is cut to the width of the window: the names lose their middle, the column of the clouds first, and the ids stay whole", () => {
+    const NAME = "a-very-long-name-of-a-folder-of-the-account"
+    const CLOUD = "a-very-long-name-of-a-cloud-of-the-account"
+    const LONG = { id: "b1gfolder000000003", cloudId: "yc.cloud-c", name: NAME, cloudName: CLOUD }
+    const width = windowColumns("large", 140)
+    const lines = folderLines([LONG, ...NAMED], 0, (folder) => folder.id === LONG.id, width)
+    // Every line fits the width of the window: none is wrapped.
+    for (const line of lines) expect(line.text.length).toBeLessThanOrEqual(width)
+    // The longest row is the current one: the mark, the two columns and the words that say it is current.
+    expect(lines[0]?.text).toBe(`❯ ${shorten(NAME, 37).padEnd(37)}  ${shorten(CLOUD, 30)}  (current)`)
+    // The cloud gives way first — less than half of the room — and the name takes the rest.
+    expect(shorten(CLOUD, 30)).toContain("…")
+    expect(shorten(CLOUD, 30).startsWith("a-very-long-nam")).toBe(true)
+    expect(shorten(CLOUD, 30).endsWith("the-account")).toBe(true)
+    // The ids are short: they are not cut, and both rows of a folder keep the same columns.
+    expect(lines[1]?.text).toBe(`  ${"b1gfolder000000003".padEnd(37)}  yc.cloud-c`)
+    expect(lines[1]?.text.indexOf("yc.cloud-c")).toBe(lines[0]?.text.indexOf(shorten(CLOUD, 30)))
+    // The other folders are not the current one: their names are cut the same way, so the columns stay alike.
+    expect(lines[2]?.text).toBe(`  ${"Folder A".padEnd(37)}  Cloud A`)
+  })
+
+  test("when the names are short, the clouds take all the room that is left", () => {
+    const CLOUD = "a-very-long-name-of-a-cloud-of-the-account"
+    const width = windowColumns("medium", 140)
+    const lines = folderLines([{ ...NAMED[0]!, cloudName: CLOUD }, NAMED[1]!], 0, undefined, width)
+    for (const line of lines) expect(line.text.length).toBeLessThanOrEqual(width)
+    // 54 columns: the mark (2), the names (18, as wide as the ids), the gap (2) and the clouds take the other 32.
+    expect(lines[0]?.text).toBe(`❯ ${"Folder A".padEnd(18)}  ${shorten(CLOUD, 32)}`)
+    expect(lines[0]?.text.length).toBe(width)
+  })
+
+  test("without a width the lines are as long as the names: nothing is cut", () => {
+    const NAME = "a-very-long-name-of-a-folder-of-the-account-of-the-user"
+    expect(folderLines([{ ...NAMED[0]!, name: NAME }], 0)[0]?.text).toBe(`❯ ${NAME}  Cloud A`)
   })
 })
 
