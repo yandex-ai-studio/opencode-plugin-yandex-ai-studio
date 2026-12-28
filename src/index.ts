@@ -395,8 +395,23 @@ export default Plugin.define({
           log.warn("the window of the sign-in left open by a sign-in that is over was not closed", { error: err.message })
           return false
         }))
+    /**
+     * Ends once `setup` has declared everything the methods need. A method
+     * may be called as soon as the domain is registered, while `setup` still
+     * runs, and a method called before what it needs is declared falls (seen
+     * live on 28 December 2026: the window of `/yc-usage`, opened right after
+     * OpenCode loaded the copy of the plugin anew, got `Cannot access
+     * 'refreshUsage' before initialization`; the answer was 500 `RPC call
+     * failed`, and the interface part does not ask again after an answer of a
+     * method). So every method waits for it first.
+     */
+    let endSetup = () => {}
+    const setupOver = new Promise<void>((resolve) => {
+      endSetup = resolve
+    })
     const rpc = await ctx.rpc.register(YandexAuth, {
       status: async () => {
+        await setupOver
         await pendingCheck
         const s = manager.status()
         // The id of the provider goes with the state: the interface part is not told the options of the plugin.
@@ -404,6 +419,7 @@ export default Plugin.define({
       },
       /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. A window left open by a sign-in that is over is closed first. */
       stage: async () => {
+        await setupOver
         await closeAbandonedWindow()
         return withoutTime(await readStage())
       },
@@ -413,7 +429,10 @@ export default Plugin.define({
        * whose browser is open for the sign-in learns of it and cancels the
        * sign-in: the method may be answered by any copy of the plugin.
        */
-      close: async () => applyStep({ kind: "closed" }),
+      close: async () => {
+        await setupOver
+        return applyStep({ kind: "closed" })
+      },
       /**
        * The actions of the commands of the server (`/yc-auth`, `/yc-signout`)
        * for the command palette of the terminal: the interface part asks for
@@ -421,11 +440,21 @@ export default Plugin.define({
        * command, for the window that asked. The events of the attempt reach
        * every window alike.
        */
-      signIn: () => signInNow((text) => void report(text, "info")),
-      signOut: () => signOutNow(),
-      usage: async () => usage.snapshot ?? null,
+      signIn: async () => {
+        await setupOver
+        return signInNow((text) => void report(text, "info"))
+      },
+      signOut: async () => {
+        await setupOver
+        return signOutNow()
+      },
+      usage: async () => {
+        await setupOver
+        return usage.snapshot ?? null
+      },
       /** Asks the API for the quota right now, for the window of `/yc-usage`. */
       refreshUsage: async (): Promise<UsageRefresh> => {
+        await setupOver
         await refreshUsage(true)
         const snapshot = usage.snapshot
         if (snapshot !== undefined) return { usage: withoutEmpty({ ...snapshot, checkedAt: usage.checkedAt }), error: null }
@@ -433,6 +462,7 @@ export default Plugin.define({
         return { usage: null, error: `Could not get the usage data: ${usageMissing() ?? NO_TOKEN_TO_ASK_WITH}` }
       },
       debug: async () => {
+        await setupOver
         await pendingCheck
         // The names may take a moment: everything else of the report is read after them, as it is then.
         const names = await folderNames()
@@ -1336,6 +1366,9 @@ export default Plugin.define({
       signIn: signInNow,
       signOut: signOutNow,
     }
+
+    // Everything the methods need is declared: a method called before this moment was waiting for it (`setupOver`).
+    endSetup()
 
     // ---- the commands of the server ----
     // They are the actions of the table (`src/commands.ts`). The windows of
