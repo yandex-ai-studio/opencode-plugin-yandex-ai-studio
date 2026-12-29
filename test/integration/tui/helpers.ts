@@ -268,6 +268,12 @@ export async function showsRows(screen: Tui, first: number, last: number): Promi
 
 /** The model of the plugin as the prompt names it: the name, then the provider. */
 export const OUR_MODEL_LABEL = "Alice AI LLM Flash Yandex AI Studio"
+/**
+ * The model the plugin gives to the agents without a model of their own —
+ * the model new sessions start on — as the prompt names it: the model of the
+ * family the plugin prefers, as the catalogue of the stand-in lists it.
+ */
+export const DEFAULT_MODEL_LABEL = "DeepSeek V4.1 Flash 1017 Yandex AI Studio"
 /** A model of OpenCode itself as the prompt names it. */
 export const OPENCODE_MODEL_LABEL = "Muse Ember 1.1 Free OpenCode"
 

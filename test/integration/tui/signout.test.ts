@@ -4,8 +4,7 @@
  * README next to this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { MODEL, PROVIDER } from "../opencode-run/helpers.js"
-import { CAN_RUN, OUR_MODEL_LABEL, SIGNOUT_DESCRIPTION, TEST_TIMEOUT, fixture, gone, openDebug, startSession } from "./helpers.js"
+import { CAN_RUN, DEFAULT_MODEL_LABEL, SIGNOUT_DESCRIPTION, TEST_TIMEOUT, fixture, gone, openDebug, startSession } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
@@ -21,8 +20,8 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     // Without the option `folderId`: the folder comes from the subscription of the account, and goes with it at the sign-out.
     // The command is one of the server part, and OpenCode runs such a command inside a session: given on the home
     // screen, it opens a session on the model selected for new sessions. New sessions start on a model of the plugin
-    // here, so the session that the command opens keeps the indicators of the plugin.
-    fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
+    // here (the plugin gives its model to the agents without a model of their own), so the session that the command
+    // opens keeps the indicators of the plugin.
     const screen = await fx.open({}, { folderId: undefined })
     await screen.waitFor("YC[29%/35%]", 120_000)
     const signedIn = await openDebug(screen)
@@ -50,11 +49,10 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
   }, 360_000)
 
   test("the sign-out while a session is on a model of the plugin: the quota gives way to the indicator, and the advice is the line above the prompt input", async () => {
-    // New sessions start on a model of the plugin: it is the default model of OpenCode here.
-    fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
+    // New sessions start on a model of the plugin: the plugin gives its model to the agents without a model of their own.
     const screen = await fx.open()
     await screen.waitFor("YC[29%/35%]", 120_000)
-    await screen.waitFor(OUR_MODEL_LABEL)
+    await screen.waitFor(DEFAULT_MODEL_LABEL)
     // A session on a model of the plugin, with an answer from it.
     await startSession(screen)
     await screen.waitFor("pong", 120_000)
@@ -85,7 +83,8 @@ describe.skipIf(!CAN_RUN)("the sign-out in the TUI", () => {
     // line starts in the same column as the title.
     const column = (text: string) => text.length - text.trimStart().length
     const advice = lines.find((text) => text.includes("YC[SIGN IN] Yandex AI Studio is not signed in"))
-    const title = lines.find((text) => /^\s*Build · Alice AI LLM Flash\b/.test(text))
+    // The title of the answer names the model of the session: the model the plugin gave to the agents.
+    const title = lines.find((text) => /^\s*Build · DeepSeek V4\.1 Flash\b/.test(text))
     if (advice === undefined || title === undefined) throw new Error(`no advice or no title:\n${lines.join("\n")}`)
     expect(column(advice)).toBe(column(title))
     // One empty row between the line and the input: the way OpenCode keeps its own "N queued"

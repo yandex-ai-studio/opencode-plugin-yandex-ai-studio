@@ -9,8 +9,7 @@
  * file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { MODEL } from "../opencode-run/helpers.js"
-import { CAN_RUN, OUR_MODEL_LABEL, TEST_TIMEOUT, fixture, openDebug, startSession } from "./helpers.js"
+import { CAN_RUN, DEFAULT_MODEL_LABEL, TEST_TIMEOUT, fixture, openDebug, startSession } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 /** The id the plugin registers its provider under in this file. */
@@ -26,11 +25,10 @@ describe.skipIf(!CAN_RUN)("the option providerID in the TUI", () => {
   })
 
   test("under an id of its own the plugin has its indicators inside a session on a model of the plugin", async () => {
-    // New sessions start on a model of the plugin, which is the default model of OpenCode here.
-    fx.box.setConfig({ model: `${ID}/${MODEL}` })
+    // New sessions start on a model of the plugin: the plugin gives its model to the agents without a model of their own.
     const screen = await fx.openTui(undefined, { providerID: ID })
     await screen.waitFor("YC[29%/35%]")
-    await screen.waitFor(OUR_MODEL_LABEL)
+    await screen.waitFor(DEFAULT_MODEL_LABEL)
 
     // A session on a model of the plugin: the indicator is under the prompt input.
     await startSession(screen)

@@ -5,11 +5,12 @@
  * README next to this file says how they are organised.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { FOLDER, MODEL, PROVIDER } from "../opencode-run/helpers.js"
+import { FOLDER } from "../opencode-run/helpers.js"
 import {
   CAN_RUN,
   DEBUG_DESCRIPTION,
   DEBUG_TITLE,
+  DEFAULT_MODEL_LABEL,
   OPENCODE_MODEL_LABEL,
   OUR_MODEL_LABEL,
   TEST_TIMEOUT,
@@ -81,17 +82,16 @@ describe.skipIf(!CAN_RUN)("the indicators of the plugin in the TUI", () => {
   }, TEST_TIMEOUT)
 
   test("inside a session the indicators follow the model selected in the prompt", async () => {
-    // New sessions start on a model of the plugin: it is the default model of OpenCode here.
-    fx.box.setConfig({ model: `${PROVIDER}/${MODEL}` })
+    // New sessions start on a model of the plugin: the plugin gives its model to the agents without a model of their own.
     const screen = await fx.openTui()
     await screen.waitFor("YC[29%/35%]")
-    await screen.waitFor(OUR_MODEL_LABEL)
+    await screen.waitFor(DEFAULT_MODEL_LABEL)
 
     // A session on a model of the plugin: the indicator is under the prompt input.
     await startSession(screen)
     await screen.waitFor("pong", 120_000)
     await screen.waitFor("YC[29%/35%]")
-    expect(screen.lines().some((text) => text.includes(`Build · ${OUR_MODEL_LABEL}`))).toBe(true)
+    expect(screen.lines().some((text) => text.includes(`Build · ${DEFAULT_MODEL_LABEL}`))).toBe(true)
 
     // A model of OpenCode is selected in the prompt: the indicator goes away from the session that is open.
     await chooseModel(screen, "muse ember", OPENCODE_MODEL_LABEL)

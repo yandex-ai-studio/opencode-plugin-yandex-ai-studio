@@ -587,6 +587,15 @@ describe("the /yc-debug window", () => {
     )
   })
 
+  test("the row Default model names the model new sessions start on, when the plugin chose one", () => {
+    // Before the sign-in the provider offers no models: the row is absent.
+    expect(Object.keys(rows(report()))).not.toContain("Default model")
+    const chosen = report({ models: { defaultModel: "gpt://folder/deepseek-v4.1-flash/latest" } })
+    expect(rows(chosen)["Default model"]).toBe("gpt://folder/deepseek-v4.1-flash/latest")
+    // The row stands in the section of the models, right after the list.
+    expect(debugText(chosen, NOW)).toMatch(/List: [^\n]+\s+Default model: gpt:\/\/folder\/deepseek-v4\.1-flash\/latest/)
+  })
+
   test("the row Indicators says whether the indicators of the plugin are shown on the screen that is on, and why", () => {
     /** The labels of the window in order; `Indicators` is left out without the decision of the interface part. */
     const labels = (visibility?: Visibility) =>

@@ -184,6 +184,9 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, usageError: 500 })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: "modelsEndpoint" })).not.toEqual([])
+    // The model of new sessions: the identifier as the provider lists it, and only when the plugin chose one.
+    expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModel: "gpt://folder/deepseek-v4.1-flash/latest" } })).toEqual([])
+    expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModel: 1 } })).not.toEqual([])
     const full = {
       ...report,
       options: { models: ["gpt://a/latest"], usageEndpoint: null },

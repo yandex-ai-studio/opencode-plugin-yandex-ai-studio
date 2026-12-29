@@ -120,6 +120,11 @@ export interface DebugReport {
     /** True while the list is the one saved by the previous run. */
     readonly fromSavedList: boolean
     readonly remoteCheckedAt?: number
+    /**
+     * The model the plugin gave to the agents without a model of their own —
+     * the model new sessions start on; absent while the provider offers none.
+     */
+    readonly defaultModel?: string
   }
   readonly usage: {
     readonly planType: string
@@ -506,6 +511,8 @@ export const YandexAuth = Rpc.define({
               fromSavedList: { type: "boolean" },
               /** When the API answered with the current list; absent while it has not. */
               remoteCheckedAt: { type: "number" },
+              /** The model the plugin gave to the agents without a model of their own; absent while the provider offers none. */
+              defaultModel: { type: "string" },
             },
             required: ["total", "configured", "remote", "fromSavedList"],
             additionalProperties: false,
