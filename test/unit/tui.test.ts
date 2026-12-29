@@ -795,6 +795,56 @@ describe("the interface part of the plugin", () => {
       }
     })
 
+    test("a click on the indicator without a sign-in starts the sign-in, as /yc-auth does; the open browser asks nothing", async () => {
+      const asked: string[] = []
+      await restart({
+        status: () => ({ state: "signed-out" }),
+        signIn: () => {
+          asked.push("signIn")
+          return { text: "Signed in to Yandex AI Studio", variant: "success" }
+        },
+      })
+      await stateArrived()
+      let footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[SIGN IN]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+
+      // The browser of the sign-in is open: the indicator says so, and a click asks for nothing — the attempt is on.
+      fake.emit("auth.stage", { stage: "browser", timeoutMs: fiveMinutes })
+      footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[AUTH…]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+    })
+
+    test("a click on the error indicator starts the sign-in too", async () => {
+      const asked: string[] = []
+      await restart({
+        status: () => ({ state: "failed", error: "The browser could not be opened" }),
+        signIn: () => {
+          asked.push("signIn")
+          return { text: "Signed in to Yandex AI Studio", variant: "success" }
+        },
+      })
+      const footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[ERROR]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+    })
+
     test("the line of advice stays on the screen and follows the screen the same way", async () => {
       await restart(signedOut)
       session()
