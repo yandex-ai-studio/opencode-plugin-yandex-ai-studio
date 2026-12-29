@@ -405,7 +405,14 @@ export default Plugin.define({
       if (absent !== undefined) return <text fg={feedback.error.base}>{NO_SIGN_IN[absent].indicator}</text>
       const u = usage()
       if (!u) return null
-      return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
+      // A click on the indicator opens the window of `/yc-usage`. OpenCode asks the terminal for mouse
+      // events itself (`tui.mouse`, on by default), and a text of the plugin standing in the slot gets them
+      // like a text of OpenCode.
+      return (
+        <text fg={feedback[footerFeedback(u)].base} onMouseUp={() => openUsage()}>
+          {footerText(u)}
+        </text>
+      )
     }
     /**
      * The advice to sign in: the state without a sign-in while no browser is

@@ -310,6 +310,21 @@ export async function openDebug(screen: Tui): Promise<string[]> {
 }
 
 /**
+ * Clicks the first `text` on the screen with the mouse, at the cell of its
+ * first character. OpenCode asks the terminal for mouse events itself
+ * (`tui.mouse`, on by default), so the terminal reports a press and a release
+ * in the SGR encoding, with one-based coordinates.
+ */
+export function click(screen: Tui, text: string): void {
+  const rows = screen.rows()
+  const y = rows.findIndex((row) => row.includes(text))
+  if (y < 0) throw new Error(`"${text}" is not on the screen to click:\n${rows.join("\n")}`)
+  const x = rows[y].indexOf(text)
+  screen.write(`\x1b[<0;${x + 1};${y + 1}M`)
+  screen.write(`\x1b[<0;${x + 1};${y + 1}m`)
+}
+
+/**
  * Waits until one of the texts is on the screen, and tells which: what is
  * waited for may come in more than one shape, and on a slow runner the shape
  * is not to be guessed by a pause.

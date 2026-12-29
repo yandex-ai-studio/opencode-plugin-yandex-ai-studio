@@ -39,6 +39,12 @@ type SelectedModel = { readonly providerID: string; readonly modelID: string }
 export interface MountedSlot {
   /** The first row with text of the slot, read as `slotText` reads it. */
   text(): Promise<string>
+  /**
+   * Clicks the cell of the slot at the column `x` and the row `y`, counted
+   * from zero at its top left corner, the way a click of the mouse reaches
+   * the slot in the interface.
+   */
+  click(x: number, y: number): Promise<void>
   /** Takes the slot off the screen. */
   dispose(): Promise<void>
 }
@@ -362,6 +368,7 @@ async function drawSlot(render: ((input: never) => unknown) | undefined): Promis
       return rows.find((row) => row.trim() !== "") ?? rows[0]
     },
     dispose: () => setup.dispose(),
+    click: (x, y) => setup.mockMouse.click(x, y),
   }
 }
 
