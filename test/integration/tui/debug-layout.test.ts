@@ -11,11 +11,11 @@ import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 /**
  * The height of the terminal of the tests: the body of the window with
- * `MANY_OPTIONS` is thirty-nine rows, and the window takes eight more (its
- * frame and a free row at each edge of the screen), so that the whole window
- * is on view.
+ * `MANY_OPTIONS` is forty rows, and the window takes eight more (its frame
+ * and a free row at each edge of the screen), so that the whole window is
+ * on view.
  */
-const WHOLE_ROWS = 47
+const WHOLE_ROWS = 48
 
 describe.skipIf(!CAN_RUN)("the window of /yc-debug on the screen", () => {
   const fx = fixture()

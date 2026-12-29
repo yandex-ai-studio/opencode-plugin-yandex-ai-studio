@@ -1,5 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { pluginCommands } from "./commands.js"
+import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
 import { providerIdOf, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
@@ -584,6 +585,8 @@ export default Plugin.define({
             remote: inventory.models.length,
             fromSavedList: inventory.saved === true,
             ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
+            // The model new sessions start on; absent while the provider offers none.
+            ...(defaultModel.current() !== undefined ? { defaultModel: defaultModel.current() } : {}),
           },
           usage: usage.snapshot ?? null,
           // Why there is no quota, when the plugin knows it (see `usageMissing`).
@@ -1233,6 +1236,8 @@ export default Plugin.define({
     if (codexModelsEndpoint === undefined && configured.length === 0) {
       log.warn("the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models")
     }
+    // The model of new sessions: registered before the first round, which offers the models.
+    const defaultModel = await createDefaultModel(ctx, providerID, log)
     const kickRefresh = () =>
       manager
         .ensure()
@@ -1250,6 +1255,8 @@ export default Plugin.define({
           }
           await ctx.provider.reload()
           await moveSessions()
+          // The models are registered now: the model of new sessions follows them.
+          await defaultModel.offer([...configured, ...inventory.models])
         })
         .catch((err: Error) => {
           // With `autologin` off the plugin makes no attempt by itself

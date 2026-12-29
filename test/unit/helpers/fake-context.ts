@@ -38,8 +38,17 @@ interface Definition {
 /** A session of this server of OpenCode as the plugin sees it in the list. */
 export interface FakeSession {
   id: string
+  agent?: string
   /** The model the session runs with; a session without one runs as the default one. */
   model?: { providerID: string; id: string; variant?: string }
+}
+
+/** An agent of OpenCode as the tests see it: the plugin gives its default model to the ones without a model. */
+export interface FakeAgent {
+  id: string
+  mode: "primary" | "subagent"
+  hidden: boolean
+  model?: { providerID: string; id: string }
 }
 
 export interface FakeContext {
@@ -65,6 +74,15 @@ export interface FakeContext {
   readonly handlers: Record<string, (input: never) => Promise<unknown>>
   /** How many times the plugin asked for a provider reload. */
   reloads(): number
+  /** The agents of OpenCode as they stand now, with the model the plugin gave to the ones without a model of their own. */
+  readonly agents: FakeAgent[]
+  /** Names the model of an agent the way the config does: the plugin leaves such an agent alone. */
+  setAgentModel(id: string, model: { providerID: string; id: string }): void
+  /** The default model of the server, as the plugin or a test set it; `undefined` when none is set. */
+  defaultModel(): { providerID: string; modelID: string } | undefined
+  /** How many times the plugin asked for a reload of the agents, and of the models. */
+  agentReloads(): number
+  modelReloads(): number
   /** The types of the events of the bus of OpenCode the plugin subscribed to, in order. */
   readonly subscriptions: readonly (readonly string[])[]
   /**
@@ -93,6 +111,46 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
   const modelSwitches: { sessionID: string; model: { providerID: string; id: string; variant?: string } }[] = []
   const pages = { size: Number.MAX_SAFE_INTEGER }
   const transforms: ((editor: ProviderEditorLike) => void)[] = []
+  // The agents and the default model of the server, as OpenCode keeps them: built from the base anew at every
+  // read after a change, with every transform of the plugin applied in turn.
+  const baseAgents: FakeAgent[] = [
+    { id: "build", mode: "primary", hidden: false },
+    { id: "plan", mode: "primary", hidden: false },
+    { id: "general", mode: "subagent", hidden: false },
+    { id: "title", mode: "primary", hidden: true },
+  ]
+  const agents: FakeAgent[] = []
+  const agentTransforms: ((editor: AgentEditorLike) => void)[] = []
+  let defaultModel: { providerID: string; modelID: string } | undefined
+  const modelTransforms: ((editor: ModelEditorLike) => void)[] = []
+  let agentReloads = 0
+  let modelReloads = 0
+  const agentEditor: AgentEditorLike = {
+    list: () => agents,
+    get: (id) => agents.find((agent) => agent.id === id),
+    default: () => {},
+    update: (id, update) => {
+      const agent = agents.find((candidate) => candidate.id === id)
+      if (agent !== undefined) update(agent)
+    },
+    remove: () => {},
+  }
+  const modelEditor: ModelEditorLike = {
+    default: {
+      get: () => defaultModel,
+      set: (providerID, modelID) => {
+        defaultModel = { providerID, modelID }
+      },
+    },
+  }
+  const applyAgents = () => {
+    agents.splice(0, agents.length, ...baseAgents.map((agent) => ({ ...agent })))
+    for (const transform of agentTransforms) transform(agentEditor)
+  }
+  const applyModels = () => {
+    defaultModel = undefined
+    for (const transform of modelTransforms) transform(modelEditor)
+  }
   const subscriptions: (readonly string[])[] = []
   const subscribers: { types: readonly string[]; queue: unknown[]; wake: () => void; over: boolean }[] = []
   const send = (type: string, event: unknown = { type }) => {
@@ -196,6 +254,29 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
         for (const callback of transforms) callback(providerEditor)
       },
     },
+    agent: {
+      transform: async (callback: (editor: AgentEditorLike) => void) => {
+        agentTransforms.push(callback)
+        applyAgents()
+        return registration
+      },
+      reload: async () => {
+        agentReloads++
+        applyAgents()
+      },
+      list: async () => ({ data: agents.map((agent) => ({ ...agent })) }),
+    },
+    model: {
+      transform: async (callback: (editor: ModelEditorLike) => void) => {
+        modelTransforms.push(callback)
+        applyModels()
+        return registration
+      },
+      reload: async () => {
+        modelReloads++
+        applyModels()
+      },
+    },
     command: {
       transform: async (callback: (editor: { add: (definition: { name: string; execute: () => Promise<void> }) => void }) => void) => {
         callback({
@@ -240,9 +321,35 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
     hooks,
     handlers,
     reloads: () => reloads,
+    agents,
+    setAgentModel: (id, model) => {
+      const agent = baseAgents.find((candidate) => candidate.id === id)
+      if (agent !== undefined) agent.model = model
+      applyAgents()
+    },
+    defaultModel: () => defaultModel,
+    agentReloads: () => agentReloads,
+    modelReloads: () => modelReloads,
     subscriptions,
     send,
     ctx: () => ctx as unknown as Plugin.Context,
+  }
+}
+
+/** The editor of the agents the plugin transforms, as far as the plugin uses it. */
+interface AgentEditorLike {
+  list(): FakeAgent[]
+  get(id: string): FakeAgent | undefined
+  default(id: string | undefined): void
+  update(id: string, update: (agent: FakeAgent) => void): void
+  remove(id: string): void
+}
+
+/** The editor of the models the plugin transforms, as far as the plugin uses it. */
+interface ModelEditorLike {
+  default: {
+    get(): { providerID: string; modelID: string } | undefined
+    set(providerID: string, modelID: string): void
   }
 }
 

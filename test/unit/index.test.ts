@@ -1506,8 +1506,40 @@ describe("the debug method", () => {
       remote: lastProvider(context).models.length,
       fromSavedList: false,
       remoteCheckedAt: expect.any(Number),
+      // The model of new sessions: the one of the preferred family of the list the provider offers.
+      defaultModel: String(lastProvider(context).models.find((model) => String(model.id).includes("deepseek-v4.1"))?.id),
     })
     expect(report.usage).toEqual((await context.handlers.usage(undefined as never)) as DebugReport["usage"])
+  })
+
+  test("gives the model of the plugin to the agents without a model of their own: the model of new sessions", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    const provider = lastProvider(context)
+    const preferred = String(provider.models.find((model) => String(model.id).includes("deepseek-v4.1"))?.id)
+
+    // The agents the user starts sessions with get the model; a subagent and a hidden agent are left alone.
+    expect(context.agents.map((agent) => [agent.id, agent.model?.id])).toEqual([
+      ["build", preferred],
+      ["plan", preferred],
+      ["general", undefined],
+      ["title", undefined],
+    ])
+    // The default of the server is the same model, and the window of `/yc-debug` names it.
+    expect(context.defaultModel()).toEqual({ providerID: String(provider.info.id), modelID: preferred })
+    expect(((await context.handlers.debug(undefined as never)) as DebugReport).models.defaultModel).toBe(preferred)
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("an agent with a model of its own, as the config names it, keeps it", async () => {
+    const context = fakeContext({ yandexCloudEndpoint: null, baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
+    context.setAgentModel("plan", { providerID: "opencode", id: "big-pickle" })
+    cleanups.push(await startPlugin(plugin, context))
+    await settle(context)
+
+    const agent = (id: string) => context.agents.find((candidate) => candidate.id === id)
+    expect(agent("plan")?.model).toEqual({ providerID: "opencode", id: "big-pickle" })
+    expect(agent("build")?.model?.id).toContain("deepseek-v4.1")
   })
 
   test("the keys that are not options of this version are kept apart from the options and named once in the log", async () => {
