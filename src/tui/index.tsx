@@ -402,10 +402,24 @@ export default Plugin.define({
       const feedback = context.theme.text.feedback
       if (waiting()) return <text fg={feedback.warning.base}>YC[AUTH…]</text>
       const absent = noSignIn()
-      if (absent !== undefined) return <text fg={feedback.error.base}>{NO_SIGN_IN[absent].indicator}</text>
+      if (absent !== undefined)
+        // A click on the indicator starts the sign-in, as `/yc-auth` and the palette do. While the browser
+        // is open (`YC[AUTH…]`) nothing is asked: the attempt is on, and a new one would only wait for it.
+        return (
+          <text fg={feedback.error.base} onMouseUp={() => void askAction("signIn")}>
+            {NO_SIGN_IN[absent].indicator}
+          </text>
+        )
       const u = usage()
       if (!u) return null
-      return <text fg={feedback[footerFeedback(u)].base}>{footerText(u)}</text>
+      // A click on the indicator opens the window of `/yc-usage`. OpenCode asks the terminal for mouse
+      // events itself (`tui.mouse`, on by default), and a text of the plugin standing in the slot gets them
+      // like a text of OpenCode.
+      return (
+        <text fg={feedback[footerFeedback(u)].base} onMouseUp={() => openUsage()}>
+          {footerText(u)}
+        </text>
+      )
     }
     /**
      * The advice to sign in: the state without a sign-in while no browser is

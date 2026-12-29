@@ -772,6 +772,79 @@ describe("the interface part of the plugin", () => {
       }
     })
 
+    test("a click on the quota indicator opens the window of /yc-usage", async () => {
+      // The window is drawn by the test renderer here, to read its body.
+      await restart(
+        {
+          refreshUsage: () => ({ usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false }, error: null }),
+        },
+        { drawDialogs: true },
+      )
+      quota(29, { secondaryPercent: 35 })
+      const footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[29%/35%]")
+        expect(fake.dialogOpen()).toBe(false)
+        // The click lands on the indicator: the first row of the slot, its first column.
+        await footer.click(0, 0)
+        expect(fake.dialogOpen()).toBe(true)
+        // The window is the one of `/yc-usage`: the quota in its body.
+        expect((await fake.dialogText()).join("\n")).toContain("5h window")
+      } finally {
+        await footer.dispose()
+      }
+    })
+
+    test("a click on the indicator without a sign-in starts the sign-in, as /yc-auth does; the open browser asks nothing", async () => {
+      const asked: string[] = []
+      await restart({
+        status: () => ({ state: "signed-out" }),
+        signIn: () => {
+          asked.push("signIn")
+          return { text: "Signed in to Yandex AI Studio", variant: "success" }
+        },
+      })
+      await stateArrived()
+      let footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[SIGN IN]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+
+      // The browser of the sign-in is open: the indicator says so, and a click asks for nothing — the attempt is on.
+      fake.emit("auth.stage", { stage: "browser", timeoutMs: fiveMinutes })
+      footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[AUTH…]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+    })
+
+    test("a click on the error indicator starts the sign-in too", async () => {
+      const asked: string[] = []
+      await restart({
+        status: () => ({ state: "failed", error: "The browser could not be opened" }),
+        signIn: () => {
+          asked.push("signIn")
+          return { text: "Signed in to Yandex AI Studio", variant: "success" }
+        },
+      })
+      const footer = await fake.mountSlot("prompt.footer.status")
+      try {
+        expect(await footer.text()).toBe("YC[ERROR]")
+        await footer.click(0, 0)
+        expect(asked).toEqual(["signIn"])
+      } finally {
+        await footer.dispose()
+      }
+    })
+
     test("the line of advice stays on the screen and follows the screen the same way", async () => {
       await restart(signedOut)
       session()
