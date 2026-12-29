@@ -46,6 +46,19 @@ export function bodyHeight(rows: number): number {
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /**
+ * A key of a window besides `c`: what it does, named in the footer of the
+ * window. A line of the body may name the key by its `action`, and a click on
+ * the line does the same.
+ */
+export interface WindowAction {
+  /** The key, the way `bind` of a command of the keymap takes it. */
+  readonly bind: string
+  /** What the key does, as the footer of the window names it: "manage subscriptions". */
+  readonly title: string
+  readonly run: () => void
+}
+
+/**
  * A window of the plugin (`/yc-debug`, `/yc-usage`), laid out like the `debug`
  * dialog of OpenCode: a header with the title and the way to close, rows of a
  * name and a value, and a footer with the keys. The lines come from
@@ -73,6 +86,8 @@ export function Window(props: {
   /** The line shown while the data is on its way. */
   pending: string
   failure: () => string | undefined
+  /** Keys of this window besides `c`, named in its footer; a line of the body names one by its `action` and does it on a click. */
+  actions?: readonly WindowAction[]
 }) {
   const [scroller, setScroller] = createSignal<ScrollBoxRenderable>()
   const [rows, setRows] = createSignal(props.context.renderer.height)
@@ -169,6 +184,12 @@ export function Window(props: {
     priority: 1000,
     commands: [
       { id: `${key}.copy`, title: title("copy"), bind: "c", run: copy },
+      ...(props.actions ?? []).map((action) => ({
+        id: `${key}.${action.bind}`,
+        title: `Yandex AI Studio: ${action.title}`,
+        bind: action.bind,
+        run: action.run,
+      })),
       { id: `${key}.up`, title: "Yandex AI Studio: line up", bind: "up", run: by(-1) },
       { id: `${key}.down`, title: "Yandex AI Studio: line down", bind: "down", run: by(1) },
       { id: `${key}.page-up`, title: "Yandex AI Studio: page up", bind: "pageup", run: page(-1) },
@@ -186,6 +207,11 @@ export function Window(props: {
     ],
   }))
 
+  /** What a click on the line does, when the line names an action of the window; nothing otherwise. */
+  const clickOf = (line: WindowLine) => {
+    const action = (props.actions ?? []).find((candidate) => candidate.bind === line.action)
+    return action === undefined ? {} : { onMouseUp: () => action.run() }
+  }
   const drawLine = (line: WindowLine) => {
     // The theme is read on every render, so the colours follow the current one.
     const theme = props.context.theme
@@ -200,11 +226,11 @@ export function Window(props: {
     return (
       <box flexDirection="row" gap={1}>
         <Show when={line.label !== ""}>
-          <text flexShrink={0} fg={theme.text.muted}>
+          <text flexShrink={0} fg={theme.text.muted} {...clickOf(line)}>
             {line.label.padEnd(LABEL_WIDTH)}
           </text>
         </Show>
-        <text fg={colour} wrapMode="word">
+        <text fg={colour} wrapMode="word" {...clickOf(line)}>
           {line.text}
         </text>
       </box>
@@ -239,11 +265,21 @@ export function Window(props: {
       </scrollbox>
       <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
         <text fg={props.context.theme.text.muted}>{hint()}</text>
-        <box flexDirection="row" gap={1}>
-          <text fg={copied() ? props.context.theme.text.feedback.success.base : props.context.theme.text.muted}>
-            {copied() ? "✓ copied" : "copy"}
-          </text>
-          <text fg={props.context.theme.text.muted}>c</text>
+        <box flexDirection="row" gap={2}>
+          <For each={props.actions ?? []}>
+            {(action) => (
+              <box flexDirection="row" gap={1}>
+                <text fg={props.context.theme.text.muted}>{action.title}</text>
+                <text fg={props.context.theme.text.muted}>{action.bind}</text>
+              </box>
+            )}
+          </For>
+          <box flexDirection="row" gap={1}>
+            <text fg={copied() ? props.context.theme.text.feedback.success.base : props.context.theme.text.muted}>
+              {copied() ? "✓ copied" : "copy"}
+            </text>
+            <text fg={props.context.theme.text.muted}>c</text>
+          </box>
         </box>
       </box>
     </box>

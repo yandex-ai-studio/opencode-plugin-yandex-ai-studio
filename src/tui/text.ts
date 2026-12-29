@@ -1,4 +1,4 @@
-import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, type DebugReport, type FolderChoice, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, SUBSCRIPTIONS_URL, type DebugReport, type FolderChoice, type SignInStage, type UsageRefresh } from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
 import type { HiddenBecause, ShownBecause, Visibility } from "./visibility.js"
 
@@ -297,10 +297,22 @@ export interface WindowLine {
   readonly text: string
   /** The colour of the value; undefined is the plain text colour. */
   readonly feedback?: Feedback
+  /**
+   * The key of the action of the window that a click on the line does, when
+   * it does one (the `bind` of a `WindowAction`, `src/tui/window.tsx`); absent
+   * for a line a click does nothing for.
+   */
+  readonly action?: string
 }
 
 const heading = (text: string): WindowLine => ({ kind: "heading", label: "", text })
-const row = (label: string, text: string, feedback?: Feedback): WindowLine => ({ kind: "row", label, text, feedback })
+const row = (label: string, text: string, feedback?: Feedback, action?: string): WindowLine => ({
+  kind: "row",
+  label,
+  text,
+  feedback,
+  ...(action !== undefined ? { action } : {}),
+})
 
 /**
  * The hint in the footer of a window whose body scrolls: the rows of the body
@@ -553,10 +565,16 @@ export function usageLines(result: UsageRefresh | undefined, now = Date.now()): 
     ...(usage.limitReached ? [row("", "Limit reached!", "error")] : []),
     // The numbers can be old when the API did not answer just now.
     row("Updated", agoText(usage.checkedAt, now)),
+    // The page where the subscriptions are managed: the key opens it in the browser, and so does a click on the row.
+    row("Subscriptions", `manage in the browser (${MANAGE_KEY})`, undefined, MANAGE_KEY),
   ]
 }
 
-/** The window of `/yc-usage` as plain text, for `copy c`. */
+/** The key of the window of `/yc-usage` that opens the page of the subscriptions in the browser. */
+export const MANAGE_KEY = "m"
+
+/** The window of `/yc-usage` as plain text, for `copy c`: the lines, then the address of the page of the subscriptions. */
 export function usageText(result: UsageRefresh, now = Date.now()): string {
-  return linesText(usageLines(result, now))
+  const lines = linesText(usageLines(result, now))
+  return result.usage === null ? lines : `${lines}\nSubscriptions page: ${SUBSCRIPTIONS_URL}`
 }

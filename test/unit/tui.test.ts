@@ -1076,6 +1076,85 @@ describe("the interface part of the plugin", () => {
       fake.closeDialog()
     })
 
+    describe("the window of /yc-usage", () => {
+      const REPORT = { text: "The subscriptions page is being opened in the browser", variant: "info" }
+      /** The answers of the server part for the window, and the methods it was asked for, in order. */
+      const server = (open: () => unknown = () => REPORT) => {
+        const asked: string[] = []
+        return {
+          asked,
+          answers: {
+            refreshUsage: () => ({ usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false }, error: null }),
+            openSubscriptions: () => {
+              asked.push("openSubscriptions")
+              return open()
+            },
+          },
+        }
+      }
+      /** Opens the window with the usage of the answers; the terminal is tall enough for the whole body. */
+      const openWindow = async (answers: Record<string, (input: never) => unknown>) => {
+        await restart(answers, { drawDialogs: true, rows: 24 })
+        await fake.runCommand("yandex-ai-studio.usage")
+      }
+      /** The text of the open window once the usage has arrived in it. */
+      const loadedText = async () => {
+        let text = ""
+        for (let i = 0; i < 100 && !text.includes("Plan"); i++) {
+          await Bun.sleep(10)
+          text = (await fake.dialogText()).join("\n")
+        }
+        return text
+      }
+      /** Waits for the toast of the report and returns the toasts shown. */
+      const toastShown = async () => {
+        for (let i = 0; i < 100 && fake.toasts.length === 0; i++) await Bun.sleep(10)
+        return fake.toasts
+      }
+
+      // A key or a click of the window works while its drawing lives: the text of the window is read after
+      // the actions, for a reading disposes the drawing (see `dialogText`).
+      test("the key m and a click on the row of the subscriptions ask the server part to open the page, and the report is a toast; the row and the footer name the key", async () => {
+        const { asked, answers } = server()
+        await openWindow(answers)
+        // Nothing is asked for until the user asks.
+        expect(asked).toEqual([])
+
+        expect(await fake.press("m")).toBe(true)
+        expect(await toastShown()).toEqual([{ title: TITLE, message: REPORT.text, variant: "info", duration: 10_000 }])
+        expect(asked).toEqual(["openSubscriptions"])
+        // A click on the row of the subscriptions does the same.
+        await fake.dialogClick("manage in the browser")
+        for (let i = 0; i < 100 && asked.length < 2; i++) await Bun.sleep(10)
+        expect(asked).toEqual(["openSubscriptions", "openSubscriptions"])
+
+        const text = await loadedText()
+        expect(text).toMatch(/Subscriptions\s+manage in the browser \(m\)/)
+        expect(text).toContain("manage subscriptions m")
+        // The window stays open.
+        expect(fake.dialogOpen()).toBe(true)
+      })
+
+      test("a click on another row asks for nothing", async () => {
+        const { asked, answers } = server()
+        await openWindow(answers)
+        await fake.dialogClick("enterprise")
+        await Bun.sleep(20)
+        expect(asked).toEqual([])
+      })
+
+      test("when the server part refuses, the toast says so", async () => {
+        const { answers } = server(() => {
+          throw { type: "rpc.internal", message: "the browser could not be opened" }
+        })
+        await openWindow(answers)
+        expect(await fake.press("m")).toBe(true)
+        expect(await toastShown()).toEqual([
+          { title: TITLE, message: "The request did not reach the plugin: the browser could not be opened", variant: "error", duration: 10_000 },
+        ])
+      })
+    })
+
     test("/yc-switch-folder opens the window of the folders in the window where it was given", async () => {
       // The folders are asked of the server part at once; the names follow (see `the window of /yc-switch-folder`).
       await restart({ folders: () => ({ folders: [] }) })

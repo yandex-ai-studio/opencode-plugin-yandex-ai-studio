@@ -6,7 +6,7 @@ import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
-import { type DebugReport, type FolderList, type Report, type UsageRefresh } from "../../src/rpc.js"
+import { type DebugReport, type FolderList, type Report, type UsageRefresh, SUBSCRIPTIONS_URL } from "../../src/rpc.js"
 import { PLUGIN } from "../../src/user-agent.js"
 import {
   fakeContext,
@@ -948,6 +948,47 @@ describe("the signIn and signOut methods", () => {
     expect(reports(context)).toEqual([])
     expect(context.emitted.some((event) => event.name === "auth.failed")).toBe(true)
     expect(context.contractViolations).toEqual([])
+  })
+})
+
+/**
+ * The window of `/yc-usage` opens the page where the subscriptions are
+ * managed by asking the server part: the browser is the one the sign-in
+ * opens, and the address is the one the window names.
+ */
+describe("the openSubscriptions method", () => {
+  /** Every address the fake browser was asked for, in order. */
+  const addressesAsked = () =>
+    existsSync(process.env.FAKE_BROWSER_LOG!)
+      ? readFileSync(process.env.FAKE_BROWSER_LOG!, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as { address: string }).address)
+      : []
+
+  test.skipIf(!POSIX)("opens the page of the subscriptions in the browser and answers with a report; the report is not sent as an event", async () => {
+    const server = signInServer()
+    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    await settle(context)
+    const askedBefore = addressesAsked().length
+
+    const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report
+    expect(answer).toEqual({ text: "The subscriptions page is being opened in the browser", variant: "info" })
+    expect(reports(context)).toEqual([])
+    // The browser was asked for the page alone: one call more, with its address.
+    expect(addressesAsked().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("when no browser can be opened, the report says so and names the page", async () => {
+    const server = signInServer({}, "none")
+    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+
+    const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report
+    expect(answer.variant).toBe("error")
+    expect(answer.text).toContain(SUBSCRIPTIONS_URL)
+    expect(reports(context)).toEqual([])
   })
 })
 

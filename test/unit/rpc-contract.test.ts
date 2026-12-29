@@ -35,7 +35,7 @@ async function tokenEvents(run: (attempt: FakeAttempt) => void) {
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug"])
+    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "openSubscriptions", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
@@ -130,8 +130,8 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(schema, { error: "no token" })).not.toEqual([])
   })
 
-  test("signIn and signOut answer a report: the shape of the event usage.report", () => {
-    for (const name of ["signIn", "signOut"] as const) {
+  test("signIn, signOut and openSubscriptions answer a report: the shape of the event usage.report", () => {
+    for (const name of ["signIn", "signOut", "openSubscriptions"] as const) {
       const schema = method(name).output as Schema
       expect(schema).toEqual(eventSchema("usage.report"))
       expect(validateSchema(schema, { text: "Signed in to Yandex AI Studio", variant: "success" })).toEqual([])
