@@ -46,6 +46,11 @@ export interface Tui {
   /** Resolves with the lines of the screen once one of them contains `text` or matches it. */
   waitFor(text: string | RegExp, timeoutMs?: number): Promise<string[]>
   /**
+   * Resolves with the lines of the log of the server part of the plugin once one of them contains `text` or matches it.
+   * The screen does not tell everything the server part did — that the plugin was loaded anew from another version, for one.
+   */
+  waitForPluginLog(text: string | RegExp, timeoutMs?: number): Promise<string[]>
+  /**
    * Types a slash command and submits it. The first Enter completes the name
    * of every command of the plugin: `/yc-usage` and `/yc-debug` keep their
    * name in the prompt, and a command of the server part (such as
@@ -124,6 +129,14 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
     return `The last ${tail.length} of ${all.length} lines of the plugin log (${file}):\n${tail.join("\n")}`
   }
 
+    const pluginLog = () => {
+      try {
+        return readFileSync(join(logDirectory(env), LOG_FILE_NAME), "utf8").split("\n")
+      } catch {
+        return []
+      }
+    }
+
   return {
     write: (data) => term.write(data),
     lines,
@@ -143,6 +156,18 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
         await sleep(100)
       }
       throw new Error(`"${text}" did not appear on the screen within ${timeoutMs} ms:\n${lines().join("\n")}\n${pluginLogTail()}`)
+    },
+    async waitForPluginLog(text, timeoutMs = 120_000) {
+      // What the server part did is in its log before it reaches the screen, and some of it never does: that the
+      // plugin was loaded anew from another version, for one. The file is read again and again until a line says so.
+      const limit = Date.now() + timeoutMs
+      const said = (line: string) => (typeof text === "string" ? line.includes(text) : text.test(line))
+      while (Date.now() < limit) {
+        const all = pluginLog()
+        if (all.some(said)) return all
+        await sleep(100)
+      }
+      throw new Error(`"${text}" was not written to the log of the plugin within ${timeoutMs} ms:\n${pluginLogTail()}`)
     },
     async runCommand(name, description, beforeSubmit) {
       term.write(name)
@@ -209,6 +234,8 @@ export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tok
 export const SWITCH_FOLDER_DESCRIPTION = "Choose the folder Yandex AI Studio works with"
 /** The title of the window of `/yc-switch-folder`. */
 export const SWITCH_FOLDER_TITLE = "Yandex AI Studio: switch folder"
+/** The description of `/yc-update`. */
+export const UPDATE_DESCRIPTION = "Update the Yandex AI Studio plugin"
 /** The description of `/yc-auth`. */
 export const AUTH_DESCRIPTION = "Sign in to Yandex AI Studio again (the browser)"
 export const DEBUG_TITLE = "Yandex AI Studio: debug"
@@ -251,6 +278,16 @@ export function frame(screen: Tui) {
   // The title, a gap, the body, a gap, the footer.
   return { title, footer, rows, body: rows.slice(title + 2, footer - 1), above: title - 1, below: rows.length - footer - 2 }
 }
+
+/**
+ * The rows of the screen without the bar a scrolling body of a window of
+ * the plugin draws at the right edge of its rows. The body of `/yc-debug`
+ * is longer than the window at forty rows (the section `Plugin` is the last
+ * one that made it so), so a test that reads the rows of the window without
+ * minding the layout reads them this way; whether the window is whole on
+ * the screen is checked by `debug-layout.test.ts` on a taller terminal.
+ */
+export const withoutBar = (screen: Tui): string[] => screen.rows().map((row) => row.replace(/█+\s*$/, ""))
 
 /** Reads from the footer which rows of the body are on view; throws when the footer says nothing of the kind. */
 export function onView(screen: Tui): OnView | undefined {
@@ -314,10 +351,11 @@ export async function openDebug(screen: Tui): Promise<string[]> {
 
 /**
  * Clicks the `text` on the screen with the mouse, at the cell of its first
- * character, in the last row that carries it: the row under the prompt input
- * is below the line of advice above the input, and the two may carry the same
- * indicator. OpenCode asks the terminal for mouse events itself (`tui.mouse`,
- * on by default), so the terminal reports a press and a release in the SGR
+ * character — or at the column `column` of its row, when it is given — in the
+ * last row that carries it: the row under the prompt input is below the line
+ * of advice above the input, and the two may carry the same indicator.
+ * OpenCode asks the terminal for mouse events itself (`tui.mouse`, on by
+ * default), so the terminal reports a press and a release in the SGR
  * encoding, with one-based coordinates.
  *
  * The row is clicked once it stays the same in two readings in a row. The
@@ -330,7 +368,7 @@ export async function openDebug(screen: Tui): Promise<string[]> {
  * the click after the answer of the model opened the menu of the directory
  * instead of the window of `/yc-usage`).
  */
-export async function click(screen: Tui, text: string): Promise<void> {
+export async function click(screen: Tui, text: string, column?: number): Promise<void> {
   const found = () => {
     const rows = screen.rows()
     let y = rows.length - 1
@@ -349,7 +387,7 @@ export async function click(screen: Tui, text: string): Promise<void> {
     y = next.y
     if (stable) break
   }
-  const x = rows[y]!.indexOf(text)
+  const x = column ?? rows[y]!.indexOf(text)
   screen.write(`\x1b[<0;${x + 1};${y + 1}M`)
   screen.write(`\x1b[<0;${x + 1};${y + 1}m`)
 }
@@ -501,8 +539,13 @@ export interface Fixture {
   readonly oauth: Sandbox["signIn"]
   /** The sandbox of the current test: the configuration and the data of OpenCode of this test alone. */
   readonly box: Sandbox
-  /** For `beforeEach`: the fakes and the sandbox of the next test. */
-  prepare(): void
+  /**
+   * For `beforeEach`: the fakes and the sandbox of the next test. With
+   * `package` the sandbox configures the plugin as that package, which the
+   * test then installs with `box.installPlugin` — the plugin from npm, not
+   * from this repository.
+   */
+  prepare(setup?: { package?: string }): void
   /** For `afterEach`: closes the interface the test started, then the fakes and the sandbox. */
   close(): Promise<void>
   /**
@@ -568,9 +611,9 @@ export function fixture(): Fixture {
     get box() {
       return box
     },
-    prepare: () => {
+    prepare: (setup: { package?: string } = {}) => {
       studio = startFakeStudio()
-      box = sandbox()
+      box = sandbox(setup.package === undefined ? {} : { package: setup.package })
     },
     close: async () => {
       await tui?.close()

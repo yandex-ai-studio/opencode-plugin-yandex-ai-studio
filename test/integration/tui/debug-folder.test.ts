@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { CLOUD, FOLDER } from "../opencode-run/helpers.js"
-import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, accessToken, fixture } from "./helpers.js"
+import { CAN_RUN, DEBUG_DESCRIPTION, TEST_TIMEOUT, accessToken, fixture, withoutBar } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug", () => {
@@ -23,7 +23,8 @@ describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug",
     await screen.runCommand("/yc-debug", DEBUG_DESCRIPTION)
 
     await screen.waitFor("Folder name")
-    const window = screen.rows()
+    // The body scrolls at this height of the terminal: the rows are read without the bar of the window.
+    const window = withoutBar(screen)
     // The id of each of the folder and of its cloud comes first, with its name right under it.
     const folder = window.findIndex((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))
     expect(folder).toBeGreaterThanOrEqual(0)
@@ -67,7 +68,7 @@ describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug",
     await screen.waitFor("Yandex AI Studio: debug")
     await screen.waitFor("Folder source")
     await Bun.sleep(300)
-    expect(screen.rows().some((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))).toBe(true)
+    expect(withoutBar(screen).some((line) => /Folder\s+b1gfixtures000000000\s*$/.test(line))).toBe(true)
     expect(screen.rows().some((line) => /Folder name|Cloud name/.test(line))).toBe(false)
     // The rest of the window is there.
     expect(screen.rows().some((line) => /State\s+valid/.test(line))).toBe(true)
@@ -81,10 +82,7 @@ describe.skipIf(!CAN_RUN)("the folder and its cloud in the window of /yc-debug",
     await Bun.sleep(300)
 
     // Every row is a label and a value, separated by the width of the column of the labels.
-    const labelled = screen
-      .rows()
-      // The body of the window scrolls here, and its scrollbar stands at the right edge of every row.
-      .map((line) => line.replace(/█+\s*$/, ""))
+    const labelled = withoutBar(screen)
       .map((line) => /^\s*(.+?)\s\s+(.*?)\s*$/.exec(line))
       .filter((match) => match !== null)
       .map((match) => `${match[1]}: ${match[2]}`)

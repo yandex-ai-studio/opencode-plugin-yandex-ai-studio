@@ -1,12 +1,12 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Show } from "solid-js"
 import { COMMAND_GROUP, pluginCommands } from "../commands.js"
-import { DEFAULT_PROVIDER_ID, type AnalyticsReport, type DebugReport, type FolderList, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { DEFAULT_PROVIDER_ID, type AnalyticsReport, type DebugReport, type FolderList, type PluginUpdate, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
 import { AnalyticsDialog } from "./analytics.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
 import { FolderDialog } from "./folder.js"
-import { serverOf } from "./rpc.js"
+import { checkPlugin, serverOf, updatePlugin } from "./rpc.js"
 import { SignInWindow } from "./signin.js"
 import { UsageDialog } from "./usage.js"
 import {
@@ -19,7 +19,10 @@ import {
   limitReachedMessage,
   NO_SIGN_IN,
   type NoSignIn,
+  type ToastVariant,
   type UsagePercentages,
+  updateHint,
+  onCentredSentence,
 } from "./text.js"
 import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibility.js"
 
@@ -45,6 +48,11 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
  * - the indicators are shown where the plugin is of use (`visibility.ts`):
  *   on the home screen, and inside a session only when a model of the plugin
  *   is selected there or OpenCode has no models at all
+ * - the bottom line of the home screen also tells of a newer version of the
+ *   plugin when OpenCode found one in npm (the state `available` of the
+ *   answer of `status`): `… has an update. Run /yc-update`, with no toast —
+ *   the line is the message. A click on the line runs the command. The advice
+ *   to sign in takes the line first.
  * - the commands of the plugin are declared once (`src/commands.ts`), and
  *   each is in the command palette (Ctrl+P); `/yc-usage` and `/yc-debug`
  *   are commands of this part in the prompt too: wherever their name is
@@ -52,7 +60,9 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
  *   subscription and both quota windows; `/yc-debug`: what the plugin
  *   received, the token state, the models and the quota). `/yc-auth` and
  *   `/yc-signout` are commands of the server; chosen in the palette, they are
- *   asked of the server part here, without a session
+ *   asked of the server part here, without a session. `/yc-update` is a
+ *   command of this part as well: it asks OpenCode itself to check npm and
+ *   install the newer version (`src/tui/rpc.ts`).
  */
 export default Plugin.define({
   id: "yandex-ai-studio.tui",
@@ -98,10 +108,17 @@ export default Plugin.define({
      * session on its model follow the answer.
      */
     const [providerID, setProviderID] = createSignal<string>(DEFAULT_PROVIDER_ID)
+    /**
+     * What the plugin knows about a newer version of itself (the `plugin` of
+     * the answer of `status`): the hint on the home screen and the command
+     * `/yc-update` read it. Unknown until the first answer.
+     */
+    const [pluginUpdate, setPluginUpdate] = createSignal<PluginUpdate>({ state: "unknown" })
     const refreshStatus = (quiet = false) =>
-      server.call<{ state: string; providerID?: string }>("status", {}, { alive: () => alive }).then((attempt) => {
+      server.call<{ state: string; providerID?: string; plugin: PluginUpdate }>("status", {}, { alive: () => alive }).then((attempt) => {
         if (attempt.ok && attempt.value && alive) {
           if (attempt.value.providerID !== undefined) setProviderID(attempt.value.providerID)
+          if (attempt.value.plugin !== undefined) setPluginUpdate(attempt.value.plugin)
           applyState(attempt.value.state, quiet)
         }
       })
@@ -368,6 +385,11 @@ export default Plugin.define({
       void refreshUsage()
       void refreshStage()
     })
+    // What the plugin knows about a newer version of itself changed (see `update.changed`): the state is asked for
+    // anew, and nothing is shown on top of it — the hint on the home screen is what tells of a newer version.
+    const stopUpdate = server.events.on("update.changed", () => {
+      void refreshStatus(true)
+    })
 
     void refreshStatus()
     void refreshUsage()
@@ -432,6 +454,20 @@ export default Plugin.define({
       const absent = noSignIn()
       return absent !== undefined && !waiting() && onScreen().shown ? NO_SIGN_IN[absent] : undefined
     })
+    /**
+     * The one line the plugin has room for on the home screen (`home.footer`):
+     * the advice to sign in when there is no sign-in, otherwise the hint that
+     * npm has a newer version of the plugin; undefined when there is neither.
+     * The sign-in comes first: without it the plugin does not work, and the
+     * newer version can wait.
+     */
+    const homeLine = createMemo(() => {
+      const sign = advice()
+      if (sign !== undefined) return { kind: "sign-in" as const, text: sign.toast }
+      const update = pluginUpdate()
+      if (update.state === "available" && onScreen().shown) return { kind: "update" as const, text: updateHint(update) }
+      return undefined
+    })
     // Three places, each with the room it has. Each is shown where `onScreen`
     // says the plugin is to be seen:
     // - the row under the prompt input (`prompt.footer.status`): the indicator
@@ -463,17 +499,34 @@ export default Plugin.define({
     context.ui.slot({
       before: "home.footer",
       render: () => (
-        <Show when={advice()} keyed>
-          {(current) => (
-            // Centred like the prompt input of the home screen: the text takes
-            // the whole width of the line and is aligned to its middle, so the
-            // sentence stands on the axis of the input at any width of the
-            // terminal. (A box with `justifyContent="center"` does not do it:
-            // in this place the box gets only the width of its content.)
-            <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
-              {current.toast}
-            </text>
-          )}
+        <Show when={homeLine()} keyed>
+          {(current) =>
+            current.kind === "update" ? (
+              // A click on the sentence runs /yc-update, the way a click on an indicator does what it stands for. The
+              // line is as wide as the terminal, and the sentence alone is the way to run the command: a click in the
+              // empty part of the line is not one (`onCentredSentence`).
+              <text
+                fg={context.theme.text.feedback.info.base}
+                width="100%"
+                textAlign="center"
+                onMouseUp={(event) => {
+                  const line = event.currentTarget
+                  if (line !== null && onCentredSentence({ x: line.x, width: line.width }, current.text, event.x)) void runUpdate()
+                }}
+              >
+                {current.text}
+              </text>
+            ) : (
+              // Centred like the prompt input of the home screen: the text takes
+              // the whole width of the line and is aligned to its middle, so the
+              // sentence stands on the axis of the input at any width of the
+              // terminal. (A box with `justifyContent="center"` does not do it:
+              // in this place the box gets only the width of its content.)
+              <text fg={context.theme.text.feedback.error.base} width="100%" textAlign="center">
+                {current.text}
+              </text>
+            )
+          }
         </Show>
       ),
     })
@@ -603,6 +656,58 @@ export default Plugin.define({
       toldByEvents++
       void refreshStatus()
     }
+    /**
+     * The action of `/yc-update`: the plugin is updated to the version npm
+     * has. OpenCode is asked to ask npm right now — the mark in its list of
+     * the plugins may be a day old — and, when there is a newer version, to
+     * install it (`src/tui/rpc.ts`). OpenCode then loads both parts of the
+     * plugin anew from the new version, this part included, so nothing is
+     * told of the success from here: the hint on the home screen goes away
+     * with the reload. The toasts are those of the command alone — what it
+     * is doing and what went wrong — and never an announcement of a newer
+     * version: the line on the home screen is what tells of it.
+     */
+    const runUpdate = async () => {
+      const tell = (message: string, variant: ToastVariant) =>
+        context.ui.toast.show({ title: "Yandex AI Studio", message, variant, duration: 10_000 })
+      let current = pluginUpdate()
+      // Right after the start the last answer of `status` may be older than the list of OpenCode — the plugin is not
+      // listed in it yet —, and the command would say there is nothing to update. So the state is asked for anew
+      // first, and only a state that is unknown after that is told of.
+      if (current.state === "unknown") {
+        await refreshStatus(true)
+        if (!alive) return
+        current = pluginUpdate()
+      }
+      if (current.state === "disabled") {
+        await tell("The check for updates is switched off: the option updateCheck of the plugin is false.", "warning")
+        return
+      }
+      if (current.state === "local") {
+        await tell("This copy of the Yandex AI Studio plugin runs from a directory: /yc-update updates a plugin installed from npm.", "info")
+        return
+      }
+      if (current.state === "unknown") {
+        await tell("OpenCode does not list the Yandex AI Studio plugin as a package: there is nothing to update.", "warning")
+        return
+      }
+      const installing = () => tell("OpenCode is already installing a newer version of the Yandex AI Studio plugin.", "info")
+      if (current.state === "updating") return installing()
+      const checked = await checkPlugin(context, current.target)
+      if (!alive) return
+      if (!checked.ok) return tell(`OpenCode could not check for a newer version of the Yandex AI Studio plugin: ${checked.error}`, "error")
+      if (checked.value.state === "updating") return installing()
+      const version = "version" in checked.value ? checked.value.version : undefined
+      if (checked.value.state !== "available")
+        return tell(`Yandex AI Studio plugin${version !== undefined ? ` ${version}` : ""} is the latest version.`, "info")
+      void tell(`Updating the Yandex AI Studio plugin${version !== undefined ? ` ${version}` : ""}…`, "info")
+      const updated = await updatePlugin(context, current.target)
+      if (!alive) return
+      // The update may end without the reload that was expected (the new version did not load: OpenCode keeps this
+      // one, and tells of it with a toast of its own): the state is asked for anew all the same.
+      if (!updated.ok) await tell(`The update of the Yandex AI Studio plugin did not go through: ${updated.error}`, "error")
+      void refreshStatus()
+    }
     context.keymap.layer(() => ({
       mode: "global",
       commands: pluginCommands().flatMap((command) => {
@@ -620,10 +725,13 @@ export default Plugin.define({
               else openFolder()
               return
             }
+            if (command.run.kind === "update") return void runUpdate()
             void askAction(command.run.method)
           },
         }
-        return command.run.kind === "window" ? [{ ...named, slash: { name: command.name, arguments: true as const } }] : [named]
+        // A command that owns its name in the prompt — it opens a window or updates the plugin — runs itself wherever
+        // its name is submitted; the actions are commands of the server, and a name belongs to one part.
+        return command.run.kind === "action" ? [named] : [{ ...named, slash: { name: command.name, arguments: true as const } }]
       }),
     }))
 
@@ -632,6 +740,7 @@ export default Plugin.define({
       stopSucceeded()
       stopFailed()
       stopChanged()
+      stopUpdate()
       stopUsage()
       stopReport()
       // The part is gone: the window must not stay without the code that closes it.

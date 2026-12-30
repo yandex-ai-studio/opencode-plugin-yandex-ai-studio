@@ -164,9 +164,11 @@ export const CAN_RUN: boolean =
  * fake sign-in server (`signIn`) is started for the sandbox and the browser
  * is the stand-in (`FAKE_BROWSER`), which signs in at once unless the test
  * tells it otherwise through the variables `FAKE_BROWSER*`. `login` is the
- * login page of the fake sign-in server (see `startFakeOAuth`).
+ * login page of the fake sign-in server (see `startFakeOAuth`). With
+ * `package` the plugin is configured as that package — installed into the
+ * cache of OpenCode by `installPlugin` — and not as this repository.
  */
-export function sandbox(setup: { login?: "auto" | "page" } = {}) {
+export function sandbox(setup: { login?: "auto" | "page"; package?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "yandex-ai-studio-run-"))
   const home = join(dir, "home")
   // The temporary directory of the OpenCode of this sandbox; the lock of the token refresh is made in it.
@@ -179,6 +181,8 @@ export function sandbox(setup: { login?: "auto" | "page" } = {}) {
   const browserLog = join(dir, "browser.log")
   let options: Record<string, unknown> = {}
   let config: Record<string, unknown> = {}
+  // Where `opencode plugin add` writes the package it installed: the global configuration of OpenCode (seen live on 2.5.1).
+  const globalConfig = join(dir, "config", "opencode.json")
   const context = {
     dir,
     signIn,
@@ -223,9 +227,33 @@ export function sandbox(setup: { login?: "auto" | "page" } = {}) {
         // The browser of the plugin is the stand-in of the tests: the real one is never opened.
         BROWSER: FAKE_BROWSER,
         FAKE_BROWSER_LOG: browserLog,
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [{ package: REPO, options }] }),
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, plugins: [{ package: setup.package ?? REPO, options }] }),
         ...extra,
       }
+    },
+    /**
+     * Installs the plugin of this sandbox as a package, the way `opencode
+     * plugin add` does, from the registry named: OpenCode keeps the package
+     * in the cache of this sandbox and finds it there at every start. The
+     * command also writes the package into the global configuration; that
+     * entry is removed, so the plugin stays configured one way only — through
+     * the environment of this sandbox, with its options. Needs `package` in
+     * the setup of the sandbox. The environment of the command is given the
+     * registry (`npm_config_registry`): OpenCode reads the settings of npm
+     * with the environment of its process.
+     */
+    async installPlugin(registry: { readonly baseURL: string }) {
+      if (setup.package === undefined) throw new Error("installPlugin needs the package of the sandbox")
+      const had = existsSync(globalConfig)
+      // `this.env`: the method of the sandbox, not the constant of the cleaned environment of the outer scope.
+      const result = await runOpenCode(
+        ["plugin", "add", setup.package],
+        this.env({ npm_config_registry: registry.baseURL, OPENCODE_CONFIG_CONTENT: "{}" }),
+        dir,
+      )
+      if (!had) rmSync(globalConfig, { force: true })
+      if (result.code !== 0) throw new Error(`opencode plugin add ended with ${result.code}: ${result.stderr || result.stdout}`)
+      return result
     },
     cleanup: () => {
       signIn.close()

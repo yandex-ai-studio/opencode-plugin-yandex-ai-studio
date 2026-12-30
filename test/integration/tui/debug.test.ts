@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { FOLDER } from "../opencode-run/helpers.js"
-import { CAN_RUN, TEST_TIMEOUT, accessToken, fixture, openDebug } from "./helpers.js"
+import { CAN_RUN, TEST_TIMEOUT, accessToken, fixture, openDebug, withoutBar } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
@@ -18,7 +18,9 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
   })
 
   test("/yc-debug opens a window with the options, the subscription with its quota, the token and the models; Esc closes it", async () => {
-    const screen = await fx.openTui()
+    // The whole window is to be on the screen here, to the log and the footer: the body is longer than the
+    // window at forty rows, so the terminal is taller.
+    const screen = await fx.openTui(undefined, {}, { rows: 60 })
     const window = await openDebug(screen)
     expect(window.some((line) => line.includes("Options"))).toBe(true)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)
@@ -50,9 +52,10 @@ describe.skipIf(!CAN_RUN)("the window of /yc-debug in the TUI", () => {
 
   test("a key of the config that is not an option of this version is named as ignored, not listed as an option", async () => {
     const screen = await fx.openTui(undefined, { modelsEndpoint: null })
-    // With the ignored key the body is a row longer than the window at this height of the terminal, so the
-    // window scrolls and draws its bar on the right of every row: the rows are read without it.
-    const window = (await openDebug(screen)).map((line) => line.replace(/█+\s*$/, ""))
+    // The body scrolls at this height of the terminal, and the window draws its bar at the right of every row:
+    // the rows are read without it.
+    await openDebug(screen)
+    const window = withoutBar(screen)
     expect(window.some((line) => /Ignored\s+options this version does not read: modelsEndpoint\s*$/.test(line))).toBe(true)
     expect(window.some((line) => /modelsEndpoint\s+null\s*$/.test(line))).toBe(false)
     expect(window.some((line) => /folderId\s+b1gfixtures000000000/.test(line))).toBe(true)

@@ -22,8 +22,9 @@ import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
-import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
-import { pluginUserAgent } from "./user-agent.js"
+import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type PluginUpdate, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { pluginUserAgent, PLUGIN_VERSION } from "./user-agent.js"
+import { listedAs, type ListedPlugin, PLUGIN_ID, updateOf } from "./plugin-update.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -108,6 +109,13 @@ export interface Options {
    * by default). `null` switches the analytics off like `analytics: false`.
    */
   analyticsEndpoint?: string | null
+  /**
+   * Whether the plugin tells about a newer version of itself in npm — the
+   * hint on the home screen and the command `/yc-update` — from the check
+   * for updates OpenCode makes by itself (default: `true`). With `false`
+   * neither is shown; the check of OpenCode itself is not its to switch off.
+   */
+  updateCheck?: boolean
 }
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
@@ -184,6 +192,7 @@ export const OPTION_NAMES = [
   "oauthCallbackPort",
   "analytics",
   "analyticsEndpoint",
+  "updateCheck",
 ] as const satisfies readonly (keyof Options)[]
 type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
 const everyOptionIsNamed: EveryOptionIsNamed = true
@@ -297,12 +306,12 @@ async function oauthSourceFromOptions(
 }
 
 export default Plugin.define({
-  id: "yandex-ai-studio",
+  id: PLUGIN_ID,
   async setup(ctx) {
     // The messages of the plugin go to its own log file, never to the console
     // (see src/log.ts). It is made first: everything below may need it.
     const log = createLogger()
-    log.info("plugin loaded", { level: log.level })
+    log.info("plugin loaded", { level: log.level, version: PLUGIN_VERSION })
     const o = (ctx.options ?? {}) as Options
     // The names only: the values are in the window of `/yc-debug`, and the log must stay short.
     log.debug("options set", { options: Object.keys(o).filter((name) => o[name as keyof Options] !== undefined).sort() })
@@ -313,6 +322,24 @@ export default Plugin.define({
       .map(([name]) => name)
       .sort()
     if (unknownOptions.length > 0) log.warn("options this version does not read", { options: unknownOptions.join(", ") })
+    // ---- a newer version of the plugin ----
+    // OpenCode checks the packages of the plugins by itself and marks the
+    // plugin in its list (see `src/plugin-update.ts`). The mark is read each
+    // time it is asked for, so the answer of `status` is that of the moment;
+    // the event `plugin.updated` of OpenCode makes the plugin read it when it
+    // changes. The option switches it all off.
+    const updateCheck = o.updateCheck !== false
+    const readUpdate = async (): Promise<PluginUpdate> => {
+      if (!updateCheck) return { state: "disabled" }
+      let list: readonly ListedPlugin[] | undefined
+      try {
+        list = (await ctx.plugin.list()).data
+      } catch (err) {
+        // The plugin goes on without the knowledge of a newer version: the next event or the next call asks again.
+        log.warn("the list of the plugins of OpenCode did not answer", { error: (err as Error).message })
+      }
+      return updateOf(listedAs(list, PLUGIN_ID), { updateCheck })
+    }
     // A new start of OpenCode begins the count of the browser sign-ins
     // again. The record of the count keeps the process that made it: one of
     // another process belongs to a start that is over.
@@ -587,7 +614,7 @@ export default Plugin.define({
         await pendingCheck
         const s = manager.status()
         // The id of the provider goes with the state: the interface part is not told the options of the plugin.
-        return withoutEmpty({ state: manager.phase(), expiresAt: s.expiresAt, providerID })
+        return withoutEmpty({ state: manager.phase(), expiresAt: s.expiresAt, providerID, plugin: await readUpdate() })
       },
       /** The stage of the window of the sign-in: the same in every window of OpenCode. The moment of writing stays in the storage. A window left open by a sign-in that is over is closed first. */
       stage: async () => {
@@ -685,6 +712,8 @@ export default Plugin.define({
         const browserSignIns = (await readMarks()).failedAttempt?.browserSignIns ?? 0
         // Why there is no quota, when the plugin knows it.
         const usageError = usage.snapshot === undefined ? usageMissing() : undefined
+        // The version of this copy and what OpenCode told about a newer one: read now, like the state of the token.
+        const pluginUpdate = await readUpdate()
         return {
           // The options of this version that are set. The keys that are not
           // read stand apart, so that they are not taken for working options.
@@ -728,6 +757,8 @@ export default Plugin.define({
           usage: usage.snapshot ?? null,
           // Why there is no quota, when the plugin knows it (see `usageMissing`).
           ...(usageError !== undefined ? { usageError } : {}),
+          // The plugin itself: the version of this copy, and what OpenCode told about a newer one.
+          plugin: { version: PLUGIN_VERSION, update: pluginUpdate },
           // Where the messages of the plugin go, and how many of them were lost.
           log: { file: log.file, level: log.level, ...(log.failures() > 0 ? { failures: log.failures() } : {}) },
         }
@@ -1600,8 +1631,57 @@ export default Plugin.define({
       }
     })()
 
+    // ---- a newer version of the plugin: the list of the plugins of OpenCode changed ----
+    /**
+     * Reads the state of the update anew and, when it differs from the state
+     * told last, tells every interface part (`update.changed`): each asks
+     * for the state itself, as after `yandex-auth.changed`. Nothing is read
+     * or told with the option `updateCheck` off: there is nothing to show.
+     *
+     * The first read is told as well. It is not enough to compare with what
+     * was read last: the interface part may ask `status` between two reads
+     * and learn a state that the next read finds the same as the one before
+     * it — then no event would come, and the hint would be missing until the
+     * state changed again (found in the review of PR #92). An interface part
+     * asked for the state when it started, so one more question costs little;
+     * a missing hint costs the update.
+     */
+    let updateTold: string | undefined
+    const updateChanged = async (): Promise<void> => {
+      if (!updateCheck) return
+      const next = await readUpdate()
+      const told = JSON.stringify(next)
+      // Nothing told yet differs from every state.
+      if (told === updateTold) return
+      updateTold = told
+      log.info("the state of the update of the plugin", {
+        state: next.state,
+        ...(next.state === "available" || next.state === "updating" || next.state === "current" ? { version: next.version ?? "unknown" } : {}),
+      })
+      await rpc.events.emit("update.changed", {} as never).catch(() => {})
+    }
+    // The check of OpenCode runs after the `setup()` of the plugin: the first event of the bus comes before its result
+    // (the list without the mark), the next one with it. The state is read now as well: a check that ended before the
+    // subscription started is told from here, and the timer below is the way that works without the event.
+    void updateChanged()
+    void (async () => {
+      try {
+        for await (const _event of await ctx.event.subscribe({ types: ["plugin.updated"], signal: subscription.signal })) {
+          await updateChanged()
+        }
+      } catch (err) {
+        // After the unload the subscription is ended by the plugin itself.
+        if (!subscription.signal.aborted)
+          log.warn("the plugin does not learn at once that OpenCode changed the list of the plugins", { error: (err as Error).message })
+      }
+    })()
+
     // The timer is the way that always works, every two minutes:
-    const windowTimer = setInterval(() => void checkOtherWindows("timer"), 2 * 60_000)
+    const windowTimer = setInterval(() => {
+      void checkOtherWindows("timer")
+      // And the state of the update, should the event of OpenCode have been missed.
+      void updateChanged()
+    }, 2 * 60_000)
 
     // ---- periodic check: refresh ahead of expiry, and stale model inventory ----
     const timer = setInterval(

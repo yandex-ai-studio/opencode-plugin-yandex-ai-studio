@@ -14,8 +14,11 @@ import pkg from "../package.json" with { type: "json" }
 /** What OpenCode tells the plugin about itself: the `app` of the context. */
 export type AppInfo = { readonly name: string; readonly version: string; readonly channel: string }
 
+/** The version of this copy of the plugin, as its `package.json` names it: the `User-Agent` and the window of `/yc-debug` (`Version`) name it. */
+export const PLUGIN_VERSION: string = pkg.version
+
 /** The name and the version of the plugin as the `User-Agent` shows them. */
-export const PLUGIN = `${pkg.name}/${pkg.version}`
+export const PLUGIN = `${pkg.name}/${PLUGIN_VERSION}`
 
 /**
  * The `User-Agent` OpenCode sends with a request to a model. It is the formula

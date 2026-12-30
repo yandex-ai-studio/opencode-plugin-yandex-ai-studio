@@ -26,6 +26,7 @@ const debugReport = (): DebugReport => ({
   token: { state: "valid", refreshing: false, preview: "t0ken-…(31)", browserSignIns: 0 },
   models: { total: 13, configured: 2, remote: 11, fromSavedList: false },
   usage: { planType: "pro", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
+  plugin: { version: "1.4.5", update: { state: "local", path: "/repo" } },
   log: { file: "/tmp/opencode-yandex-ai-studio.log", level: "INFO" },
 })
 
@@ -692,6 +693,269 @@ describe("the interface part of the plugin", () => {
     })
   })
 
+  describe("a newer version of the plugin", () => {
+    /** The plugin as a package, with what OpenCode told about a newer version. */
+    const PACKAGE = "opencode-yandex-ai-studio"
+    const installed = { version: "1.4.5", target: PACKAGE }
+    const available = { state: "available" as const, ...installed }
+    const current = { state: "current" as const, ...installed }
+    /** The answer of the server part with a sign-in, and what it knows about a newer version; `change` moves it later. */
+    const withUpdate = (update: unknown) => {
+      let known = update
+      const answers = { status: () => ({ state: "valid", plugin: known }) }
+      return { answers, change: (next: unknown) => (known = next) }
+    }
+    /** The list of the plugins as `plugin.check` answers it: the plugin with fresh marks of OpenCode. */
+    const listed = (marks: Record<string, unknown>) => ({ data: [{ id: "yandex-ai-studio", source: { type: "package", target: PACKAGE, version: "1.4.5", ...marks } }] })
+    /** Waits until the bottom line of the home screen shows text, and returns it. */
+    const homeLineShown = async () => {
+      for (let i = 0; i < 100 && (await fake.slotText("home.footer")) === ""; i++) await Bun.sleep(10)
+      return fake.slotText("home.footer")
+    }
+
+    test("the hint is the bottom line of the home screen as long as the newer version is not installed, and no toast announces it", async () => {
+      await restart(withUpdate(available).answers)
+
+      // The same line the advice to sign in takes, centred; the indicator under the prompt input is not taken.
+      expect(await homeLineShown()).toMatch(/^ +Yandex AI Studio plugin 1\.4\.5 has an update\. Run \/yc-update *$/)
+      expect(await fake.promptFooter()).toBe("")
+      // The hint is the message: nothing is shown on top of it.
+      await Bun.sleep(50)
+      expect(fake.toasts).toEqual([])
+      expect(fake.notifications).toEqual([])
+    })
+
+    test("nothing is hinted in the other states: current, being installed, a local copy, the check switched off, unknown", async () => {
+      for (const update of [
+        current,
+        { state: "updating", ...installed },
+        { state: "local", path: "/repo" },
+        { state: "disabled" },
+        { state: "unknown" },
+      ]) {
+        await restart(withUpdate(update).answers)
+        await Bun.sleep(30)
+        expect(await fake.slotText("home.footer")).toBe("")
+      }
+    })
+
+    test("the sign-in comes first: without it the advice takes the line, and the hint takes it back after the sign-in", async () => {
+      let state = "signed-out"
+      await restart({ status: () => ({ state, plugin: available }) })
+      expect(await homeLineShown()).toMatch(/^ +Yandex AI Studio is not signed in\. Run \/yc-auth to sign in\. *$/)
+
+      // Signed in: the line is the hint now. The toasts are those of the sign-in — its state and its event; the hint has none of its own.
+      state = "valid"
+      fake.emit("auth.succeeded", { expiresAt: EXPIRES_AT })
+      expect(await homeLineShown()).toMatch(/^ +Yandex AI Studio plugin 1\.4\.5 has an update\. Run \/yc-update/)
+      expect(fake.toasts.every((toast) => !toast.message.includes("update"))).toBe(true)
+    })
+
+    test("the line follows what the server part knows: `update.changed` asks the state anew", async () => {
+      const { answers, change } = withUpdate(current)
+      await restart(answers)
+      await Bun.sleep(30)
+      expect(await fake.slotText("home.footer")).toBe("")
+
+      // OpenCode finished its check and found a newer version: the server part tells, the line appears.
+      change(available)
+      fake.emit("update.changed", {})
+      expect(await homeLineShown()).toMatch(/has an update\. Run \/yc-update/)
+
+      // The newer version is installed: the line is gone, and nothing was shown on top of it.
+      change(current)
+      fake.emit("update.changed", {})
+      for (let i = 0; i < 100 && (await fake.slotText("home.footer")) !== ""; i++) await Bun.sleep(10)
+      expect(await fake.slotText("home.footer")).toBe("")
+      expect(fake.toasts).toEqual([])
+    })
+
+    test("the line is an indicator of the plugin: it is not shown on a screen of another kind", async () => {
+      await restart(withUpdate(available).answers)
+      const line = await fake.mountSlot("home.footer")
+      try {
+        expect(await line.text()).toMatch(/has an update\. Run \/yc-update/)
+        // A session on a model of another provider: the decision of the interface part hides everything.
+        session(OTHER_MODEL)
+        expect(await line.text()).toBe("")
+        // A session on a model of the plugin is shown the indicators again (on the home screen the line stands whatever the model).
+        session()
+        expect(await line.text()).toMatch(/has an update\. Run \/yc-update/)
+      } finally {
+        await line.dispose()
+      }
+    })
+
+    test("a click on the sentence of the hint runs /yc-update; a click in the empty part of the line does not", async () => {
+      await restart(withUpdate(available).answers)
+      const line = await fake.mountSlot("home.footer")
+      try {
+        const sentence = "Yandex AI Studio plugin 1.4.5 has an update. Run /yc-update"
+        const shown = await line.text()
+        // The sentence is centred in the line, which is as wide as the terminal: the line alone would be a large
+        // target for a stray click at the bottom of the home screen.
+        const from = shown.indexOf(sentence)
+        expect(from).toBeGreaterThan(0)
+        // The line is as wide as the terminal of the test renderer.
+        expect(from + sentence.length).toBeLessThan(80)
+
+        // A click in the empty part of the line, on either side of the sentence, asks for nothing.
+        await line.click(0, 0)
+        await line.click(from - 1, 0)
+        await line.click(from + sentence.length, 0)
+        await Bun.sleep(30)
+        expect(fake.pluginCalls).toEqual([])
+
+        // A click on the sentence: anywhere on it.
+        await line.click(from, 0)
+        await Bun.sleep(30)
+        expect(fake.pluginCalls.map((call) => call.method)).toEqual(["check"])
+        await line.click(from + sentence.length - 1, 0)
+        await Bun.sleep(30)
+        expect(fake.pluginCalls.map((call) => call.method)).toEqual(["check", "check"])
+      } finally {
+        await line.dispose()
+      }
+    })
+
+    describe("the command /yc-update", () => {
+      /** Waits until the command is done asking OpenCode: the given number of calls, or a toast. */
+      const callsBecome = async (count: number) => {
+        for (let i = 0; i < 100 && fake.pluginCalls.length < count; i++) await Bun.sleep(10)
+        await Bun.sleep(30)
+        return fake.pluginCalls
+      }
+
+      test("asks OpenCode to ask npm right now, and installs the newer version it finds; nothing is told of the success", async () => {
+        let statusCalls = 0
+        await restart({ ...withUpdate(available).answers, status: () => (statusCalls++, { state: "valid", plugin: available }) })
+        fake.pluginAnswers.check = () => listed({ outdated: true })
+
+        await fake.runCommand("yandex-ai-studio.update")
+        const calls = await callsBecome(2)
+
+        // The check asks for the package by name, with the location of the window; the update does the same.
+        expect(calls).toEqual([
+          { method: "check", input: { location: { directory: "/project" }, target: PACKAGE } },
+          { method: "update", input: { location: { directory: "/project" }, targets: [PACKAGE] } },
+        ])
+        // The toasts are those of the command: what it is doing. The success is not told from here — the plugin is
+        // loaded anew from the new version, and the hint goes away with it.
+        expect(fake.toasts).toEqual([{ title: TITLE, message: "Updating the Yandex AI Studio plugin 1.4.5…", variant: "info", duration: 10_000 }])
+        // The state is asked for anew all the same: the update may end without the reload.
+        expect(statusCalls).toBeGreaterThan(1)
+      })
+
+      test("when npm has nothing newer, says so and installs nothing", async () => {
+        await restart(withUpdate(available).answers)
+        // The mark of OpenCode was a day old: npm answers that 1.4.5 is the latest.
+        fake.pluginAnswers.check = () => listed({})
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(1)).map((call) => call.method)).toEqual(["check"])
+        expect(fake.toasts).toEqual([{ title: TITLE, message: "Yandex AI Studio plugin 1.4.5 is the latest version.", variant: "info", duration: 10_000 }])
+      })
+
+      test("a check that finds the plugin already being installed says so, and installs nothing more", async () => {
+        await restart(withUpdate(available).answers)
+        fake.pluginAnswers.check = () => listed({ outdated: true, updating: true })
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(1)).map((call) => call.method)).toEqual(["check"])
+        expect(fake.toasts).toEqual([
+          { title: TITLE, message: "OpenCode is already installing a newer version of the Yandex AI Studio plugin.", variant: "info", duration: 10_000 },
+        ])
+      })
+
+      test("while OpenCode is already installing, says so and asks nothing", async () => {
+        await restart(withUpdate({ state: "updating", ...installed }).answers)
+
+        await fake.runCommand("yandex-ai-studio.update")
+        await Bun.sleep(30)
+        expect(fake.pluginCalls).toEqual([])
+        expect(fake.toasts).toEqual([
+          { title: TITLE, message: "OpenCode is already installing a newer version of the Yandex AI Studio plugin.", variant: "info", duration: 10_000 },
+        ])
+      })
+
+      test("a local copy, a switched-off check, and a plugin OpenCode does not list say why nothing can be done", async () => {
+        const said: [string, string][] = []
+        for (const [update, message, variant] of [
+          [{ state: "local", path: "/repo" }, "This copy of the Yandex AI Studio plugin runs from a directory: /yc-update updates a plugin installed from npm.", "info"],
+          [{ state: "disabled" }, "The check for updates is switched off: the option updateCheck of the plugin is false.", "warning"],
+          [{ state: "unknown" }, "OpenCode does not list the Yandex AI Studio plugin as a package: there is nothing to update.", "warning"],
+        ] as const) {
+          await restart(withUpdate(update).answers)
+          await fake.runCommand("yandex-ai-studio.update")
+          await Bun.sleep(20)
+          said.push([fake.toasts.at(-1)?.message ?? "", fake.toasts.at(-1)?.variant ?? ""])
+          expect(fake.toasts).toHaveLength(1)
+          // Nothing was asked of OpenCode: there is nothing to ask.
+          expect(fake.pluginCalls).toEqual([])
+        }
+        expect(said).toEqual([
+          ["This copy of the Yandex AI Studio plugin runs from a directory: /yc-update updates a plugin installed from npm.", "info"],
+          ["The check for updates is switched off: the option updateCheck of the plugin is false.", "warning"],
+          ["OpenCode does not list the Yandex AI Studio plugin as a package: there is nothing to update.", "warning"],
+        ])
+        // Nothing was asked of OpenCode: there is nothing to ask.
+        expect(fake.pluginCalls).toEqual([])
+      })
+
+      test("right after the start the state may be unknown although OpenCode lists the plugin: the command asks for the state anew first", async () => {
+        const { answers, change } = withUpdate({ state: "unknown" })
+        await restart(answers)
+        // The list of OpenCode came since the first answer of the server part: the next answer knows the newer version.
+        change(available)
+        fake.pluginAnswers.check = () => listed({ outdated: true })
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(2)).map((call) => call.method)).toEqual(["check", "update"])
+        expect(fake.toasts.map((toast) => toast.variant)).toEqual(["info"])
+      })
+
+      test("a refusal of OpenCode is said as an error, and nothing is installed after a refused check", async () => {
+        await restart(withUpdate(available).answers)
+        fake.pluginAnswers.check = () => {
+          throw { type: "rpc.internal", message: "npm could not be reached" }
+        }
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(1)).map((call) => call.method)).toEqual(["check"])
+        expect(fake.toasts).toEqual([
+          { title: TITLE, message: "OpenCode could not check for a newer version of the Yandex AI Studio plugin: npm could not be reached", variant: "error", duration: 10_000 },
+        ])
+      })
+
+      test("a refused update is said as an error, after the toast that said the plugin was being updated", async () => {
+        await restart(withUpdate(available).answers)
+        fake.pluginAnswers.check = () => listed({ outdated: true })
+        fake.pluginAnswers.update = () => {
+          throw { type: "rpc.internal", message: "the registry refused" }
+        }
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(2)).map((call) => call.method)).toEqual(["check", "update"])
+        expect(fake.toasts.map((toast) => [toast.message, toast.variant])).toEqual([
+          ["Updating the Yandex AI Studio plugin 1.4.5…", "info"],
+          ["The update of the Yandex AI Studio plugin did not go through: the registry refused", "error"],
+        ])
+      })
+
+      test("chosen in the palette or given in the prompt: the same command, and no session is opened", async () => {
+        await restart(withUpdate(available).answers)
+        expect(fake.commands.find((command) => command.id === "yandex-ai-studio.update")).toMatchObject({
+          title: "Yandex AI Studio: update",
+          description: "Update the Yandex AI Studio plugin",
+          slash: { name: "yc-update", arguments: true },
+        })
+        await fake.runCommand("yandex-ai-studio.update")
+        await callsBecome(1)
+        expect(fake.dialogOpen()).toBe(false)
+      })
+    })
+  })
+
   describe("where the indicators are shown", () => {
     /** The answer of the server part: the user is signed out. */
     const signedOut = { status: () => ({ state: "signed-out" }) }
@@ -957,7 +1221,7 @@ describe("the interface part of the plugin", () => {
   })
 
   describe("the commands", () => {
-    test("every command is in the command palette; the ones that open a window are commands of the prompt too", () => {
+    test("every command is in the command palette; the ones that open a window or update the plugin are commands of the prompt too", () => {
       /** What the plugin registered: the id, the title, the slash command of the prompt and whether the prompt runs it itself. */
       const registered = () => fake.commands.map((command) => [command.id, command.title, command.slash?.name, command.slash?.arguments])
       // The id is what a keybind names: the name of the command without `yc-`.
@@ -969,6 +1233,7 @@ describe("the interface part of the plugin", () => {
         ["yandex-ai-studio.usage", "Yandex AI Studio: usage", "yc-usage", true],
         ["yandex-ai-studio.analytics", "Yandex AI Studio: analytics", "yc-analytics", true],
         ["yandex-ai-studio.switch-folder", "Yandex AI Studio: switch folder", "yc-switch-folder", true],
+        ["yandex-ai-studio.update", "Yandex AI Studio: update", "yc-update", true],
       ])
       for (const command of fake.commands) expect([command.palette, command.group], command.id).toEqual([true, TITLE])
       // The sign-in says what it does.

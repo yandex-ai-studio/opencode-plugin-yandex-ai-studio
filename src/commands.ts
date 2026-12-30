@@ -35,10 +35,16 @@ export interface CommandSpec {
    *   OpenCode runs it inside a session (given on the home screen, it opens
    *   one). From the command palette the interface part asks the server part
    *   for the same action, and no session is opened.
+   * - The plugin is updated to the version npm has. The server part cannot
+   *   update itself: the interface part asks OpenCode itself (`plugin.check`
+   *   and `plugin.update`, the way the dialog `/plugins` does), and OpenCode
+   *   loads both parts anew from the new version. The name is owned like
+   *   that of a window.
    */
   readonly run:
     | { readonly kind: "window"; readonly window: "debug" | "usage" | "analytics" | "folder" }
     | { readonly kind: "action"; readonly method: "signIn" | "signOut" }
+    | { readonly kind: "update" }
 }
 
 /** The group of the commands of the plugin in the command palette. */
@@ -92,6 +98,13 @@ export function pluginCommands(): readonly CommandSpec[] {
       title: "Yandex AI Studio: switch folder",
       description: "Choose the folder Yandex AI Studio works with",
       run: { kind: "window", window: "folder" },
+    },
+    {
+      name: "yc-update",
+      id: "yandex-ai-studio.update",
+      title: "Yandex AI Studio: update",
+      description: "Update the Yandex AI Studio plugin",
+      run: { kind: "update" },
     },
   ]
 }

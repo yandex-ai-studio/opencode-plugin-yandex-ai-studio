@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { YandexAuth } from "../rpc.js"
+import { listedAs, PLUGIN_ID, updateOf, type ListedPlugin } from "../plugin-update.js"
+import { YandexAuth, type PluginUpdate } from "../rpc.js"
 
 /**
  * How the interface part speaks to the server part of the plugin: through
@@ -138,3 +139,44 @@ export function serverOf(context: Plugin.Context) {
     },
   }
 }
+
+/**
+ * The calls to OpenCode itself, for the command `/yc-update`: the one place
+ * of the interface part where the client of OpenCode is taken for anything
+ * but the server part of the plugin. The server part cannot update itself —
+ * it only reads the list of the plugins — so the interface part asks OpenCode
+ * the way its dialog `/plugins` does (seen live on 2.5.1, the stand
+ * `docs/plans/update-probe`):
+ *
+ * - `plugin.check` makes OpenCode ask npm right now whether the package has
+ *   a newer version; otherwise its answer is a day old at most. The answer
+ *   is the list of the plugins with fresh marks, and the entry of the plugin
+ *   is read out of it as the server part reads it (`updateOf`);
+ * - `plugin.update` installs the newer version. OpenCode loads both parts of
+ *   the plugin anew from it — this part included, which is why nothing can
+ *   be told of the success from here: the hint goes away with the reload.
+ *
+ * A refusal is returned as text, like a refusal of the server part
+ * (`Attempt`); the calls are not repeated — OpenCode is there when its
+ * interface part is.
+ */
+export async function checkPlugin(context: Plugin.Context, target: string): Promise<Attempt<PluginUpdate>> {
+  try {
+    const result = await context.client.plugin.check({ location: locationOf(context), target })
+    return { ok: true, value: updateOf(listedAs(result.data as readonly ListedPlugin[], PLUGIN_ID), { updateCheck: true }) }
+  } catch (caught) {
+    return { ok: false, error: refusalText(caught) }
+  }
+}
+
+export async function updatePlugin(context: Plugin.Context, target: string): Promise<Attempt<void>> {
+  try {
+    await context.client.plugin.update({ location: locationOf(context), targets: [target] })
+    return { ok: true, value: undefined }
+  } catch (caught) {
+    return { ok: false, error: refusalText(caught) }
+  }
+}
+
+/** The directory this window of OpenCode works with: the way the dialog `/plugins` of OpenCode names it. */
+const locationOf = (context: Plugin.Context) => context.location ?? context.data.location.default()

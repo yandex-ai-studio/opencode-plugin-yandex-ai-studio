@@ -78,6 +78,18 @@ export interface FakeTuiContext {
   readonly answers: Record<string, (input: never) => unknown>
   /** Violations of the contract in the events the tests sent (empty when everything conforms). */
   readonly contractViolations: readonly string[]
+  /**
+   * Every call of the interface part to OpenCode itself (`client.plugin`),
+   * in order: the method and what it was given. Only `/yc-update` does that
+   * (`src/tui/rpc.ts`).
+   */
+  readonly pluginCalls: readonly { readonly method: "check" | "update"; readonly input: unknown }[]
+  /**
+   * Answers of OpenCode to the calls of `pluginCalls`. Without one `check`
+   * answers the empty list of the plugins and `update` succeeds; a function
+   * that throws is a refusal of OpenCode.
+   */
+  readonly pluginAnswers: { check?: (input: never) => unknown; update?: (input: never) => unknown }
   /** Sends an event of the server part to the interface part. */
   emit(name: EventName, payload: unknown): void
   /**
@@ -175,6 +187,8 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
   const notifications: NotificationShown[] = []
   const answers: Record<string, (input: never) => unknown> = {}
   const contractViolations: string[] = []
+  const pluginCalls: { method: "check" | "update"; input: unknown }[] = []
+  const pluginAnswers: { check?: (input: never) => unknown; update?: (input: never) => unknown } = {}
   const slots = new Map<string, (input: never) => unknown>()
   /** How the plugin claimed each path: `append` or `before`. */
   const placements = new Map<string, string>()
@@ -236,7 +250,20 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
         return Promise.resolve({ ok: true, notification: true, sound: false })
       },
     },
-    client: { rpc: () => rpc },
+    client: {
+      rpc: () => rpc,
+      // The calls to OpenCode itself, the way its dialog `/plugins` makes them: recorded, and answered as the test says.
+      plugin: {
+        check: (input: never) => {
+          pluginCalls.push({ method: "check", input })
+          return Promise.resolve(pluginAnswers.check?.(input) ?? { data: [] })
+        },
+        update: (input: never) => {
+          pluginCalls.push({ method: "update", input })
+          return Promise.resolve(pluginAnswers.update?.(input) ?? { data: undefined })
+        },
+      },
+    },
     data: {
       location: { model: { list: () => models() } },
     },
@@ -296,6 +323,8 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
     notifications,
     answers,
     contractViolations,
+    pluginCalls,
+    pluginAnswers,
     emit(name, payload) {
       contractViolations.push(...validateSchema(YandexAuth.events[name].schema as never, payload, name))
       for (const listener of listeners.get(name) ?? []) listener({ data: payload })

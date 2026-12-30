@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
-import { logFile } from "../../src/log.js"
+import { logFile, whenWritten } from "../../src/log.js"
+import { PLUGIN_VERSION } from "../../src/user-agent.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
 import { type DebugReport, type FolderList, type Report, type UsageRefresh, SUBSCRIPTIONS_URL, subscriptionsUrl } from "../../src/rpc.js"
@@ -15,6 +16,7 @@ import {
   untilPluginLog,
   untilReloads,
   type FakeContext,
+  type FakeListedPlugin,
   type FakeSession,
   type RetryEvent,
 } from "./helpers/fake-context.js"
@@ -25,6 +27,8 @@ const POSIX = process.platform !== "win32"
 /** The fake browser is started as an executable, which needs a shebang: POSIX only. */
 const FAKE_BROWSER = join(import.meta.dir, "..", "helpers", "fake-browser.mjs")
 const STORAGE_KEY = "iam-token"
+/** What the plugin says of a newer version of itself in the unit tests: it is loaded from the repository, not from npm. */
+const LOCAL_UPDATE = { state: "local", path: join(import.meta.dir, "..", "..") } as const
 /**
  * The account of a token as the plugin keeps it with the token, since the
  * sign-in ends with both: the folder the subscriptions named, and the
@@ -174,6 +178,12 @@ afterEach(async () => {
   // A test that moved the clock may have failed before putting the real time back.
   jest.useRealTimers()
   for (const cleanup of cleanups) await cleanup()
+  // The lines the copies asked for while unloading — `plugin unloaded` among them — are written in the background
+  // (the unload does not wait for the file: OpenCode gives it about three seconds). They are waited for here, before
+  // the next test removes the file: a line written later lands in the file of the next test, and a test that counts
+  // its own lines counts it too (seen in CI on Windows, where the file is slower: the first read of the update
+  // state by the copy of the test before came into the next test's file as a second `local`).
+  await whenWritten()
   await sleep(0)
   http.restore()
   for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_BROWSER")) delete process.env[name]
@@ -327,6 +337,7 @@ describe("setup()", () => {
       state: "valid",
       expiresAt: (context.storage.get(STORAGE_KEY) as { expiresAt: number }).expiresAt,
       providerID: "yandex-ai-studio",
+      plugin: LOCAL_UPDATE,
     })
   })
 
@@ -358,7 +369,7 @@ describe("setup()", () => {
     await settle(context)
     expect(lastProvider(context).info).toMatchObject({ id: "my-studio", name: "My Studio" })
     // The id of the provider is part of the state: the interface part cannot read the options, and tells the models of the plugin by it.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "my-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "my-studio", plugin: LOCAL_UPDATE })
   })
 
   test.skipIf(!POSIX)("the folder is found for the account during the sign-in when it is not configured", async () => {
@@ -451,7 +462,7 @@ describe("setup()", () => {
     expect(context.storage.get(STORAGE_KEY)).toBeUndefined()
     expect(settings(context).headers).toBeUndefined()
     // The sign-in went through the browser: what is left is the state of a sign-in that did not happen, and the reason.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(((await context.handlers.debug(undefined as never)) as DebugReport).token.error).toContain("account has no subscription with a folder")
     // The subscriptions were asked once: an answer that is final is not asked again.
     expect(studioCalls().map((c) => c.url.slice(ENDPOINT.length))).toEqual(["/subscriptions"])
@@ -545,7 +556,7 @@ describe("setup()", () => {
     expect(context.contractViolations).toEqual([])
     expect(context.providerAdds[0].info.settings!.apiKey).toBe("PENDING-YC-LOGIN")
     // The attempt broke before the browser was asked for: the state is `failed`, not `missing`.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "failed", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean }
     expect(failure.timedOut).toBe(false)
     expect(failure.reason).toContain("the browser could not be opened")
@@ -592,7 +603,7 @@ describe("setup()", () => {
     delete process.env.FAKE_BROWSER
     await context.commands.get("yc-auth")!()
     expect(browserOpens()).toBe(2)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(reports(context, "success")).toHaveLength(1)
     expect(settings(context).apiKey).toMatch(/^t1\./)
   })
@@ -632,7 +643,7 @@ describe("setup()", () => {
     // The periodic check runs every 20 ms: were the plugin still asking, there would be more.
     await sleep(400)
     expect(browserOpens()).toBe(3)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     const debug = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(debug.token.error).toContain("3 times in a row")
     expect(debug.token.error).toContain("/yc-auth")
@@ -653,14 +664,14 @@ describe("setup()", () => {
     expect(await context.handlers.stage(undefined as never)).toEqual({ stage: "browser", timeoutMs: 60_000 })
     expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([{ name: "auth.stage", payload: { stage: "browser", timeoutMs: 60_000 } }])
     // The state is for the indicator in the status line alone.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     // The window of /yc-debug names the stage of the window of the sign-in as the storage holds it.
     expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "interactive", window: "browser" } })
 
     // The user closed the window: the stage says so, and the sign-in is cancelled.
     expect(await context.handlers.close(undefined as never)).toEqual({ stage: "closed", cancelled: true })
     await until("the cancelled sign-in", () => context.emitted.filter((e) => e.name === "auth.failed").length > 0)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(await context.handlers.debug(undefined as never)).toMatchObject({ token: { state: "signed-out", window: "closed" } })
     const failure = context.emitted.find((e) => e.name === "auth.failed")!.payload as { reason: string; timedOut: boolean; cancelled: boolean }
     expect(failure).toMatchObject({ timedOut: false, cancelled: true })
@@ -715,7 +726,7 @@ describe("setup()", () => {
       cancelled: true,
       reason: expect.stringContaining("cancelled in another window of OpenCode"),
     })
-    expect(await waiter.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio" })
+    expect(await waiter.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(shared.get("failed-sign-in")).toMatchObject({ browser: true, cancelled: true, browserSignIns: 1 })
     expect(shared.get("sign-in-window")).toMatchObject({ stage: "closed", cancelled: true })
     expect([leader, waiter].map((c) => c.contractViolations)).toEqual([[], []])
@@ -918,7 +929,7 @@ describe("the signIn and signOut methods", () => {
     expect(savedToken(context)).not.toBe(STORED)
     expect(settings(context).apiKey).toBe(savedToken(context))
     expect(context.emitted.filter((event) => event.name === "auth.succeeded")).toHaveLength(1)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "valid", expiresAt: expect.any(Number), providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(context.contractViolations).toEqual([])
   })
 
@@ -935,7 +946,7 @@ describe("the signIn and signOut methods", () => {
     expect(reports(context)).toEqual([])
     // The tokens are revoked, as the command does it.
     expect(signedIn(context)).toBe(false)
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "signed-out", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(context.contractViolations).toEqual([])
   })
 
@@ -1544,6 +1555,123 @@ describe("the refreshUsage method", () => {
   })
 })
 
+describe("a newer version of the plugin", () => {
+  const PACKAGE = "opencode-yandex-ai-studio"
+  /** How OpenCode lists a plugin installed as a package. */
+  type PackageSource = Extract<FakeListedPlugin["source"], { type: "package" }>
+  /** The plugin in the list of OpenCode as a package, with the marks OpenCode gives it. */
+  const asPackage = (marks: Partial<PackageSource> = {}): PackageSource => ({ type: "package", target: PACKAGE, version: "0.0.1", ...marks })
+  /** What the plugin knows about a newer version of itself, as `status` answers it. */
+  const known = async (context: FakeContext) => (await context.handlers.status(undefined as never) as { plugin: unknown }).plugin
+  /** The events `update.changed` the plugin has sent so far. */
+  const told = (context: FakeContext) => context.emitted.filter((event) => event.name === "update.changed")
+  /** Waits until the plugin has told of the state of the update `count` times. */
+  async function toldTimes(context: FakeContext, count: number) {
+    for (let i = 0; i < 200 && told(context).length < count; i++) await Bun.sleep(5)
+    expect(told(context)).toHaveLength(count)
+  }
+
+  test("loaded from a directory, as the tests load it: nothing to update; the answer names the directory, the report the version of this copy", async () => {
+    const context = await start({})
+    expect(await known(context)).toEqual(LOCAL_UPDATE)
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    expect(report.plugin).toEqual({ version: PLUGIN_VERSION, update: LOCAL_UPDATE })
+    // The state is read at the start, and the first read is told like any other: an interface part that asked for the state before
+    // a read that found another one must learn of it, and the first read may be the one that found it (PR #92, the review).
+    await toldTimes(context, 1)
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("listed as a package, the answer follows the marks of OpenCode: nothing newer, a newer version in npm, one being installed", async () => {
+    const context = await start({})
+    const entry = context.listed[0]!
+    entry.source = asPackage()
+    expect(await known(context)).toEqual({ state: "current", version: "0.0.1", target: PACKAGE })
+    // The version may be unknown to OpenCode: the package is named alone.
+    entry.source = { type: "package", target: PACKAGE }
+    expect(await known(context)).toEqual({ state: "current", target: PACKAGE })
+    entry.source = asPackage({ outdated: true })
+    expect(await known(context)).toEqual({ state: "available", version: "0.0.1", target: PACKAGE })
+    entry.source = asPackage({ outdated: true, updating: true })
+    expect(await known(context)).toEqual({ state: "updating", version: "0.0.1", target: PACKAGE })
+    // The report of `debug` says the same.
+    expect(((await context.handlers.debug(undefined as never)) as DebugReport).plugin.update).toEqual({ state: "updating", version: "0.0.1", target: PACKAGE })
+  })
+
+  test("a plugin OpenCode does not list, or lists neither as a package nor as a directory, is unknown", async () => {
+    const context = await start({})
+    context.listed[0]!.source = { type: "sdk" }
+    expect(await known(context)).toEqual({ state: "unknown" })
+    context.listed.splice(0, context.listed.length)
+    expect(await known(context)).toEqual({ state: "unknown" })
+  })
+
+  test("the event `plugin.updated` of the bus makes the plugin read the list anew, and `update.changed` is sent once per change", async () => {
+    const context = await start({})
+    // The plugin subscribes to the event of OpenCode alone, next to its own events of the sign-in.
+    expect(context.subscriptions).toContainEqual(["plugin.updated"])
+    // The first read (the plugin from the directory) was told once.
+    await toldTimes(context, 1)
+
+    // OpenCode finished its check and found a newer version.
+    context.listed[0]!.source = asPackage({ outdated: true })
+    context.send("plugin.updated")
+    await toldTimes(context, 2)
+    expect(told(context)).toEqual([
+      { name: "update.changed", payload: {} },
+      { name: "update.changed", payload: {} },
+    ])
+    // The event carries nothing: the interface part asks for the state itself.
+    expect(await known(context)).toEqual({ state: "available", version: "0.0.1", target: PACKAGE })
+
+    // The same list again: nothing changed, nothing is told.
+    context.send("plugin.updated")
+    await Bun.sleep(20)
+    expect(told(context)).toHaveLength(2)
+
+    // The newer version is being installed: told. Installed and loaded — told again, with the new version.
+    context.listed[0]!.source = asPackage({ version: "0.0.2", outdated: true, updating: true })
+    context.send("plugin.updated")
+    await toldTimes(context, 3)
+    context.listed[0]!.source = asPackage({ version: "0.0.2" })
+    context.send("plugin.updated")
+    await toldTimes(context, 4)
+    expect(await known(context)).toEqual({ state: "current", version: "0.0.2", target: PACKAGE })
+
+    // Every change is a line of the log with the state.
+    await untilPluginLog("info", "the state of the update of the plugin")
+    const log = (await pluginLog()).info.filter((line) => line.includes("the state of the update of the plugin"))
+    expect(log.map((line) => line.match(/state=(\w+)/)?.[1])).toEqual(["local", "available", "updating", "current"])
+    expect(context.contractViolations).toEqual([])
+  })
+
+  test("the timer of two minutes reads the list anew too, should the event of OpenCode have been missed", async () => {
+    const { context, tick } = await startedWithWindowTick({})
+    context.listed[0]!.source = asPackage({ outdated: true })
+    tick()
+    // The first read was told once; the timer found the newer version and told of it.
+    await toldTimes(context, 2)
+  })
+
+  test("with the option `updateCheck` off nothing is read and nothing is told", async () => {
+    const context = await start({ updateCheck: false })
+    context.listed[0]!.source = asPackage({ outdated: true })
+    expect(await known(context)).toEqual({ state: "disabled" })
+    expect(((await context.handlers.debug(undefined as never)) as DebugReport).plugin).toEqual({
+      version: PLUGIN_VERSION,
+      update: { state: "disabled" },
+    })
+    // The list is not even looked at: a plugin OpenCode does not list would be unknown.
+    context.listed.splice(0, context.listed.length)
+    expect(await known(context)).toEqual({ state: "disabled" })
+    context.send("plugin.updated")
+    await Bun.sleep(20)
+    expect(told(context)).toEqual([])
+    // The option is one the version reads: it is not among the ignored keys.
+    expect((await context.handlers.debug(undefined as never)) as DebugReport).not.toHaveProperty("unknownOptions")
+  })
+})
+
 describe("the debug method", () => {
   test("returns the options, the folder and its source, the token state, the models and the usage", async () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
@@ -1554,7 +1682,7 @@ describe("the debug method", () => {
     // The options as they were passed, including the one the harness adds (Yandex Cloud switched off), and nothing derived from them.
     expect(report.options).toEqual({ baseURL: BASE, folderId: FOLDER, yandexCloudEndpoint: null })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
-    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage", "log"])
+    expect(Object.keys(report)).toEqual(["options", "subscription", "token", "models", "usage", "plugin", "log"])
     // The log of the plugin: the file of the tests, and the default level.
     expect(report.log).toEqual({ file: logFile(), level: "INFO" })
 
@@ -2584,7 +2712,7 @@ describe("the saved model list", () => {
     const context = await start({ baseURL: BASE, ...server.options, interactiveTimeoutMs: 300, autologin: false })
     await until("the browser is announced", () => context.emitted.some((e) => e.name === "auth.stage"))
     // The folder is still being looked for: it is not "not found" yet.
-    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", providerID: "yandex-ai-studio" })
+    expect(await context.handlers.status(undefined as never)).toEqual({ state: "interactive", providerID: "yandex-ai-studio", plugin: LOCAL_UPDATE })
     expect(((await context.handlers.debug(undefined as never)) as DebugReport).subscription).toEqual({ folder: null, folderPending: true })
     expect(context.contractViolations).toEqual([])
   })

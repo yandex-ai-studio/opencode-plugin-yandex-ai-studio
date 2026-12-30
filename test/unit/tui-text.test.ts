@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { QUOTA_WARN_PERCENT, SUBSCRIPTIONS_URL, type AnalyticsRecord, type AnalyticsReport, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
+import { QUOTA_WARN_PERCENT, SUBSCRIPTIONS_URL, type AnalyticsRecord, type AnalyticsReport, type DebugReport, type PluginUpdate, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
 import type { Visibility } from "../../src/tui/visibility.js"
 import {
   ADVICE_MARGIN_BOTTOM,
@@ -25,6 +25,8 @@ import {
   scrollHint,
   shorten,
   usageLines,
+  updateHint,
+  onCentredSentence,
   usageText,
 } from "../../src/tui/text.js"
 import { windowColumns } from "../../src/tui/window.js"
@@ -41,6 +43,33 @@ describe("auth toasts", () => {
     expect(authSucceededMessage(0, "12:34:56")).toBe("Signed in to Yandex AI Studio (the token is valid until 12:34:56)")
     const expiresAt = new Date(2026, 11, 9, 14, 30).getTime()
     expect(authSucceededMessage(expiresAt)).toBe(`Signed in to Yandex AI Studio (the token is valid until ${new Date(expiresAt).toLocaleTimeString()})`)
+  })
+})
+
+describe("the hint about a newer version on the home screen", () => {
+  test("names the version running and the command that updates the plugin; no toast announces it", () => {
+    expect(updateHint({ version: "1.4.5" })).toBe("Yandex AI Studio plugin 1.4.5 has an update. Run /yc-update")
+    // The version OpenCode installed may be unknown.
+    expect(updateHint({})).toBe("Yandex AI Studio plugin has an update. Run /yc-update")
+  })
+
+  test("a click is on the hint when it is on its sentence alone, not on the empty part of its line", () => {
+    const sentence = updateHint({ version: "1.4.5" })
+    // A line as wide as the terminal, from its first column.
+    const line = { x: 0, width: 80 }
+    const from = Math.floor((80 - sentence.length) / 2)
+    expect(onCentredSentence(line, sentence, from)).toBe(true)
+    expect(onCentredSentence(line, sentence, from + sentence.length - 1)).toBe(true)
+    // The empty part of the line, on either side of the sentence.
+    expect(onCentredSentence(line, sentence, from - 1)).toBe(false)
+    expect(onCentredSentence(line, sentence, from + sentence.length)).toBe(false)
+    expect(onCentredSentence(line, sentence, 0)).toBe(false)
+    expect(onCentredSentence(line, sentence, 79)).toBe(false)
+    // The line may start away from the first column of the screen: the sentence is in the middle of the line.
+    expect(onCentredSentence({ x: 10, width: 60 }, sentence, 10 + Math.floor((60 - sentence.length) / 2))).toBe(true)
+    // A sentence as wide as the line, or wider, is clicked anywhere on the line.
+    expect(onCentredSentence({ x: 0, width: 5 }, "12345", 0)).toBe(true)
+    expect(onCentredSentence({ x: 0, width: 5 }, "123456", 4)).toBe(true)
   })
 })
 
@@ -266,6 +295,7 @@ function report(changes: Changes = {}): DebugReport {
     token: { state: "valid", refreshing: false, expiresAt: Date.UTC(2026, 11, 10, 15, 30), preview: "t0ken-…(31)", browserSignIns: 0 },
     models: { total: 13, configured: 2, remote: 11, fromSavedList: false, remoteCheckedAt: NOW - 5 * MINUTE },
     usage: { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false },
+    plugin: { version: "1.4.5", update: { state: "local", path: "/repo" } },
     log: { file: LOG_FILE, level: "INFO" },
   }
   return {
@@ -299,7 +329,8 @@ describe("the /yc-debug window", () => {
       "# Subscription Info",
       "# Token",
       "# Models",
-    "# Log",
+      "# Plugin",
+      "# Log",
     ])
     // Every option as it came: strings as they are, a list as JSON, a switched-off endpoint by name.
     expect(lines).toMatchObject({
@@ -609,7 +640,7 @@ describe("the /yc-debug window", () => {
 
     // The row stands with the models: whether the indicators are shown follows the model selected in the prompt.
     const window = labels({ shown: true, because: "model of the plugin" })
-    expect(window.slice(window.indexOf("# Models"), window.indexOf("# Log"))).toEqual(["# Models", "Total", "List", "Indicators"])
+    expect(window.slice(window.indexOf("# Models"), window.indexOf("# Plugin"))).toEqual(["# Models", "Total", "List", "Indicators"])
     expect(text({ shown: true, because: "model of the plugin" })).toBe("shown: a model of this provider is selected in the prompt")
     expect(text({ shown: true, because: "home screen" })).toBe("shown: the home screen")
     expect(text({ shown: true, because: "no models" })).toBe("shown: OpenCode has no models")
@@ -623,6 +654,45 @@ describe("the /yc-debug window", () => {
     )
     // Without the decision of the interface part — the report alone — the row is left out.
     expect(labels()).not.toContain("Indicators")
+  })
+
+  test("the section Plugin names the version of this copy, how it was loaded, and what OpenCode told about a newer version", () => {
+    // A package: the name it was installed as, with the version OpenCode installed.
+    const pkg = (update: PluginUpdate) => rows(report({ plugin: { version: "1.4.5", update } }))
+    expect(pkg({ state: "current", version: "1.4.5", target: "opencode-yandex-ai-studio" })).toMatchObject({
+      Version: "1.4.5",
+      Package: "opencode-yandex-ai-studio 1.4.5",
+      Update: "none reported by OpenCode",
+    })
+    expect(pkg({ state: "available", version: "1.4.5", target: "opencode-yandex-ai-studio" })["Update"]).toBe(
+      "a newer version is in npm: run /yc-update",
+    )
+    expect(pkg({ state: "updating", version: "1.4.5", target: "opencode-yandex-ai-studio" })).toMatchObject({
+      Package: "opencode-yandex-ai-studio 1.4.5",
+      Update: "OpenCode is installing a newer version now",
+    })
+    // The version OpenCode installed may be unknown: the package is named alone.
+    expect(pkg({ state: "available", target: "opencode-yandex-ai-studio" }).Package).toBe("opencode-yandex-ai-studio")
+    // A local copy: the directory, and no package to update.
+    expect(pkg({ state: "local", path: "/repo" })).toMatchObject({
+      Directory: "/repo",
+      Update: "none: the plugin runs from a directory, not from a package",
+    })
+    expect(pkg({ state: "disabled" })).toMatchObject({ Update: "not looked for: the option updateCheck is off" })
+    expect(pkg({ state: "unknown" })).toMatchObject({ Update: "unknown: OpenCode does not list the plugin as a package or a directory" })
+    // Only the package and the directory have a row of their own.
+    expect(Object.keys(pkg({ state: "unknown" }))).not.toContain("Package")
+    expect(Object.keys(pkg({ state: "local", path: "/repo" }))).not.toContain("Package")
+    // A newer version stands out as a warning, like a quota that runs low; nothing else of the section is coloured.
+    expect(colours(report({ plugin: { version: "1.4.5", update: { state: "available", version: "1.4.5", target: "x" } } }))).toEqual({
+      State: "success",
+      Update: "warning",
+    })
+    expect(colours(report({ plugin: { version: "1.4.5", update: { state: "unknown" } } }))).toEqual({ State: "success", Update: "warning" })
+    expect(colours(report({ plugin: { version: "1.4.5", update: { state: "disabled" } } }))).toEqual({ State: "success" })
+    // The section stands between the models and the log.
+    const window = debugLines(report(), NOW).map((line) => (line.kind === "heading" ? `# ${line.text}` : line.label))
+    expect(window.slice(window.indexOf("# Plugin"), window.indexOf("# Log"))).toEqual(["# Plugin", "Version", "Directory", "Update"])
   })
 })
 
@@ -650,6 +720,11 @@ describe("debugText: the window for copy c", () => {
         "Models",
         "  Total: 13: 2 from the options, 11 from the API",
         "  List: a fresh API response, checked 5 min ago",
+        "",
+        "Plugin",
+        "  Version: 1.4.5",
+        "  Directory: /repo",
+        "  Update: none: the plugin runs from a directory, not from a package",
         "",
         "Log",
         `  File: ${LOG_FILE}`,
