@@ -1334,11 +1334,13 @@ describe("the interface part of the plugin", () => {
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
 
-      // The window of `/yc-analytics` is wide too, for the names of the types of the events and the address of the handle.
+      // The window of `/yc-analytics` is as wide as `/yc-debug` (the names of the types of the events and the paths
+      // of the directories are long), and stands in the middle of the screen like it: a short body a quarter of the
+      // way down read as a window put at random.
       await fake.runCommand("yandex-ai-studio.analytics")
       expect(fake.dialogOpen()).toBe(true)
-      expect(fake.dialogSize()).toBe("large")
-      expect(fake.dialogCentered()).toBeUndefined()
+      expect(fake.dialogSize()).toBe("xlarge")
+      expect(fake.dialogCentered()).toBe(true)
       fake.closeDialog()
 
       // The window of `/yc-debug` grows with its body: it is in the middle of the screen,
@@ -1460,26 +1462,27 @@ describe("the interface part of the plugin", () => {
       /** The report of the server part: the events are sent, and this directory sent some. */
       const REPORT: AnalyticsReport = {
         enabled: true,
-        endpoint: "https://example.invalid/v1/codex/analytics-events/events",
         current: {
           pid: 4242,
-          directory: "/home/me/project",
+          directory: "/project",
           at: Date.now(),
-          queued: 4,
+          events: 4,
           pending: 0,
           sent: 4,
           failed: 0,
           rejected: 0,
           dropped: 0,
-          byType: [{ type: "opencode.turn_event", queued: 1, sent: 1 }],
+          byType: [{ type: "opencode.turn_event", events: 1, sent: 1 }],
         },
         others: [],
       }
-      /** The answers of the server part for the window, and how many times the report was asked for. */
+      /** The answers of the server part for the window, how many times the report was asked for, and what was asked each time. */
       const server = (report: () => unknown = () => REPORT) => {
         const asked: string[] = []
-        return { asked, answers: { analytics: () => {
+        const inputs: unknown[] = []
+        return { asked, inputs, answers: { analytics: (input: unknown) => {
           asked.push("analytics")
+          inputs.push(input)
           return report()
         } } }
       }
@@ -1489,7 +1492,7 @@ describe("the interface part of the plugin", () => {
         await fake.runCommand("yandex-ai-studio.analytics")
       }
       /** The text of the open window once the report has arrived in it. */
-      const loadedText = async (marker = "Queued") => {
+      const loadedText = async (marker = "Events") => {
         let text = ""
         for (let i = 0; i < 100 && !text.includes(marker); i++) {
           await Bun.sleep(10)
@@ -1502,16 +1505,22 @@ describe("the interface part of the plugin", () => {
         return asked
       }
 
-      test("shows whether the events are sent, where, and what became of those of this directory; the footer names the key that asks anew", async () => {
-        const { asked, answers } = server()
+      test("asks the report for the directory of the window, shows whether the events are sent and what became of those of that directory; the footer names the key that asks anew", async () => {
+        const { asked, inputs, answers } = server()
         await openWindow(answers)
         expect(await askedTimes(asked, 1)).toEqual(["analytics"])
+        // The directory of the window goes with every ask: OpenCode gives the method to the copy of the directory its
+        // server was started in, which may be another one than the one of the window.
+        expect(inputs).toEqual([{ directory: "/project" }])
         const text = await loadedText()
         expect(text).toContain("Yandex AI Studio: analytics")
         expect(text).toMatch(/State\s+on/)
-        expect(text).toContain("https://example.invalid/v1/codex/analytics-events/events")
+        expect(text).not.toContain("Endpoint")
+        expect(text).not.toContain("What is sent")
+        expect(text).toMatch(/Directory\s+\/project/)
+        expect(text).toMatch(/Events\s+4/)
         expect(text).toMatch(/Sent\s+4/)
-        expect(text).toMatch(/opencode\.turn_event\s+1 queued · 1 sent/)
+        expect(text).toMatch(/opencode\.turn_event\s+1 events · 1 sent/)
         expect(text).toContain("refresh r")
         expect(text).toContain("copy c")
         // Opened once, the report is asked for once: the counts change while the window is open, and the key asks again.
@@ -1522,7 +1531,7 @@ describe("the interface part of the plugin", () => {
       // A key works while the drawing of the window lives, and a reading of its text disposes the drawing
       // (see `dialogText`): the keys go first, and the text is read once, after them.
       test("the key r asks the report anew, in the Russian layout too; the window stays open with what it shows", async () => {
-        const { asked, answers } = server()
+        const { asked, inputs, answers } = server()
         await openWindow(answers)
         expect(await askedTimes(asked, 1)).toEqual(["analytics"])
         await Bun.sleep(20)
@@ -1532,6 +1541,8 @@ describe("the interface part of the plugin", () => {
         expect(await askedTimes(asked, 2)).toEqual(["analytics", "analytics"])
         expect(await fake.press("к")).toBe(true)
         expect(await askedTimes(asked, 3)).toEqual(["analytics", "analytics", "analytics"])
+        // Every ask names the directory of the window anew.
+        expect(inputs).toEqual([{ directory: "/project" }, { directory: "/project" }, { directory: "/project" }])
         const text = await loadedText()
         expect(text).toMatch(/Sent\s+4/)
         expect(fake.dialogOpen()).toBe(true)

@@ -6,6 +6,7 @@ import {
   agoText,
   analyticsLines,
   analyticsText,
+  shortDirectory,
   authSucceededMessage,
   authWaitingMessage,
   MESSAGE_INDENT,
@@ -872,61 +873,47 @@ describe("the /yc-analytics window", () => {
     pid: 4242,
     directory: "/home/me/project",
     at: NOW,
-    queued: 14,
+    events: 14,
     pending: 0,
     sent: 10,
     failed: 2,
     rejected: 0,
     dropped: 2,
     byType: [
-      { type: "opencode.session_initialized", queued: 2, sent: 2 },
-      { type: "opencode.turn_event", queued: 3, sent: 3 },
-      { type: "opencode.plugin_error", queued: 1, sent: 0 },
+      { type: "opencode.session_initialized", events: 2, sent: 2 },
+      { type: "opencode.turn_event", events: 3, sent: 3 },
+      { type: "opencode.plugin_error", events: 1, sent: 0 },
     ],
     ...changes,
   })
-  const on = (changes: Partial<AnalyticsReport> = {}): AnalyticsReport => ({
-    enabled: true,
-    endpoint: "https://example.invalid/v1/codex/analytics-events/events",
-    current: record(),
-    others: [],
-    ...changes,
-  })
+  const on = (changes: Partial<AnalyticsReport> = {}): AnalyticsReport => ({ enabled: true, current: record(), others: [], ...changes })
   /** Every line as the window draws it: the label, the text, the colour. A heading has no label. */
-  const shown = (report: AnalyticsReport) => analyticsLines(report, NOW).map((line) => [line.label, line.text, line.feedback])
-  const OFF = { enabled: false, endpoint: undefined, current: null } as const
+  const shown = (report: AnalyticsReport, home?: string) => analyticsLines(report, NOW, home).map((line) => [line.label, line.text, line.feedback])
+  const OFF = { enabled: false, current: null } as const
 
-  test("says whether the events are sent and where, and what they never hold", () => {
-    expect(shown(on()).slice(0, 5)).toEqual([
+  test("says whether the events are sent, and nothing else about them: what they hold is in ANALYTICS.md", () => {
+    expect(shown(on()).slice(0, 3)).toEqual([
       ["", "Analytics", undefined],
       ["State", "on", undefined],
-      ["Endpoint", "https://example.invalid/v1/codex/analytics-events/events", undefined],
-      ["What is sent", "events about the turns on the models of the plugin — counts, names and ids; no prompts, replies, tool arguments, file names or file contents", undefined],
       ["", "This directory", undefined],
     ])
   })
 
   test("when the events are not sent, the option that turns them off is named and nothing is counted here", () => {
-    const off = shown(on({ ...OFF, offBy: "analytics" }))
-    expect(off.slice(0, 3)).toEqual([
+    expect(shown(on({ ...OFF }))).toEqual([
       ["", "Analytics", undefined],
       ["State", "off: the option analytics", undefined],
-      ["What is sent", "events about the turns on the models of the plugin — counts, names and ids; no prompts, replies, tool arguments, file names or file contents", undefined],
-    ])
-    expect(off.slice(3)).toEqual([
       ["", "This directory", undefined],
       ["", "nothing is counted: the events are not sent", undefined],
       ["", "Other directories", undefined],
       ["", "none", undefined],
     ])
-    // The endpoint switched off with `null` is named by its own option.
-    expect(shown(on({ ...OFF, offBy: "analyticsEndpoint" }))[1]).toEqual(["State", "off: the option analyticsEndpoint", undefined])
   })
 
-  test("counts the events of this directory: sent is a success, failed and rejected are errors, dropped a warning", () => {
-    expect(shown(on()).slice(5, 12)).toEqual([
+  test("counts the events of the directory of the window: sent is a success, failed and rejected are errors, dropped a warning", () => {
+    expect(shown(on()).slice(3, 10)).toEqual([
       ["Directory", "/home/me/project", undefined],
-      ["Queued", "14", undefined],
+      ["Events", "14", undefined],
       ["Sent", "10", "success"],
       ["Waiting", "0", undefined],
       ["Failed", "2", "error"],
@@ -935,62 +922,87 @@ describe("the /yc-analytics window", () => {
     ])
     // Nothing that stands out: no colour anywhere.
     const quiet = record({ sent: 0, failed: 0, dropped: 0 })
-    expect(shown(on({ current: quiet })).slice(7, 12)).toEqual([
+    expect(shown(on({ current: quiet })).slice(5, 10)).toEqual([
       ["Sent", "0", undefined],
       ["Waiting", "0", undefined],
       ["Failed", "0", undefined],
       ["Rejected", "0", undefined],
       ["Dropped", "0", undefined],
     ])
-    expect(shown(on({ current: record({ rejected: 1 }) }))[10]).toEqual(["Rejected", "1", "error"])
+    expect(shown(on({ current: record({ rejected: 1 }) }))[8]).toEqual(["Rejected", "1", "error"])
   })
 
   test("names every type that had an event with its counts in a column, and when the counts changed last", () => {
-    expect(shown(on()).slice(12, 16)).toEqual([
+    expect(shown(on()).slice(10, 14)).toEqual([
       ["Updated", "just now", undefined],
-      ["", "  opencode.session_initialized   2 queued · 2 sent", undefined],
-      ["", "  opencode.turn_event            3 queued · 3 sent", undefined],
-      ["", "  opencode.plugin_error          1 queued · 0 sent", undefined],
+      ["", "  opencode.session_initialized   2 events · 2 sent", undefined],
+      ["", "  opencode.turn_event            3 events · 3 sent", undefined],
+      ["", "  opencode.plugin_error          1 events · 0 sent", undefined],
     ])
-    expect(shown(on({ current: record({ at: NOW - 12 * MINUTE }) }))[12]).toEqual(["Updated", "12 min ago", undefined])
-    // Nothing was ever counted: the time of the last change would say nothing, and no type is listed.
-    const empty = shown(on({ current: record({ queued: 0, sent: 0, failed: 0, dropped: 0, byType: [] }) }))
-    expect(empty.slice(12)).toEqual([
-      ["", "  no events yet: a turn on a model of the plugin makes them", undefined],
+    expect(shown(on({ current: record({ at: NOW - 12 * MINUTE }) }))[10]).toEqual(["Updated", "12 min ago", undefined])
+    // Nothing was ever counted: the zeros say it; the time of the last change would say nothing, and no type is listed.
+    const empty = shown(on({ current: record({ events: 0, sent: 0, failed: 0, dropped: 0, byType: [] }) }))
+    expect(empty.slice(3, 11)).toEqual([
+      ["Directory", "/home/me/project", undefined],
+      ["Events", "0", undefined],
+      ["Sent", "0", undefined],
+      ["Waiting", "0", undefined],
+      ["Failed", "0", undefined],
+      ["Rejected", "0", undefined],
+      ["Dropped", "0", undefined],
       ["", "Other directories", undefined],
-      ["", "none", undefined],
     ])
   })
 
   test("says why events were not sent, under the counts, only when there are such events", () => {
-    expect(shown(on()).slice(16, 18)).toEqual([
+    expect(shown(on()).slice(14, 16)).toEqual([
       ["", "  failed: the server or the network did not take the batch, twice", undefined],
       ["", "  dropped: never sent — the queue was full, an event waited over an hour, or the plugin was unloaded", undefined],
     ])
     const waiting = record({ pending: 3, failed: 0, dropped: 0, sent: 11 })
-    expect(shown(on({ current: waiting })).slice(16)).toEqual([
+    expect(shown(on({ current: waiting })).slice(14)).toEqual([
       ["", "  waiting: sent with the next batch, once there is a token and a folder", undefined],
       ["", "Other directories", undefined],
       ["", "none", undefined],
     ])
     const rejected = record({ rejected: 1, failed: 0, dropped: 0, sent: 11 })
-    expect(shown(on({ current: rejected })).slice(16, 17)).toEqual([["", "  rejected: the server took the request, but fewer events than the batch held", undefined]])
+    expect(shown(on({ current: rejected })).slice(14, 15)).toEqual([["", "  rejected: the server took the request, but fewer events than the batch held", undefined]])
   })
 
   test("lists the records of the other directories as the storage holds them, or why they could not be read", () => {
     const other = record({ pid: 5, directory: "/home/me/other", at: NOW - 5 * MINUTE, failed: 0, dropped: 0, sent: 14, byType: [] })
-    expect(shown(on({ others: [other] })).slice(18)).toEqual([
+    expect(shown(on({ others: [other] })).slice(16)).toEqual([
       ["", "Other directories", undefined],
       ["", "/home/me/other (process 5, updated 5 min ago)", undefined],
-      ["", "  queued 14 · sent 14 · waiting 0 · failed 0 · rejected 0 · dropped 0", undefined],
+      ["", "  events 14 · sent 14 · waiting 0 · failed 0 · rejected 0 · dropped 0", undefined],
     ])
     // Events that did not reach the server from another directory stand out too.
-    expect(shown(on({ others: [record({ directory: "/home/me/third" })] })).at(-1)).toEqual(["", "  queued 14 · sent 10 · waiting 0 · failed 2 · rejected 0 · dropped 2", "error"])
+    expect(shown(on({ others: [record({ directory: "/home/me/third" })] })).at(-1)).toEqual(["", "  events 14 · sent 10 · waiting 0 · failed 2 · rejected 0 · dropped 2", "error"])
     expect(shown(on({ others: [record({ directory: "/home/me/third", failed: 0, rejected: 0 })] })).at(-1)?.[2]).toBe("warning")
-    expect(shown(on({ others: [other], error: "the storage is closed" })).slice(18)).toEqual([
+    expect(shown(on({ others: [other], error: "the storage is closed" })).slice(16)).toEqual([
       ["", "Other directories", undefined],
       ["", "could not be read: the storage is closed", "error"],
     ])
+  })
+
+  test("shows the home of the user as ~ when it is given: the paths of the worktrees are long", () => {
+    const home = "/home/me"
+    const worktree = "/home/me/.local/share/opencode/worktree/abc123/project"
+    const report = on({
+      current: record({ directory: worktree }),
+      others: [record({ pid: 7, directory: "/srv/elsewhere/project", at: NOW - MINUTE })],
+    })
+    expect(shown(report, home).slice(3, 4)).toEqual([["Directory", "~/.local/share/opencode/worktree/abc123/project", undefined]])
+    expect(shown(report, home).slice(-2)).toEqual([
+      ["", "/srv/elsewhere/project (process 7, updated 1 min ago)", undefined],
+      ["", "  events 14 · sent 10 · waiting 0 · failed 2 · rejected 0 · dropped 2", "error"],
+    ])
+    // Without the home the paths are as they are; the home itself is `~`, and a path that merely begins the same way is not shortened.
+    expect(shown(report)[3]).toEqual(["Directory", worktree, undefined])
+    expect(shortDirectory("/home/me", home)).toBe("~")
+    expect(shortDirectory("/home/meeting/project", home)).toBe("/home/meeting/project")
+    expect(shortDirectory("/home/me/project", undefined)).toBe("/home/me/project")
+    expect(shortDirectory("/home/me/project", "")).toBe("/home/me/project")
   })
 
   test("copies its lines as text: a heading on its own line, a row as name and value", () => {
@@ -998,12 +1010,10 @@ describe("the /yc-analytics window", () => {
       [
         "Analytics",
         "  State: on",
-        "  Endpoint: https://example.invalid/v1/codex/analytics-events/events",
-        "  What is sent: events about the turns on the models of the plugin — counts, names and ids; no prompts, replies, tool arguments, file names or file contents",
         "",
         "This directory",
         "  Directory: /home/me/project",
-        "  Queued: 14",
+        "  Events: 14",
         "  Sent: 10",
         "  Waiting: 0",
         "  Failed: 0",

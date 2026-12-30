@@ -236,8 +236,8 @@ export type UsageRefresh =
 export interface AnalyticsTypeCount {
   /** The name of the event: `opencode.<stem>`, one of the table `ANALYTICS_EVENTS`. */
   readonly type: AnalyticsType
-  /** Put into the queue. */
-  readonly queued: number
+  /** Made since the start of the copy (and of the copies of this process and directory it took over). */
+  readonly events: number
   /** Taken by the server. */
   readonly sent: number
 }
@@ -255,8 +255,8 @@ export interface AnalyticsRecord {
   readonly directory: string
   /** When the counters changed last, in ms. */
   readonly at: number
-  /** Put into the queue since the start of the copy (and of the copies of this process and directory it took over). */
-  readonly queued: number
+  /** Made since the start of the copy (and of the copies of this process and directory it took over). */
+  readonly events: number
   /** In the queue now: not sent yet. */
   readonly pending: number
   /** Taken by the server. */
@@ -273,21 +273,20 @@ export interface AnalyticsRecord {
 
 /**
  * The answer of the method `analytics`: what became of the events of the
- * analytics, for the window of `/yc-analytics`. The copy that answers tells
- * its own counters as its queue counts them now; the records of the other
- * copies are read from the storage of the plugin, where every copy writes
- * its record.
+ * analytics, for the window of `/yc-analytics` in the directory it asked for.
+ * OpenCode gives the method to the copy of the directory its server was
+ * started in, which may be another directory than the one of the window: the
+ * directory asked for is answered from the queue of the copy that answers
+ * when it is its own, and from the record of that directory in the storage
+ * of the plugin otherwise, where every copy writes its record. The records
+ * of the other directories are read from the storage.
  */
 export interface AnalyticsReport {
-  /** Whether the plugin sends the events now. */
+  /** Whether the plugin sends the events now, as the copy that answers is configured. */
   readonly enabled: boolean
-  /** The option that switches the sending off; absent when it is on. */
-  readonly offBy?: "analytics" | "analyticsEndpoint"
-  /** Where the events go; absent when they are not sent. */
-  readonly endpoint?: string
-  /** The counters of this copy; `null` when the analytics is off and the copy counts nothing. */
+  /** The counters of the directory asked for; `null` when the analytics is off and nothing is counted. */
   readonly current: AnalyticsRecord | null
-  /** The records of the other copies as the storage holds them, in the order of their directories. */
+  /** The records of the other directories as the storage holds them, in the order of their directories. */
   readonly others: readonly AnalyticsRecord[]
   /** Why the records of the other copies could not be read; absent when they were. */
   readonly error?: string
@@ -419,8 +418,8 @@ const STAGE_REQUIRED = ["stage"]
 /** The fields of the record of one copy in the answer of the method `analytics` (see `AnalyticsRecord`). */
 const ANALYTICS_TYPE_COUNT = {
   type: "object",
-  properties: { type: { type: "string" }, queued: { type: "number" }, sent: { type: "number" } },
-  required: ["type", "queued", "sent"],
+  properties: { type: { type: "string" }, events: { type: "number" }, sent: { type: "number" } },
+  required: ["type", "events", "sent"],
   additionalProperties: false,
 }
 const ANALYTICS_RECORD = {
@@ -429,7 +428,7 @@ const ANALYTICS_RECORD = {
     pid: { type: "number" },
     directory: { type: "string" },
     at: { type: "number" },
-    queued: { type: "number" },
+    events: { type: "number" },
     pending: { type: "number" },
     sent: { type: "number" },
     failed: { type: "number" },
@@ -437,7 +436,7 @@ const ANALYTICS_RECORD = {
     dropped: { type: "number" },
     byType: { type: "array", items: ANALYTICS_TYPE_COUNT },
   },
-  required: ["pid", "directory", "at", "queued", "pending", "sent", "failed", "rejected", "dropped", "byType"],
+  required: ["pid", "directory", "at", "events", "pending", "sent", "failed", "rejected", "dropped", "byType"],
   additionalProperties: false,
 } as const
 
@@ -736,24 +735,27 @@ export const YandexAuth = Rpc.define({
     },
     /**
      * What became of the events of the analytics, for the window of
-     * `/yc-analytics`: whether they are sent and where, the counters of the
-     * copy that answers (the directory the server was started in), and the
-     * records of the other copies from the storage of the plugin. Counts
-     * only: never an event, and never what an event was made of.
+     * `/yc-analytics` in the directory it asks for: whether they are sent,
+     * the counters of that directory (from the queue of the copy that
+     * answers when it is its own directory, else from its record in the
+     * storage), and the records of the other directories from the storage
+     * of the plugin. Counts only: never an event, and never what an event
+     * was made of.
      */
     analytics: {
-      input: { type: "object", properties: {}, additionalProperties: false },
+      input: {
+        type: "object",
+        /** The directory the window is open in; absent when the window does not know it yet, and the copy that answers tells of its own. */
+        properties: { directory: { type: "string" } },
+        additionalProperties: false,
+      },
       output: {
         type: "object",
         properties: {
           enabled: { type: "boolean" },
-          /** The option that switches the sending off; absent when it is on. */
-          offBy: { type: "string", enum: ["analytics", "analyticsEndpoint"] },
-          /** Where the events go; absent when they are not sent. */
-          endpoint: { type: "string" },
-          /** The counters of the copy that answers; `null` when the analytics is off and the copy counts nothing. */
+          /** The counters of the directory asked for; `null` when the analytics is off and nothing is counted. */
           current: { ...ANALYTICS_RECORD, type: ["object", "null"] },
-          /** The records of the other copies as the storage holds them. */
+          /** The records of the other directories as the storage holds them. */
           others: { type: "array", items: ANALYTICS_RECORD },
           /** Why the records of the other copies could not be read; absent when they were. */
           error: { type: "string" },

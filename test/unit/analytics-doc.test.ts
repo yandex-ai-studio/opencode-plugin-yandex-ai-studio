@@ -56,7 +56,8 @@ describe("ANALYTICS.md", () => {
     expect(document.indexOf("## Что не отправляется")).toBeLessThan(document.indexOf("## Какие события отправляются"))
     expect(document).toContain("## Связь с аккаунтом")
     expect(document).toContain('"analytics": false')
-    expect(document).toContain("`analyticsEndpoint`")
+    // The address has no option of its own: the events go to the host of the models (`baseURL`), and one option switches them off.
+    expect(document).not.toContain("analyticsEndpoint")
   })
 
   test("the steps of the errors of the plugin in the table of the document are the ones the plugin reports", () => {

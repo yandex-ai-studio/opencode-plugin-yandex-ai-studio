@@ -640,10 +640,17 @@ export function usageText(result: UsageRefresh, now = Date.now()): string {
 /** The key of the window of `/yc-analytics` that asks the counters anew: they change while the window is open. */
 export const REFRESH_KEY = "r"
 
+/** The directory with the home of the user in place of its path: `~/…` reads shorter than `/home/<user>/…`, and the worktrees are long. */
+export function shortDirectory(directory: string, home: string | undefined): string {
+  return home !== undefined && home !== "" && (directory === home || directory.startsWith(`${home}/`))
+    ? `~${directory.slice(home.length)}`
+    : directory
+}
+
 /** The counts of one type of event on one line: the names of the types are as long as the longest of them, so the counts are in a column. */
 const typeLines = (record: AnalyticsRecord): WindowLine[] => {
   const width = Math.max(0, ...record.byType.map((count) => count.type.length))
-  return record.byType.map((count) => row("", `  ${count.type.padEnd(width)}   ${count.queued} queued · ${count.sent} sent`))
+  return record.byType.map((count) => row("", `  ${count.type.padEnd(width)}   ${count.events} events · ${count.sent} sent`))
 }
 
 /** Why an event was not sent, as the window says it under the counts, when there are such events. */
@@ -655,40 +662,37 @@ const notSentLines = (record: AnalyticsRecord): WindowLine[] => [
 ]
 
 /**
- * The lines of the window of `/yc-analytics`: whether the events are sent
- * and where, what became of the events of this directory (the copy that
- * answers), and the records of the other directories as the storage of the
- * plugin holds them. Counts alone: the answer of the server part has nothing
- * of what an event was made of.
+ * The lines of the window of `/yc-analytics`: whether the events are sent,
+ * what became of the events of the directory the window is open in, and the
+ * records of the other directories as the storage of the plugin holds them.
+ * Counts alone: the answer of the server part has nothing of what an event
+ * was made of. What the events hold is written in `ANALYTICS.md`.
  *
  * A count of events that did not reach the server is a warning or an error:
  * failed and rejected are errors (the server did not take them), dropped is
  * a warning (they were lost on the way). Waiting is the normal state of an
- * event that was just made.
+ * event that was just made. The directory of the home of the user is shown
+ * as `~` when `home` is given: the paths of the worktrees are long, and the
+ * window is not.
  */
-export function analyticsLines(report: AnalyticsReport, now = Date.now()): WindowLine[] {
+export function analyticsLines(report: AnalyticsReport, now = Date.now(), home?: string): WindowLine[] {
   const current = report.current
   return [
     heading("Analytics"),
-    row("State", report.enabled ? "on" : `off: the option ${report.offBy ?? "analytics"}`),
-    ...(report.endpoint !== undefined ? [row("Endpoint", report.endpoint)] : []),
-    // What the events hold is written in ANALYTICS.md; here is the one line a user looks for.
-    row("What is sent", "events about the turns on the models of the plugin — counts, names and ids; no prompts, replies, tool arguments, file names or file contents"),
+    row("State", report.enabled ? "on" : "off: the option analytics"),
     heading("This directory"),
     ...(current === null
       ? [row("", "nothing is counted: the events are not sent")]
       : [
-          row("Directory", current.directory),
-          row("Queued", `${current.queued}`),
+          row("Directory", shortDirectory(current.directory, home)),
+          row("Events", `${current.events}`),
           row("Sent", `${current.sent}`, current.sent > 0 ? "success" : undefined),
           row("Waiting", `${current.pending}`),
           row("Failed", `${current.failed}`, current.failed > 0 ? "error" : undefined),
           row("Rejected", `${current.rejected}`, current.rejected > 0 ? "error" : undefined),
           row("Dropped", `${current.dropped}`, current.dropped > 0 ? "warning" : undefined),
-          // The time of the last change says nothing when nothing was ever counted.
-          ...(current.queued === 0
-            ? [row("", "  no events yet: a turn on a model of the plugin makes them")]
-            : [row("Updated", agoText(current.at, now)), ...typeLines(current)]),
+          // The time of the last change and the counts by type say something only once an event was made.
+          ...(current.events > 0 ? [row("Updated", agoText(current.at, now)), ...typeLines(current)] : []),
           ...notSentLines(current),
         ]),
     heading("Other directories"),
@@ -698,10 +702,10 @@ export function analyticsLines(report: AnalyticsReport, now = Date.now()): Windo
       : report.others.length === 0
         ? [row("", "none")]
         : report.others.flatMap((other) => [
-            row("", `${other.directory} (process ${other.pid}, updated ${agoText(other.at, now)})`),
+            row("", `${shortDirectory(other.directory, home)} (process ${other.pid}, updated ${agoText(other.at, now)})`),
             row(
               "",
-              `  queued ${other.queued} · sent ${other.sent} · waiting ${other.pending} · failed ${other.failed} · rejected ${other.rejected} · dropped ${other.dropped}`,
+              `  events ${other.events} · sent ${other.sent} · waiting ${other.pending} · failed ${other.failed} · rejected ${other.rejected} · dropped ${other.dropped}`,
               other.failed + other.rejected > 0 ? "error" : other.dropped > 0 ? "warning" : undefined,
             ),
           ])),
@@ -709,6 +713,6 @@ export function analyticsLines(report: AnalyticsReport, now = Date.now()): Windo
 }
 
 /** The window of `/yc-analytics` as plain text, for `copy c`. */
-export function analyticsText(report: AnalyticsReport, now = Date.now()): string {
-  return linesText(analyticsLines(report, now))
+export function analyticsText(report: AnalyticsReport, now = Date.now(), home?: string): string {
+  return linesText(analyticsLines(report, now, home))
 }

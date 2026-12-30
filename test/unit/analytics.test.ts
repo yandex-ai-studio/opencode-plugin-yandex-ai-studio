@@ -700,9 +700,6 @@ describe("the plugin with the analytics", () => {
     await off.cleanup()
     expect(off.context.subscriptions.some((types) => types.includes("session.step.started"))).toBe(false)
     expect(off.context.toolHooks.size).toBe(0)
-    const nullEndpoint = await started({ analyticsEndpoint: null })
-    await turn(nullEndpoint.context, "ses_1")
-    await nullEndpoint.cleanup()
     expect(analytics).toHaveLength(0)
   })
 
@@ -718,16 +715,14 @@ describe("the plugin with the analytics", () => {
     const { context, cleanup } = await started()
     await turn(context, "ses_1")
     // The batch is not sent yet: it waits for the delay of the batch. What the window shows is the count of the queue.
-    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    const report = (await context.handlers.analytics({ directory: context.directory } as never)) as AnalyticsReport
     expect(report.enabled).toBe(true)
-    expect(report.endpoint).toBe(`${ENDPOINT}/codex/analytics-events/events`)
-    expect(report.offBy).toBeUndefined()
     const { at, ...current } = report.current!
     expect(typeof at).toBe("number")
     expect(current).toEqual({
       pid: process.pid,
       directory: context.directory,
-      queued: 4,
+      events: 4,
       pending: 4,
       sent: 0,
       failed: 0,
@@ -735,10 +730,10 @@ describe("the plugin with the analytics", () => {
       dropped: 0,
       // Only the types that had an event, in the order of the table.
       byType: [
-        { type: "opencode.session_initialized", queued: 1, sent: 0 },
-        { type: "opencode.turn_started", queued: 1, sent: 0 },
-        { type: "opencode.turn_event", queued: 1, sent: 0 },
-        { type: "opencode.command_execution_event", queued: 1, sent: 0 },
+        { type: "opencode.session_initialized", events: 1, sent: 0 },
+        { type: "opencode.turn_started", events: 1, sent: 0 },
+        { type: "opencode.turn_event", events: 1, sent: 0 },
+        { type: "opencode.command_execution_event", events: 1, sent: 0 },
       ],
     })
     // The answer has nothing of the events: no thread, no command, no model of the directory's sessions.
@@ -774,22 +769,70 @@ describe("the plugin with the analytics", () => {
         byType: { ...Object.fromEntries((Object.keys(ANALYTICS_EVENTS) as AnalyticsType[]).map((type) => [type, { queued: 0, sent: 0 }])), "opencode.turn_event": { queued: 3, sent: 3 } },
       },
     })
-    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    const report = (await context.handlers.analytics({ directory: context.directory } as never)) as AnalyticsReport
     expect(report.others).toHaveLength(1)
     const { at, ...other } = report.others[0]!
     expect(at).toBeLessThan(Date.now())
     expect(other).toEqual({
       pid: 4242,
       directory: "/home/me/other",
-      queued: 3,
+      events: 3,
       pending: 0,
       sent: 3,
       failed: 0,
       rejected: 0,
       dropped: 0,
-      byType: [{ type: "opencode.turn_event", queued: 3, sent: 3 }],
+      byType: [{ type: "opencode.turn_event", events: 3, sent: 3 }],
     })
     expect(report.current?.directory).toBe(context.directory)
+    await cleanup()
+  })
+
+  test("the method analytics answers for the directory the window is open in: from its record in the storage, as another copy counts there", async () => {
+    // OpenCode gives the method to the copy of the directory its server was started in, and the window may be open in
+    // another one. The copy of that directory writes its record as this one does; the answering copy reads it.
+    const { context, cleanup } = await started()
+    await turn(context, "ses_1")
+    await settled()
+    const counters = (await context.storage.get(ANALYTICS_COUNTERS_KEY)) as Record<string, AnalyticsCountersRecord>
+    expect(Object.keys(counters)).toEqual([analyticsCounterId(process.pid, context.directory)])
+    const record = (pid: number, directory: string, at: number, events: number, sent: number): AnalyticsCountersRecord => ({
+      pid,
+      at,
+      changedAt: at,
+      queued: events,
+      pending: 0,
+      sent,
+      failed: events - sent,
+      rejected: 0,
+      dropped: 0,
+      byType: { ...Object.fromEntries((Object.keys(ANALYTICS_EVENTS) as AnalyticsType[]).map((type) => [type, { queued: 0, sent: 0 }])), "opencode.turn_event": { queued: events, sent } } as AnalyticsCountersRecord["byType"],
+    })
+    const worktree = "/home/me/.local/share/opencode/worktree/abc123/project"
+    const otherProcess = "/home/me/other-process"
+    await context.storage.set(ANALYTICS_COUNTERS_KEY, {
+      ...counters,
+      // The copy of the worktree is of this process; the one of another directory, of another process.
+      [analyticsCounterId(process.pid, worktree)]: record(process.pid, worktree, Date.now() - MINUTE, 7, 5),
+      [analyticsCounterId(4242, otherProcess)]: record(4242, otherProcess, Date.now() - 2 * MINUTE, 2, 2),
+    })
+
+    // Asked for the worktree: its record is the one of the directory asked for, and the records of the rest are the others.
+    const report = (await context.handlers.analytics({ directory: worktree } as never)) as AnalyticsReport
+    expect(report.enabled).toBe(true)
+    expect(report.current).toMatchObject({ pid: process.pid, directory: worktree, events: 7, pending: 0, sent: 5, failed: 2, byType: [{ type: "opencode.turn_event", events: 7, sent: 5 }] })
+    expect(report.others.map((other) => other.directory).sort()).toEqual([context.directory, otherProcess].sort())
+    expect(report.others.find((other) => other.directory === context.directory)).toMatchObject({ pid: process.pid, events: 4, sent: 0 })
+
+    // Asked for a directory where nothing was counted yet: zeros, and that directory is not among the others.
+    const fresh = (await context.handlers.analytics({ directory: "/home/me/fresh" } as never)) as AnalyticsReport
+    expect(fresh.current).toEqual({ pid: process.pid, directory: "/home/me/fresh", at: 0, events: 0, pending: 0, sent: 0, failed: 0, rejected: 0, dropped: 0, byType: [] })
+    expect(fresh.others.map((other) => other.directory).sort()).toEqual([context.directory, worktree, otherProcess].sort())
+
+    // Asked without a directory, as a window that does not know its own yet: the directory of the copy that answers.
+    const own = (await context.handlers.analytics({} as never)) as AnalyticsReport
+    expect(own.current).toMatchObject({ directory: context.directory, events: 4 })
+    expect(own.others.map((other) => other.directory).sort()).toEqual([worktree, otherProcess].sort())
     await cleanup()
   })
 
@@ -805,20 +848,18 @@ describe("the plugin with the analytics", () => {
     await cleanup()
     cleanup = await startPlugin(plugin, context)
     // Asked at once, the report already holds the count of the first copy: the take-over is waited for.
-    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
-    expect(report.current).toMatchObject({ queued: 4, sent: 4, pending: 0 })
+    const report = (await context.handlers.analytics({ directory: context.directory } as never)) as AnalyticsReport
+    expect(report.current).toMatchObject({ events: 4, sent: 4, pending: 0 })
     await cleanup()
   })
 
-  test("with the analytics switched off the method analytics names the option, counts nothing here and still reads the other copies", async () => {
+  test("with the analytics switched off the method analytics says so, counts nothing here and still reads the other copies", async () => {
     const off = await started({ analytics: false })
-    const report = (await off.context.handlers.analytics(undefined as never)) as AnalyticsReport
-    expect(report).toMatchObject({ enabled: false, offBy: "analytics", current: null, others: [] })
-    expect(report.endpoint).toBeUndefined()
+    const report = (await off.context.handlers.analytics({ directory: off.context.directory } as never)) as AnalyticsReport
+    expect(report).toEqual({ enabled: false, current: null, others: [] })
+    // Another directory asked for is not counted either: the copy that answers is the one that is switched off.
+    expect(await off.context.handlers.analytics({ directory: "/home/me/elsewhere" } as never)).toMatchObject({ enabled: false, current: null, others: [] })
     await off.cleanup()
-    const nullEndpoint = await started({ analyticsEndpoint: null })
-    expect(await nullEndpoint.context.handlers.analytics(undefined as never)).toMatchObject({ enabled: false, offBy: "analyticsEndpoint", current: null })
-    await nullEndpoint.cleanup()
   })
 
   test("when the records of the other copies cannot be read, the report says so instead of failing", async () => {
@@ -828,10 +869,10 @@ describe("the plugin with the analytics", () => {
       if (key === ANALYTICS_COUNTERS_KEY) throw new Error("the storage is closed")
       return read(key)
     }) as typeof context.storage.get
-    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    const report = (await context.handlers.analytics({ directory: context.directory } as never)) as AnalyticsReport
     expect(report.error).toBe("the storage is closed")
     expect(report.others).toEqual([])
-    expect(report.current?.queued).toBe(0)
+    expect(report.current?.events).toBe(0)
     await cleanup()
   })
 })

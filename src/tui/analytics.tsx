@@ -7,8 +7,8 @@ import { Window, type WindowAction } from "./window.js"
 
 /**
  * The window of `/yc-analytics`: what became of the events of the analytics
- * of this directory, and of the other directories as the storage of the
- * plugin holds their records. The lines come from `analyticsLines`, so they
+ * of the directory the window is open in, and of the other directories as
+ * the storage of the plugin holds their records. The lines come from `analyticsLines`, so they
  * can be checked without the TUI runtime; the frame around them is `Window`.
  *
  * `load` asks the server part for the report and waits while the server part
@@ -41,13 +41,15 @@ export function AnalyticsDialog(props: {
   ask()
   const actions: readonly WindowAction[] = [{ bind: REFRESH_KEY, title: "refresh", run: ask }]
 
+  // The directory of the home of the user is shown as `~`: the paths of the worktrees are long, and the window is not.
+  const home = () => process.env.HOME
   const lines = createMemo((): readonly WindowLine[] => {
     const value = report()
-    return value === undefined ? [] : analyticsLines(value)
+    return value === undefined ? [] : analyticsLines(value, Date.now(), home())
   })
   const text = () => {
     const value = report()
-    return value === undefined ? undefined : analyticsText(value)
+    return value === undefined ? undefined : analyticsText(value, Date.now(), home())
   }
   return (
     <Window
