@@ -67,7 +67,7 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
     await openUsage(screen)
     const askedBefore = addresses().length
 
-    click(screen, "manage in the browser")
+    await click(screen, "manage in the browser")
     await screen.waitFor(REPORT)
     expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
   }, TEST_TIMEOUT)
