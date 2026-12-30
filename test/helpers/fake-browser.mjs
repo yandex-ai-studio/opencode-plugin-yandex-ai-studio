@@ -6,6 +6,9 @@
 //
 //   fake-browser <address>   → does what a browser does with the address of the sign-in
 //
+// An address of another server (a page of Yandex AI Studio, which the window
+// of `/yc-usage` opens) is only opened: the fake does not go to the Internet.
+//
 // By default it signs in the way a person would: opens the address and follows
 // the redirect to the plugin. When the fake sign-in server shows its page to
 // choose an account, the account is taken from the environment; an empty
@@ -28,6 +31,8 @@ if (env.FAKE_BROWSER === "fail") {
   process.exit(1)
 }
 if (env.FAKE_BROWSER === "never" || address === "") process.exit(0)
+// The sign-in server of the tests is local; anything else is a page the fake does not open.
+if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(address)) process.exit(0)
 
 /** Opens what the server sends the browser to; that is how it comes back to the plugin. */
 const follow = async (location) => {

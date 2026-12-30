@@ -515,7 +515,13 @@ export default Plugin.define({
       usageWindowOpen = true
       // The host calls the second argument when the dialog is closed.
       context.ui.dialog.show(
-        () => <UsageDialog context={context} load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)} />,
+        () => (
+          <UsageDialog
+            context={context}
+            load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)}
+            manage={(options) => server.call<Report>("openSubscriptions", {}, options)}
+          />
+        ),
         () => {
           usageWindowOpen = false
         },

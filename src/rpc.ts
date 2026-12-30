@@ -13,6 +13,13 @@ export type { FolderChoice, SignInStage } from "./signin-stage.js"
 export const QUOTA_WARN_PERCENT = 80
 
 /**
+ * The page where the subscriptions of the account are managed. The window of
+ * `/yc-usage` opens it in the browser (the method `openSubscriptions`) and
+ * names it in the text it copies.
+ */
+export const SUBSCRIPTIONS_URL = "https://aistudio.yandex.ru/manage/link/subscriptions"
+
+/**
  * How many browser sign-ins in a row may end without a sign-in before the
  * plugin stops asking by itself, even with `autologin` on (the token
  * manager, `src/token.ts`, counts them in every window of OpenCode alike).
@@ -343,6 +350,16 @@ export const YandexAuth = Rpc.define({
      * the sign-in are revoked and forgotten.
      */
     signOut: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: REPORT_OUTPUT,
+    },
+    /**
+     * Opens the page where the subscriptions of the account are managed, in
+     * the browser — the way the sign-in opens its page. The answer is a
+     * report for the window of `/yc-usage`, which asks for it by the key `m`
+     * or by a click on its row about the subscriptions.
+     */
+    openSubscriptions: {
       input: { type: "object", properties: {}, additionalProperties: false },
       output: REPORT_OUTPUT,
     },

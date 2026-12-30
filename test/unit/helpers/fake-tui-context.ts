@@ -115,6 +115,12 @@ export interface FakeTuiContext {
    * empty when no window is open or the windows are not drawn.
    */
   dialogText(): Promise<string[]>
+  /**
+   * Clicks the `text` of the open window with the mouse, at the cell of its
+   * first character; throws when the text is not in the window or no window
+   * is open.
+   */
+  dialogClick(text: string): Promise<void>
   /** Closes the open window, as Esc does. */
   closeDialog(): void
   /** What is on the screen; the home screen with nothing selected until a test sets it. */
@@ -189,7 +195,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
   const [selected, setSelected] = createSignal<SelectedModel>()
   const [models, setModels] = createSignal<readonly unknown[]>()
   const pluginOptions: Record<string, unknown> = {}
-  let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer> } | undefined
+  let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer>; render?: () => unknown } | undefined
   let dialogOptions: DialogOptions | undefined
   /** Closes the window; the one drawn by the test renderer is disposed. */
   const shut = () => {
@@ -256,7 +262,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
         show: (render: () => unknown, onClose?: () => void) => {
           // The way OpenCode does it when another window takes the place of the open one.
           if (dialog !== undefined) shut()
-          dialog = { onClose }
+          dialog = { onClose, render }
           if (options.drawDialogs) {
             dialog.drawn = testRender(() => render() as never, { width: options.width ?? 140, height: rows }).then((renderer) => {
               // The window may have been closed before the renderer was ready.
@@ -319,6 +325,34 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
           .split("\n")
           .map((line) => line.trim())
           .filter((line) => line !== "")
+      } finally {
+        await renderer.dispose()
+      }
+    },
+    /**
+     * Clicks the `text` of the open window with the mouse, at the cell of its
+     * first character, the way a click reaches the window in the interface.
+     * The window is drawn anew for the click: the renderer of a reading is
+     * disposed with the reading.
+     */
+    async dialogClick(text: string) {
+      if (dialog === undefined || dialog.render === undefined) throw new Error("no window is open to click in")
+      const render = dialog.render
+      const renderer = await testRender(() => render() as never, { width: options.width ?? 140, height: rows })
+      try {
+        // The data of the window may still be on its way in the new drawing: the row is waited for.
+        let y = -1
+        let frame: string[] = []
+        for (let i = 0; i < 100 && y < 0; i++) {
+          await renderer.flush()
+          frame = renderer.captureCharFrame().replaceAll("\u0a00", " ").split("\n")
+          y = frame.findIndex((row) => row.includes(text))
+          if (y < 0) await Bun.sleep(10)
+        }
+        if (y < 0) throw new Error(`"${text}" is not in the window to click:\n${frame.map((row) => row.trim()).filter((row) => row !== "").join("\n")}`)
+        await renderer.mockMouse.click(frame[y]!.indexOf(text), y)
+        // The action of the line is on its way when the click returns: the drawing is given time to finish asking.
+        await Bun.sleep(20)
       } finally {
         await renderer.dispose()
       }

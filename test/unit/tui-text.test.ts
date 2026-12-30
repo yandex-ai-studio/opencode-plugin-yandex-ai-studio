@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { QUOTA_WARN_PERCENT, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
+import { QUOTA_WARN_PERCENT, SUBSCRIPTIONS_URL, type DebugReport, type UsageSnapshot, type UsageRefresh } from "../../src/rpc.js"
 import type { Visibility } from "../../src/tui/visibility.js"
 import {
   ADVICE_MARGIN_BOTTOM,
@@ -17,6 +17,7 @@ import {
   footerText,
   FOLDER_WINDOW,
   limitReachedMessage,
+  MANAGE_KEY,
   resetText,
   scrollHint,
   shorten,
@@ -711,13 +712,19 @@ describe("the /yc-usage window", () => {
   const shown = (result: UsageRefresh | undefined) =>
     usageLines(result, NOW).map((line) => [line.label, line.text, line.feedback])
 
-  test("shows the plan, both windows with the time before a reset, and when the numbers were taken", () => {
+  test("shows the plan, both windows with the time before a reset, when the numbers were taken, and the way to the subscriptions", () => {
     expect(shown(fresh())).toEqual([
       ["Plan", "enterprise", undefined],
       ["5h window", "29%, resets in 1 h 5 min", undefined],
       ["7d window", "35%, resets in 2 d 3 h", undefined],
       ["Updated", "just now", undefined],
+      ["Subscriptions", "manage in the browser (m)", undefined],
     ])
+  })
+
+  test("the row of the subscriptions names the key that opens the page; the other rows do nothing on a click", () => {
+    const actions = usageLines(fresh(), NOW).map((line) => line.action)
+    expect(actions).toEqual([undefined, undefined, undefined, undefined, MANAGE_KEY])
   })
 
   test("a window without the time of its reset shows the percentage alone", () => {
@@ -738,11 +745,12 @@ describe("the /yc-usage window", () => {
       ["7d window", "35%, resets in 2 d 3 h", "error"],
       ["", "Limit reached!", "error"],
       ["Updated", "just now", undefined],
+      ["Subscriptions", "manage in the browser (m)", undefined],
     ])
   })
 
   test("says when the numbers were taken, also when that was a while ago", () => {
-    expect(shown(fresh({}, NOW - 12 * MINUTE)).at(-1)).toEqual(["Updated", "12 min ago", undefined])
+    expect(shown(fresh({}, NOW - 12 * MINUTE)).at(-2)).toEqual(["Updated", "12 min ago", undefined])
   })
 
   test("shows the reason when there is no quota, and nothing while the quota is on its way", () => {
@@ -752,11 +760,20 @@ describe("the /yc-usage window", () => {
     expect(usageLines(undefined)).toEqual([])
   })
 
-  test("copies its lines as text: a row as name and value", () => {
+  test("copies its lines as text: a row as name and value, and the address of the subscriptions page at the end", () => {
     expect(usageText(fresh(), NOW)).toBe(
       // Like the text of the debug window, the first line has no space before it.
-      ["Plan: enterprise", "  5h window: 29%, resets in 1 h 5 min", "  7d window: 35%, resets in 2 d 3 h", "  Updated: just now"].join("\n"),
+      [
+        "Plan: enterprise",
+        "  5h window: 29%, resets in 1 h 5 min",
+        "  7d window: 35%, resets in 2 d 3 h",
+        "  Updated: just now",
+        `  Subscriptions: manage in the browser (m)`,
+        `Subscriptions page: ${SUBSCRIPTIONS_URL}`,
+      ].join("\n"),
     )
+    // Without the quota there is nothing to add the address to: the reason alone.
+    expect(usageText({ usage: null, error: "Could not get the usage data: no token" }, NOW)).not.toContain(SUBSCRIPTIONS_URL)
   })
 
   test.each([
