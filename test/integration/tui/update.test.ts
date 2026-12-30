@@ -57,7 +57,7 @@ describe.skipIf(!CAN_RUN)("a plugin installed from npm in the TUI", () => {
   beforeEach(() => fx.prepare({ package: PLUGIN_PACKAGE }), TEST_TIMEOUT)
   afterEach(fx.close, TEST_TIMEOUT)
 
-  test("a newer version in the registry is hinted on the home screen, /yc-debug names it, and a click on the hint installs it as /yc-update does; a click beside its sentence does nothing", async () => {
+  test("a newer version in the registry is hinted on the home screen, /yc-debug names it, and a click on the hint installs it as /yc-update does; a click beside its sentence does nothing, and /yc-update from the prompt input tells when nothing is newer", async () => {
     const registry = await startFakeRegistry([INSTALLED, NEWER], INSTALLED)
     try {
       await fx.box.installPlugin(registry)
@@ -96,8 +96,10 @@ describe.skipIf(!CAN_RUN)("a plugin installed from npm in the TUI", () => {
       expect(from).toBeGreaterThan(5)
       expect(from + hint.length).toBeLessThan(139 - 5)
       // Each click waits for the row to stay the same in two readings (the helper of master).
+      // The columns right next to the sentence, on either side, are the edge of what counts as the sentence.
       await click(screen, hint, 1)
-      await click(screen, hint, 137)
+      await click(screen, hint, from - 1)
+      await click(screen, hint, from + hint.length)
       await Bun.sleep(1_500)
       expect(screen.rows().some((row) => row.includes("Updating the Yandex AI Studio plugin"))).toBe(false)
       expect(registry.requests()).not.toContain(tarball)
@@ -130,6 +132,13 @@ describe.skipIf(!CAN_RUN)("a plugin installed from npm in the TUI", () => {
       expect(after.some((row) => /\bUpdate\s+none reported by OpenCode/.test(row))).toBe(true)
       screen.write("\x1b")
       await gone(screen, "Yandex AI Studio: debug")
+
+      // The command from the prompt input, for the plugin installed as a package (the click above ran the same action
+      // for it before the update): OpenCode asks the registry right now, and nothing is newer. The sentence of the
+      // toast wraps inside its box: the part of it that fits one line is waited for.
+      await screen.runCommand("/yc-update", UPDATE_DESCRIPTION)
+      await screen.waitFor("0.0.2-test is the latest", 120_000)
+      expect(screen.rows().some((row) => row.includes("Yandex AI Studio plugin"))).toBe(true)
     } finally {
       await registry.close()
     }
