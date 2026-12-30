@@ -11,7 +11,7 @@ import { Terminal } from "@xterm/headless"
 import { spawn } from "bun-pty"
 import { DESKTOP_VARIABLES, MODES, type Mode, prepare } from "./demo.ts"
 import { REPO } from "../../test/integration/opencode-run/helpers.ts"
-import { type Tui, startTui } from "../../test/integration/tui/helpers.ts"
+import { ANALYTICS_DESCRIPTION, ANALYTICS_TITLE, type Tui, USAGE_DESCRIPTION, gone, startTui } from "../../test/integration/tui/helpers.ts"
 
 const COLS = 140
 const ROWS = 40
@@ -52,6 +52,30 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
     expect(tui.lines().some((text) => text.includes("YC[AUTH…]"))).toBe(false)
   }, 90_000)
 
+  test("quiet: signed in with a newer version in npm, and the home screen shows nothing of the plugin; the windows say what is switched off", async () => {
+    demo = await prepare("quiet")
+    tui = startTui(demo.env, demo.project)
+    await tui.waitFor("ctrl+p commands", 40_000)
+    // Nothing of the sign-in is on the screen to wait for: it is waited for in the log of the plugin.
+    await tui.waitForPluginLog(/token refreshed/, 40_000)
+    // The toast of the sign-in lives three seconds; neither the quota nor the hint of the update takes its place.
+    await gone(tui, "Signed in to Yandex AI Studio")
+    await Bun.sleep(3_000)
+    expect(tui.lines().some((text) => text.includes("YC["))).toBe(false)
+    expect(tui.lines().some((text) => text.includes("has an update"))).toBe(false)
+    // The model of the prompt input is the one OpenCode chose: the name of the provider of the plugin is on the screen nowhere.
+    expect(tui.lines().some((text) => text.includes("Yandex AI Studio"))).toBe(false)
+
+    // The windows of the quota and of the analytics say why they have nothing to show.
+    await tui.runCommand("/yc-usage", USAGE_DESCRIPTION)
+    await tui.waitFor("the quota is switched off", 40_000)
+    await closeWindow(tui, "Yandex AI Studio: usage")
+    await tui.runCommand("/yc-analytics", ANALYTICS_DESCRIPTION)
+    await tui.waitFor(/State\s+off: the option analytics/, 40_000)
+    await closeWindow(tui, ANALYTICS_TITLE)
+    expect(tui.lines().some((text) => text.includes("YC["))).toBe(false)
+  }, 180_000)
+
   test("no-folder: the sign-in ends because the account has no folder; the window of the sign-in stays with the reason, and YC[SIGN IN] is in the status line", async () => {
     demo = await prepare("no-folder")
     tui = startTui(demo.env, demo.project)
@@ -80,6 +104,21 @@ const DEBUG_LINES: [Mode, RegExp[]][] = [
   ],
   // The plugin installed as a package: the version OpenCode installed, and the newer version its check found.
   ["update", [/Version\s+0\.0\.1-demo/, /Package\s+opencode-yandex-ai-studio 0\.0\.1-demo/, /Update\s+a newer version is in npm: run \/yc-update/]],
+  // The least disturbing configuration: the switches as the options are shown, the quota that is not asked for, and the
+  // update that is not looked for, although the registry has a newer version.
+  [
+    "quiet",
+    [
+      /analytics\s+false/,
+      /updateCheck\s+false/,
+      /autologin\s+false/,
+      /quota\s+false/,
+      /Quota\s+not fetched: the quota is switched off/,
+      /defaultModel\s+false/,
+      /Default model\s+the model of new sessions is switched off/,
+      /Update\s+not looked for: the option updateCheck is off/,
+    ],
+  ],
 ]
 
 describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the demonstration copy", () => {
@@ -103,7 +142,7 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
     test(`${mode}: ${lines.map(String).join(" and ")} in the window of /yc-debug`, async () => {
       demo = await prepare(mode)
       // The section of the plugin itself stands near the end of the window: the terminal is tall enough for it.
-      tui = startTui(demo.env, demo.project, mode === "update" ? { cols: COLS, rows: 60 } : {})
+      tui = startTui(demo.env, demo.project, ["update", "quiet"].includes(mode) ? { cols: COLS, rows: 60 } : {})
       await tui.waitFor("ctrl+p commands")
       // The folder and the quota are asked for after the start; the window shows them once they came.
       await Bun.sleep(2_000)
@@ -123,6 +162,9 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
     await tui.runCommand("/yc-update", "Update the Yandex AI Studio plugin")
     await tui.waitFor("Updating the Yandex AI Studio plugin 0.0.1-demo", 40_000)
     await tui.waitForPluginLog(/plugin loaded.*\bversion=0\.0\.2-demo\b/, 60_000)
+    // The server part tells of the reload before the interface part has drawn the screen anew (seen once in three
+    // runs of the suite): the screen is waited for, not read at once.
+    await gone(tui, "has an update")
     expect(tui.lines().some((text) => text.includes("has an update"))).toBe(false)
     // The plugin runs the newer version now.
     await tui.runCommand("/yc-debug", "Options, token, models and quota")
@@ -130,6 +172,13 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
     expect(tui.lines().some((text) => /Update\s+none reported by OpenCode/.test(text))).toBe(true)
   }, 120_000)
 })
+
+/** Esc closes a window of the plugin: its title goes off the screen. */
+async function closeWindow(screen: Tui, title: string) {
+  screen.write("\x1b")
+  for (let i = 0; i < 30 && screen.lines().some((text) => text.includes(title)); i++) await Bun.sleep(100)
+  expect(screen.lines().some((text) => text.includes(title))).toBe(false)
+}
 
 /** The command of the demonstration copy in a pseudoterminal, with the screen read as text. */
 function startCommand(command: string[]) {

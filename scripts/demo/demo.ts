@@ -9,6 +9,8 @@
 //   demo.sh no-folder     the account has no folder: the sign-in ends with the reason in the window of the sign-in
 //   demo.sh update        the plugin is installed from a fake npm registry, which has a newer version:
 //                         the hint on the home screen, and /yc-update installs it
+//   demo.sh quiet         the least disturbing configuration (`QUIET_OPTIONS` in quiet.ts), against the same
+//                         newer version in npm: no indicator, no hint of the update, no events sent
 //
 // The modes below differ in what the window of `/yc-debug` shows:
 //   demo.sh subscriptions   the folder is not set: it is found in the subscriptions
@@ -27,10 +29,11 @@
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
-import { PLUGIN_PACKAGE, startFakeRegistry } from "../../test/helpers/fake-registry.ts"
-import { FAKE_BROWSER, FOLDER, REPO, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
+import { PLUGIN_PACKAGE, startFakeRegistry } from "../../test/helpers/fake-registry.js"
+import { FAKE_BROWSER, FOLDER, REPO, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.js"
+import { QUIET_OPTIONS } from "./quiet.js"
 
-export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config" | "update"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config" | "update" | "quiet"
 
 interface ModeSetup {
   title: string
@@ -138,6 +141,14 @@ export const MODES: Record<Mode, ModeSetup> = {
     browser: {},
     // Both versions are this repository with another number: the newer one differs in nothing but its version,
     // so the copy shows the update itself — the hint, the command, and the version in the window of `/yc-debug`.
+    package: ["0.0.1-demo", "0.0.2-demo"],
+  },
+  quiet: {
+    title: "the least disturbing configuration, with a newer version in npm: nothing is sent, nothing tells of the update, the browser does not open by itself, and the quota is not shown",
+    options: { folderId: FOLDER, ...QUIET_OPTIONS },
+    browser: {},
+    // The same package and the same registry as in the mode `update`, so that the silence is seen against
+    // the situation that mode shows: OpenCode finds the newer version, and the plugin keeps still.
     package: ["0.0.1-demo", "0.0.2-demo"],
   },
 }
