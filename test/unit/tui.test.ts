@@ -1143,6 +1143,18 @@ describe("the interface part of the plugin", () => {
         expect(asked).toEqual([])
       })
 
+      test("the keys work in the Russian layout too: the letter of the layout is bound next to the key", async () => {
+        const { asked, answers } = server()
+        await openWindow(answers)
+        // `m` is `ь` in the Russian layout; the keymap has a command for each.
+        expect(fake.commands.map((command) => command.bind)).toEqual(expect.arrayContaining(["m", "ь", "c", "с"]))
+        expect(await fake.press("ь")).toBe(true)
+        expect(await toastShown()).toEqual([{ title: TITLE, message: REPORT.text, variant: "info", duration: 10_000 }])
+        expect(asked).toEqual(["openSubscriptions"])
+        // The copy key has its twin as well; it is not pressed here: the copy goes to the clipboard of the machine
+        // the test runs on, and the real-interface test checks the copy.
+      })
+
       test("when the server part refuses, the toast says so", async () => {
         const { answers } = server(() => {
           throw { type: "rpc.internal", message: "the browser could not be opened" }

@@ -46,6 +46,19 @@ export function bodyHeight(rows: number): number {
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /**
+ * The letters of the Cyrillic layout (ЙЦУКЕН) that stand on the keys of the
+ * letter keys of the windows. A terminal reports the letter of the layout the
+ * user is in, not the key itself, unless it supports the kitty keyboard
+ * protocol with the base layout key — kitty, WezTerm and Ghostty do, VTE
+ * (GNOME Terminal) does not. A key of a window is bound to its twin as well,
+ * so that it works in the Russian layout in any terminal.
+ */
+const CYRILLIC_TWINS: Readonly<Record<string, readonly string[]>> = { c: ["с"], m: ["ь"] }
+
+/** The keys that stand for the key `bind` on the layouts the windows know: the key itself and its twins. */
+export const keysOf = (bind: string): readonly string[] => [bind, ...(CYRILLIC_TWINS[bind] ?? [])]
+
+/**
  * A key of a window besides `c`: what it does, named in the footer of the
  * window. A line of the body may name the key by its `action`, and a click on
  * the line does the same.
@@ -172,6 +185,9 @@ export function Window(props: {
 
   const key = `yandex-ai-studio.${props.id}`
   const title = (name: string) => `Yandex AI Studio: ${name} ${props.noun}`
+  /** A command of the keymap for the key `bind` and for each of its twins on other layouts (see `keysOf`). */
+  const byKey = (id: string, name: string, bind: string, run: () => void) =>
+    keysOf(bind).map((k, index) => ({ id: index === 0 ? id : `${id}.twin-${index}`, title: name, bind: k, run }))
   const by = (linesToScroll: number) => () => scroller()?.scrollBy(linesToScroll)
   const page = (direction: -1 | 1) => () => {
     const box = scroller()
@@ -183,13 +199,8 @@ export function Window(props: {
     enabled: () => true,
     priority: 1000,
     commands: [
-      { id: `${key}.copy`, title: title("copy"), bind: "c", run: copy },
-      ...(props.actions ?? []).map((action) => ({
-        id: `${key}.${action.bind}`,
-        title: `Yandex AI Studio: ${action.title}`,
-        bind: action.bind,
-        run: action.run,
-      })),
+      ...byKey(`${key}.copy`, title("copy"), "c", copy),
+      ...(props.actions ?? []).flatMap((action) => byKey(`${key}.${action.bind}`, `Yandex AI Studio: ${action.title}`, action.bind, action.run)),
       { id: `${key}.up`, title: "Yandex AI Studio: line up", bind: "up", run: by(-1) },
       { id: `${key}.down`, title: "Yandex AI Studio: line down", bind: "down", run: by(1) },
       { id: `${key}.page-up`, title: "Yandex AI Studio: page up", bind: "pageup", run: page(-1) },
