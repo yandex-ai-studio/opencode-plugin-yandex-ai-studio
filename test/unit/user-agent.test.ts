@@ -13,8 +13,8 @@ describe("the User-Agent of the requests to Yandex AI Studio", () => {
 
   test("the plugin is named with the name and the version of its package", () => {
     expect(PLUGIN).toBe(`${pkg.name}/${pkg.version}`)
-    expect(PLUGIN).toBe("opencode-yandex-ai-studio/0.1.0")
-    expect(pluginUserAgent(app, OPENCODE)).toBe(`${OPENCODE} (opencode-yandex-ai-studio/0.1.0)`)
+    expect(PLUGIN).toBe("opencode-yandex-ai-studio/0.1.1")
+    expect(pluginUserAgent(app, OPENCODE)).toBe(`${OPENCODE} (opencode-yandex-ai-studio/0.1.1)`)
   })
 
   test("without the one of OpenCode the User-Agent is built from what OpenCode told about itself", () => {
