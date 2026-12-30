@@ -61,6 +61,14 @@ export interface FakeScreen {
   select(model: SelectedModel | undefined): void
   /** Sets the models OpenCode offers; `undefined` until it has told them. */
   models(models: readonly unknown[] | undefined): void
+  /** Sets the agents OpenCode offers, as `AgentInfo` of the client; `undefined` until it has told them. */
+  agents(agents: readonly unknown[] | undefined): void
+  /**
+   * Names the callback for when the interface part asks OpenCode for a list
+   * anew, as it does after the server part changed something; the callback
+   * gets the list and answers the way the host does — by setting the lists.
+   */
+  onSync(callback: (field: "model" | "agent") => void): void
   /** The options of the plugin as the host passes them to the interface part. */
   readonly options: Record<string, unknown>
 }
@@ -70,6 +78,8 @@ export interface FakeTuiContext {
   readonly toasts: readonly ToastShown[]
   /** Every notification the plugin asked for, in order. */
   readonly notifications: readonly NotificationShown[]
+  /** The lists of OpenCode the interface part asked for anew, in order: `model`, `agent`, ... . */
+  readonly syncs: readonly string[]
   /**
    * Answers of the server part to the methods the interface part calls.
    * A method without an answer here returns `null`: for `usage` that means
@@ -208,6 +218,14 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
   const [route, setRoute] = createSignal<{ readonly type: string }>({ type: "home" })
   const [selected, setSelected] = createSignal<SelectedModel>()
   const [models, setModels] = createSignal<readonly unknown[]>()
+  const [agents, setAgents] = createSignal<readonly unknown[]>()
+  /** The lists the interface part asked for anew, and what the test does then. */
+  const syncs: string[] = []
+  let onSync: ((field: "model" | "agent") => void) | undefined
+  const sync = async (field: "model" | "agent") => {
+    syncs.push(field)
+    onSync?.(field)
+  }
   const pluginOptions: Record<string, unknown> = {}
   let dialog: { onClose?: () => void; drawn?: Promise<TestRenderer>; render?: () => unknown } | undefined
   let dialogOptions: DialogOptions | undefined
@@ -265,7 +283,10 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
       },
     },
     data: {
-      location: { model: { list: () => models() } },
+      location: {
+        model: { list: () => models(), sync: () => sync("model") },
+        agent: { list: () => agents(), sync: () => sync("agent") },
+      },
     },
     ui: {
       toast: {
@@ -321,6 +342,7 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
   return {
     toasts,
     notifications,
+    syncs,
     answers,
     contractViolations,
     pluginCalls,
@@ -391,6 +413,10 @@ export function fakeTuiContext(options: { drawDialogs?: boolean; rows?: number; 
       route: setRoute,
       select: setSelected,
       models: setModels,
+      agents: setAgents,
+      onSync: (callback) => {
+        onSync = callback
+      },
       options: pluginOptions,
     },
     async promptFooter() {

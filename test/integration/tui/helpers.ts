@@ -51,13 +51,15 @@ export interface Tui {
    */
   waitForPluginLog(text: string | RegExp, timeoutMs?: number): Promise<string[]>
   /**
-   * Types a slash command and submits it. The first Enter completes the name
-   * of every command of the plugin: `/yc-usage` and `/yc-debug` keep their
-   * name in the prompt, and a command of the server part (such as
-   * `/yc-signout`) is only completed too. The second Enter submits it, and
-   * the command runs (seen live in OpenCode 2.5.1). What `beforeSubmit` does
-   * is done once the name is typed and the autocomplete shows the command,
-   * before the first Enter.
+   * Types a slash command and submits it. The autocomplete of the interface
+   * must show the command first: that is how the test knows the plugin is
+   * loaded (`/yc-usage` and `/yc-debug` are commands of the interface part,
+   * `/yc-signout` of the server part). The name is then completed with a
+   * typed space, which closes the autocomplete, and Enter submits it (seen
+   * live in OpenCode 2.5.1). Enter is pressed again when the name stays in
+   * the prompt: on a slow runner the interface may lose one (seen in CI on
+   * OpenCode 2.7.0). What `beforeSubmit` does is done once the name is typed
+   * and the autocomplete shows the command, before the space.
    */
   runCommand(name: string, description: string, beforeSubmit?: () => Promise<void>): Promise<void>
   /** Quits the interface with Ctrl+C, then makes sure the process is gone. */
@@ -71,6 +73,13 @@ export interface Tui {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * The silence on the screen after which `runCommand` presses Enter again: the
+ * interface answers within a frame, so a screen that stayed the same this
+ * long means the Enter was lost. Three times what a frame takes on a slow
+ * runner, as every limit of the tests of the interface.
+ */
+const ENTER_REPEAT_MS = 1_500
 
 /**
  * The variables that name the display of the desktop. Without them the
@@ -174,14 +183,42 @@ export function startTui(env: NodeJS.ProcessEnv, cwd: string, size: Size = {}): 
       await this.waitFor(description)
       await sleep(300)
       await beforeSubmit?.()
+      const suggested = () => lines().some((line) => line.includes(description))
+      const typed = () => lines().some((line) => line.trimEnd().endsWith(`  ${name}`))
+      // The name is completed the way the interface completes it on Enter — the name and a space — but by typing:
+      // a space after the name closes the autocomplete, and no Enter is spent on completing the name. Whether an
+      // Enter completed the name would have to be read off the screen, and on a loaded runner a frame can be
+      // half-drawn or late (seen under load on OpenCode 2.7.0: the name gone for one frame while nothing was
+      // submitted, and an Enter that completed the name followed by one meant to submit and repeated).
+      term.write(" ")
+      // The autocomplete closes with the space within a frame. That it is gone is read twice: a frame can be half-drawn.
+      let closedFor = 0
+      const closing = Date.now() + 10_000
+      while (closedFor < 2 && Date.now() < closing) {
+        await sleep(100)
+        closedFor = suggested() ? 0 : closedFor + 1
+      }
+      if (suggested()) throw new Error(`"${name}" was not completed: the autocomplete did not close\n${lines().join("\n")}\n${pluginLogTail()}`)
+      // The name stands in the prompt and the autocomplete is closed: Enter submits the command. An Enter can be
+      // lost on a loaded runner (seen in CI on OpenCode 2.7.0: the command stayed in the prompt), so Enter is pressed
+      // again when the name stays in the prompt for a while. The command runs once the prompt is cleared; that it is
+      // cleared is read three times over, for a frame can be half-drawn.
       term.write("\r")
-      await sleep(500)
-      term.write("\r")
-      // The command runs once the prompt is cleared.
+      let pressed = Date.now()
+      let clearedFor = 0
       const limit = Date.now() + 30_000
       while (Date.now() < limit) {
-        if (!lines().some((line) => line.trimEnd().endsWith(`  ${name}`))) return
         await sleep(100)
+        if (!typed()) {
+          // The command runs once the prompt is cleared.
+          if (++clearedFor >= 3) return
+          continue
+        }
+        clearedFor = 0
+        if (Date.now() - pressed >= ENTER_REPEAT_MS) {
+          term.write("\r")
+          pressed = Date.now()
+        }
       }
       throw new Error(`"${name}" was not submitted:\n${lines().join("\n")}\n${pluginLogTail()}`)
     },

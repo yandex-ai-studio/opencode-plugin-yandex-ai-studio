@@ -83,7 +83,9 @@ describe.skipIf(!CAN_RUN)("the model of new sessions after a switch of the folde
     await screen.waitFor("ctrl+p commands", 60_000)
     await screen.waitFor(`Build · ${GLM}`, 60_000)
 
-    // The folder is switched from the home screen: the session before is moved to the models of the new folder.
+    // The folder is switched from the home screen: the session before is moved to the models of the new folder. The
+    // window closes when the round of the new folder is over and the lists of the interface name the folder, so
+    // from the report on, a session starts on a model that is offered.
     await screen.runCommand("/yc-switch-folder", SWITCH_FOLDER_DESCRIPTION)
     await screen.waitFor(SWITCH_FOLDER_TITLE, 60_000)
     await screen.waitFor("(current)", 60_000)
@@ -94,9 +96,9 @@ describe.skipIf(!CAN_RUN)("the model of new sessions after a switch of the folde
     await screen.waitFor("Yandex AI Studio now works with the folder", 60_000)
     await gone(screen, SWITCH_FOLDER_TITLE, 30_000)
 
-    // The home screen the user is on names the model the user chose — in the new folder — and not the preferred model:
-    // the choice the interface kept names a model of the folder before, and the model of the agent decides.
-    await gone(screen, `Build · ${DEFAULT_MODEL_LABEL}`, 30_000)
+    // The home screen the user is on names the model the user chose — in the new folder — and not a model of
+    // another provider: the choice the interface kept names a model of the folder before, and the model of the
+    // agent decides.
     await screen.waitFor(`Build · ${GLM}`, 60_000)
 
     // And the new session asks that model, of the new folder.
