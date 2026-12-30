@@ -665,6 +665,14 @@ describe("the /yc-debug window", () => {
     expect(debugText(chosen, NOW)).toMatch(/List: [^\n]+\s+Default model: gpt:\/\/folder\/deepseek-v4\.1-flash\/latest/)
   })
 
+  test("the row Default model says the model of new sessions is switched off when the plugin gives none on purpose", () => {
+    const OFF = "the model of new sessions is switched off: the option defaultModel of the plugin is false"
+    const off = report({ options: { defaultModel: false }, models: { defaultModelError: OFF } })
+    // The row is there without a model, and it is not a warning: the option is the choice of the user.
+    expect(debugLines(off, NOW).find((line) => line.kind === "row" && line.label === "Default model")).toEqual({ kind: "row", label: "Default model", text: OFF })
+    expect(debugText(off, NOW)).toMatch(new RegExp(`Default model: ${OFF}`))
+  })
+
   test("the row Indicators says whether the indicators of the plugin are shown on the screen that is on, and why", () => {
     /** The labels of the window in order; `Indicators` is left out without the decision of the interface part. */
     const labels = (visibility?: Visibility) =>

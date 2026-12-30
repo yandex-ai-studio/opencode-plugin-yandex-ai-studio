@@ -583,8 +583,13 @@ export function debugLines(report: DebugReport, now = Date.now(), visibility?: V
     heading("Models"),
     row("Total", `${models.total}: ${models.configured} from the options, ${models.remote} from the API`),
     row("List", listText(models, now), models.remote === 0 ? "warning" : undefined),
-    // The model new sessions start on: the one the plugin gave to the agents without a model of their own.
-    ...(models.defaultModel !== undefined ? [row("Default model", models.defaultModel)] : []),
+    // The model new sessions start on: the one the plugin gave to the agents without a model of their own; with the
+    // option `defaultModel` off the row says so, instead of the model.
+    ...(models.defaultModel !== undefined
+      ? [row("Default model", models.defaultModel)]
+      : models.defaultModelError !== undefined
+        ? [row("Default model", models.defaultModelError)]
+        : []),
     // Whether the indicators are shown follows the model that is selected, so the decision stands with the models.
     ...(visibility !== undefined ? [row("Indicators", indicatorsText(visibility))] : []),
     // The plugin itself: the version of this copy, how it was loaded, and what OpenCode told about a newer version.

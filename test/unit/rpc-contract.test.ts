@@ -243,6 +243,10 @@ describe("YandexAuth contract", () => {
     // The model of new sessions: the identifier as the provider lists it, and only when the plugin chose one.
     expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModel: "gpt://folder/deepseek-v4.1-flash/latest" } })).toEqual([])
     expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModel: 1 } })).not.toEqual([])
+    // With the reason the plugin gives no model on purpose, as words.
+    const off = "the model of new sessions is switched off: the option defaultModel of the plugin is false"
+    expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModelError: off } })).toEqual([])
+    expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModelError: true } })).not.toEqual([])
     const full = {
       ...report,
       options: { models: ["gpt://a/latest"], quota: false },

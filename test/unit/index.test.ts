@@ -1753,6 +1753,21 @@ describe("the debug method", () => {
     expect(context.contractViolations).toEqual([])
   })
 
+  test("with the option defaultModel off the agents get no model and the default of the server is not set; the report names the reason", async () => {
+    const context = await start({ baseURL: BASE, folderId: FOLDER, defaultModel: false }, { [STORAGE_KEY]: storedState() })
+    await settle(context)
+    // The models are offered all the same — for the sessions that name them; only the model of new sessions is not given.
+    expect(lastProvider(context).models.length).toBeGreaterThan(0)
+    expect(agentModels(context)).toEqual([undefined, undefined, undefined, undefined])
+    expect(context.defaultModel()).toBeUndefined()
+    const report = (await context.handlers.debug(undefined as never)) as DebugReport
+    // The option stands among the options, and the model of new sessions is absent with its reason in its place.
+    expect(report.options).toMatchObject({ defaultModel: false })
+    expect(report.models).not.toHaveProperty("defaultModel")
+    expect(report.models.defaultModelError).toBe("the model of new sessions is switched off: the option defaultModel of the plugin is false")
+    expect(context.contractViolations).toEqual([])
+  })
+
   test("an agent with a model of its own, as the config names it, keeps it", async () => {
     const context = fakeContext({ yandexCloudEndpoint: null, baseURL: BASE, folderId: FOLDER }, { [STORAGE_KEY]: storedState() })
     context.setAgentModel("plan", { providerID: "opencode", id: "big-pickle" })

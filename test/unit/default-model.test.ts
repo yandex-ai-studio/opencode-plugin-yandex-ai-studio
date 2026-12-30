@@ -186,4 +186,36 @@ describe("the model of new sessions", () => {
     await defaults.offer([{ id: "gpt://folder-two/aliceai-llm-flash/latest" }, { id: "gpt://folder-two/deepseek-v4.1-flash/latest" }, { id: MOVED }])
     expect(context.agentReloads() + context.modelReloads()).toBe(reloads)
   })
+
+  test("with the option defaultModel off the plugin gives no model at all: no agent is touched, the sessions are not listed, nothing is said", async () => {
+    const context = fakeContext({})
+    const log = journal()
+    // A session the plugin would follow, and models it would give.
+    context.sessions.push({ id: "ses", model: { providerID: "yandex-ai-studio", id: GLM } })
+    const asked: unknown[] = []
+    const list = context.ctx().session.list
+    context.ctx().session.list = (async (input?: unknown) => {
+      asked.push(input)
+      return list(input as never)
+    }) as typeof list
+    const defaults = await createDefaultModel(context.ctx(), PROVIDER, log, { enabled: false })
+
+    await defaults.offer(LIST)
+    // The agents keep what they had — nothing — and the default of the server is not set.
+    expect(context.agents.every((candidate) => candidate.model === undefined)).toBe(true)
+    expect(context.defaultModel()).toBeUndefined()
+    expect(defaults.current()).toBeUndefined()
+    // The sessions were not listed, nothing was reloaded and nothing was written to the journal.
+    expect(asked).toEqual([])
+    expect(context.agentReloads() + context.modelReloads()).toBe(0)
+    expect(log.messages).toEqual([])
+  })
+
+  test("the option on is the default: with no option the model is given", async () => {
+    const context = fakeContext({})
+    const defaults = await createDefaultModel(context.ctx(), PROVIDER, journal())
+    await defaults.offer([{ id: DEEPSEEK }])
+    expect(agent(context, "build").model).toEqual(OURS)
+    expect(defaults.current()).toBe(DEEPSEEK)
+  })
 })

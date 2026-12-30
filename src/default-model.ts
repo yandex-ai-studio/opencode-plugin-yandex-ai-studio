@@ -65,14 +65,26 @@ export async function newestSessionModel(ctx: Plugin.Context, providerID: Provid
   return undefined
 }
 
+/** What the plugin is told about giving a model to new sessions. */
+export interface DefaultModelOptions {
+  /**
+   * Whether the plugin gives a model to new sessions at all: the option
+   * `defaultModel`, on by default. With `false` the plugin touches nothing
+   * — no agent, not the default of the server — and does not list the
+   * sessions: a new session begins on the model OpenCode chooses by itself.
+   */
+  readonly enabled?: boolean
+}
+
 export interface DefaultModel {
   /**
    * Tells what the provider offers, at the end of every round: the choice
    * follows the token and the folder, whose name the identifiers carry, and
-   * the model of the newest session of the provider.
+   * the model of the newest session of the provider. Does nothing while the
+   * plugin gives no model to new sessions (`enabled: false`).
    */
   offer(models: readonly OfferedModel[]): Promise<void>
-  /** The model given to the agents; `undefined` while the provider offers none. */
+  /** The model given to the agents; `undefined` while the provider offers none, and always while the plugin gives none. */
   current(): string | undefined
 }
 
@@ -96,8 +108,18 @@ export interface DefaultModel {
  *
  * A subagent and a hidden agent (the ones that title and summarise sessions)
  * are left alone: they take the model of the session they serve.
+ *
+ * With the option `defaultModel` off (`enabled: false`) no transform is
+ * registered at all: the agents keep what the config gives them, the default
+ * of the server is not set, and the sessions are not listed.
  */
-export async function createDefaultModel(ctx: Plugin.Context, providerID: Provider.ID, log: Logger): Promise<DefaultModel> {
+export async function createDefaultModel(
+  ctx: Plugin.Context,
+  providerID: Provider.ID,
+  log: Logger,
+  options: DefaultModelOptions = {},
+): Promise<DefaultModel> {
+  if (options.enabled === false) return { offer: async () => {}, current: () => undefined }
   let model: string | undefined
   await ctx.agent.transform((editor) => {
     if (model === undefined) return

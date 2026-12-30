@@ -70,6 +70,16 @@ export interface Options {
    */
   quota?: boolean
   /**
+   * Whether the plugin gives its model to new sessions (default: `true`):
+   * to the agents without a model of their own, and as the default of the
+   * server, which `opencode run` without `-m` takes. With `false` neither is
+   * touched, and a new session begins on the model OpenCode chooses by
+   * itself — the first model of the list, a model of OpenCode — unless the
+   * config names one (`model`, `agent.<id>.model`) or the run is given `-m`.
+   * The sessions still follow the folder.
+   */
+  defaultModel?: boolean
+  /**
    * Entry point of the API of Yandex Cloud (default `https://api.cloud.yandex.net`).
    * The plugin reads `{endpoint}/endpoints` to find the address of a service
    * (today: Resource Manager, for the names of the folder and of its cloud in
@@ -126,6 +136,8 @@ const FIRST_LISTING_WAIT_MS = 5_000
 /** The account of the token names no folder: the sign-in cannot be completed with it. */
 const NO_FOLDER = "The account has no subscription with a folder: the models will not load without one"
 const NO_FOLDER_ADVICE = "Set folderId in the plugin options, or sign in with another account (the /yc-auth command)."
+/** Why there is no model of new sessions when the plugin gives none on purpose: the option `defaultModel` is off. */
+const DEFAULT_MODEL_OFF = "the model of new sessions is switched off: the option defaultModel of the plugin is false"
 
 const STORAGE_KEY = "iam-token"
 /**
@@ -181,6 +193,7 @@ export const OPTION_NAMES = [
   "modelsCatalog",
   "modelsCacheMs",
   "quota",
+  "defaultModel",
   "yandexCloudEndpoint",
   "models",
   "refreshIntervalMs",
@@ -751,8 +764,11 @@ export default Plugin.define({
             remote: inventory.models.length,
             fromSavedList: inventory.saved === true,
             ...(inventory.checkedAt > 0 ? { remoteCheckedAt: inventory.checkedAt } : {}),
-            // The model new sessions start on; absent while the provider offers none.
-            ...(defaultModel.current() !== undefined ? { defaultModel: defaultModel.current() } : {}),
+            // The model new sessions start on; absent while the provider offers none. With the option `defaultModel` off
+            // the plugin gives none on purpose, and the reason stands in its place.
+            ...(defaultModel.current() !== undefined
+              ? { defaultModel: defaultModel.current() }
+              : defaultModelEnabled ? {} : { defaultModelError: DEFAULT_MODEL_OFF }),
           },
           usage: usage.snapshot ?? null,
           // Why there is no quota, when the plugin knows it (see `usageMissing`).
@@ -1500,8 +1516,10 @@ export default Plugin.define({
     if (codexModelsEndpoint === undefined && configured.length === 0) {
       log.warn("the listing is switched off (modelsCatalog=false) and the models option is empty: the provider has no models")
     }
-    // The model of new sessions: registered before the first round, which offers the models.
-    const defaultModel = await createDefaultModel(ctx, providerID, log)
+    // The model of new sessions: registered before the first round, which offers the models. With the option `defaultModel`
+    // off the plugin gives none, and nothing is registered.
+    const defaultModelEnabled = o.defaultModel !== false
+    const defaultModel = await createDefaultModel(ctx, providerID, log, { enabled: defaultModelEnabled })
     const kickRefresh = () =>
       manager
         .ensure()
