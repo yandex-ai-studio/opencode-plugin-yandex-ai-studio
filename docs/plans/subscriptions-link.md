@@ -8,14 +8,14 @@
 - Почему не текст ссылки: OpenCode сам захватывает мышь (`tui.mouse`), поэтому терминал клик по ссылке не видит, а OpenTUI гиперссылок (OSC 8) не поддерживает. Получился бы текст, который нужно набирать руками.
 - Клавиша `m` — выбор пользователя из `b` (browser) / `s` (subscriptions) / `m` (manage): клавиша называет действие, в окне свободна.
 - Браузер открывает серверная часть той же функцией, что и OAuth вход, — `openInBrowser()` (`src/token-oauth.ts`: переменная `BROWSER`, иначе программа рабочего стола). Интерфейсная часть только просит её методом контракта `openSubscriptions` (интерфейсная часть зовёт серверную через `serverOf(context)`).
-- Адрес — одна константа `SUBSCRIPTIONS_URL` (`src/rpc.ts`). `c` (копировать) дописывает его к тексту окна строкой `Subscriptions page: <адрес>`, только когда квота получена: адрес в окне есть лишь для копии.
+- Адрес — не константа, а функция аккаунта (`subscriptionsUrl` в `src/rpc.ts`): `https://aistudio.yandex.ru/manage/folders/<folder>/subscriptions/<id>`, где folder и id — папка и подписка из записи входа (`TokenAccount`). Без подписки в записи (папку называет опция `folderId`, или аккаунта ещё нет) открывается общий список подписок — константа `SUBSCRIPTIONS_URL`; её же `c` дописывает к тексту окна строкой `Subscriptions page: <адрес>`, только когда квота получена: адрес в окне есть лишь для копии.
 
 ## Как устроено
 
 | Где | Что |
 | --- | --- |
-| `src/rpc.ts` | `SUBSCRIPTIONS_URL`; метод `openSubscriptions` (без входа, ответ — отчёт `REPORT_OUTPUT`) |
-| `src/index.ts` | обработчик: ждёт `setupOver`, зовёт `openInBrowser`; неудача — отчёт `error` с адресом страницы; журнал `info` `the page of the subscriptions is asked for`, `warn` `the page of the subscriptions could not be opened` |
+| `src/rpc.ts` | `SUBSCRIPTIONS_URL` (общий список) и `subscriptionsUrl(account)` (страница подписки аккаунта); метод `openSubscriptions` (без входа, ответ — отчёт `REPORT_OUTPUT`) |
+| `src/index.ts` | обработчик: ждёт `setupOver`, складывает адрес из `manager.account()`, зовёт `openInBrowser`; неудача — отчёт `error` с адресом страницы; журнал `info` `the page of the subscriptions is asked for`, `warn` `the page of the subscriptions could not be opened` — обе с адресом |
 | `src/tui/text.ts` | поле `action` у `WindowLine` (ключ действия строки); строка `Subscriptions` с `action: "m"`; `MANAGE_KEY`; `usageText` дописывает адрес |
 | `src/tui/window.tsx` | `WindowAction` (`bind`, `title`, `run`), проп `actions`: регистрация в слое клавиш окна, подписи в футере рядом с `copy c`, клик по строке с `action` (`clickOf` → `onMouseUp`) |
 | `src/tui/usage.tsx` | проп `manage`; действие `m` → запрос серверной части → тост с отчётом; отказ метода — тост `error` |

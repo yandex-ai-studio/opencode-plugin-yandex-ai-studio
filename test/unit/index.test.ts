@@ -6,7 +6,7 @@ import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
-import { type DebugReport, type FolderList, type Report, type UsageRefresh, SUBSCRIPTIONS_URL } from "../../src/rpc.js"
+import { type DebugReport, type FolderList, type Report, type UsageRefresh, SUBSCRIPTIONS_URL, subscriptionsUrl } from "../../src/rpc.js"
 import { PLUGIN } from "../../src/user-agent.js"
 import {
   fakeContext,
@@ -954,7 +954,9 @@ describe("the signIn and signOut methods", () => {
 /**
  * The window of `/yc-usage` opens the page where the subscriptions are
  * managed by asking the server part: the browser is the one the sign-in
- * opens, and the address is the one the window names.
+ * opens, and the page is that of the subscription of the account when the
+ * record of the sign-in names one — the folder and the subscription are both
+ * in the address, — and otherwise the list of the subscriptions.
  */
 describe("the openSubscriptions method", () => {
   /** Every address the fake browser was asked for, in order. */
@@ -965,10 +967,20 @@ describe("the openSubscriptions method", () => {
           .filter(Boolean)
           .map((line) => (JSON.parse(line) as { address: string }).address)
       : []
+  const PAGE = "https://aistudio.yandex.ru/manage/folders/folder-one/subscriptions/sub-one"
 
-  test.skipIf(!POSIX)("opens the page of the subscriptions in the browser and answers with a report; the report is not sent as an event", async () => {
+  test("the page is that of the subscription the account names, with its folder in the address; without a subscription it is the list of the subscriptions", () => {
+    expect(subscriptionsUrl({ folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } })).toBe(PAGE)
+    // No account yet, or a record whose subscription has no id.
+    expect(subscriptionsUrl(undefined)).toBe(SUBSCRIPTIONS_URL)
+    expect(subscriptionsUrl({ folderId: "folder-one", subscription: { folder_id: "folder-one" } })).toBe(SUBSCRIPTIONS_URL)
+  })
+
+  test.skipIf(!POSIX)("opens the page of the subscription of the account and answers with a report; the report is not sent as an event", async () => {
     const server = signInServer()
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    // The record of the sign-in names the account: the folder and the subscription it comes from.
+    const account = { folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } }
+    const context = await start({ baseURL: BASE, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: { ...storedState(), account } })
     await settle(context)
     const askedBefore = addressesAsked().length
 
@@ -976,18 +988,29 @@ describe("the openSubscriptions method", () => {
     expect(answer).toEqual({ text: "The subscriptions page is being opened in the browser", variant: "info" })
     expect(reports(context)).toEqual([])
     // The browser was asked for the page alone: one call more, with its address.
-    expect(addressesAsked().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    expect(addressesAsked().slice(askedBefore)).toEqual([PAGE])
     expect(context.contractViolations).toEqual([])
+  })
+
+  test.skipIf(!POSIX)("when the folder comes from the option folderId, the list of the subscriptions is opened", async () => {
+    const server = signInServer()
+    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    await settle(context)
+    const askedBefore = addressesAsked().length
+
+    await context.handlers.openSubscriptions(undefined as never)
+    expect(addressesAsked().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
   })
 
   test.skipIf(!POSIX)("when no browser can be opened, the report says so and names the page", async () => {
     const server = signInServer({}, "none")
+    // The record of the sign-in names no account: the plugin looks for it in the subscriptions, and finds the one of the fixture.
     const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: storedState() })
     await settle(context)
 
     const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report
     expect(answer.variant).toBe("error")
-    expect(answer.text).toContain(SUBSCRIPTIONS_URL)
+    expect(answer.text).toContain("https://aistudio.yandex.ru/manage/folders/b1gfixtures000000000/subscriptions/assfixturesubscription")
     expect(reports(context)).toEqual([])
   })
 })
