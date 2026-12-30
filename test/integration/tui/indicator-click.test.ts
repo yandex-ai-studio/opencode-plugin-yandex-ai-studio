@@ -24,7 +24,7 @@ describe.skipIf(!CAN_RUN)("a click on the indicator", () => {
   test("a click on the quota indicator on the home screen opens the window of /yc-usage", async () => {
     const screen = await fx.openTui()
     await screen.waitFor("YC[29%/35%]", 120_000)
-    click(screen, "YC[29%/35%]")
+    await click(screen, "YC[29%/35%]")
     // The window is waited for by a line of the quota: its title and keys are drawn while the body still
     // says that the quota is being asked for.
     const window = await screen.waitFor(/5h window\s+29%/)
@@ -44,7 +44,7 @@ describe.skipIf(!CAN_RUN)("a click on the indicator", () => {
     await screen.waitFor("YC[29%/35%]", 120_000)
     await startSession(screen)
     await screen.waitFor("pong", 120_000)
-    click(screen, "YC[29%/35%]")
+    await click(screen, "YC[29%/35%]")
     const window = await screen.waitFor(/5h window\s+29%/)
     expect(window.some((line) => line.includes("Yandex AI Studio: usage"))).toBe(true)
   }, TEST_TIMEOUT)
@@ -57,7 +57,7 @@ describe.skipIf(!CAN_RUN)("a click on the indicator", () => {
     await screen.waitFor("YC[SIGN IN]", 120_000)
 
     // A click on the indicator is the sign-in asked for, as `/yc-auth` does: the browser — the fake one here — signs in.
-    click(screen, "YC[SIGN IN]")
+    await click(screen, "YC[SIGN IN]")
     await screen.waitFor("YC[29%/35%]", 120_000)
     // The sign-out, the sign-in and the command of the sign-out take longer than a test of one window.
   }, 360_000)

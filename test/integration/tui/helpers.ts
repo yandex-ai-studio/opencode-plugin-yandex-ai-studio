@@ -316,13 +316,37 @@ export async function openDebug(screen: Tui): Promise<string[]> {
  * indicator. OpenCode asks the terminal for mouse events itself (`tui.mouse`,
  * on by default), so the terminal reports a press and a release in the SGR
  * encoding, with one-based coordinates.
+ *
+ * The row is clicked once it stays the same in two readings in a row. The
+ * row under the prompt input is laid out anew when the session changes its
+ * state: while the model answers, the place before the indicator is taken
+ * by the spinner and the hint to interrupt, and once the answer is over —
+ * by the label of the working directory, which grows to take all the room
+ * and opens the menu of the directory on a click. A click aimed by a
+ * reading of the earlier layout lands on that label (seen on `latest`:
+ * the click after the answer of the model opened the menu of the directory
+ * instead of the window of `/yc-usage`).
  */
-export function click(screen: Tui, text: string): void {
-  const rows = screen.rows()
-  let y = rows.length - 1
-  while (y >= 0 && !rows[y].includes(text)) y--
-  if (y < 0) throw new Error(`"${text}" is not on the screen to click:\n${rows.join("\n")}`)
-  const x = rows[y].indexOf(text)
+export async function click(screen: Tui, text: string): Promise<void> {
+  const found = () => {
+    const rows = screen.rows()
+    let y = rows.length - 1
+    while (y >= 0 && !rows[y]!.includes(text)) y--
+    if (y < 0) throw new Error(`"${text}" is not on the screen to click:\n${rows.join("\n")}`)
+    return { rows, y }
+  }
+  let { rows, y } = found()
+  // Up to ten seconds for the row to stay the same in two readings in a row;
+  // the click is aimed by the last reading either way.
+  for (let i = 0; i < 100; i++) {
+    await Bun.sleep(100)
+    const next = found()
+    const stable = next.y === y && next.rows[next.y] === rows[y]
+    rows = next.rows
+    y = next.y
+    if (stable) break
+  }
+  const x = rows[y]!.indexOf(text)
   screen.write(`\x1b[<0;${x + 1};${y + 1}M`)
   screen.write(`\x1b[<0;${x + 1};${y + 1}m`)
 }
