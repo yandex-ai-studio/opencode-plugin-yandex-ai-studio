@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import tui from "../../src/tui/index.js"
-import { DEFAULT_PROVIDER_ID, QUOTA_WARN_PERCENT, type DebugReport } from "../../src/rpc.js"
+import { DEFAULT_PROVIDER_ID, QUOTA_WARN_PERCENT, type AnalyticsReport, type DebugReport } from "../../src/rpc.js"
 import { authSucceededMessage, authWaitingMessage, limitReachedMessage, NO_SIGN_IN } from "../../src/tui/text.js"
 import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
 
@@ -967,6 +967,7 @@ describe("the interface part of the plugin", () => {
         ["yandex-ai-studio.signout", "Yandex AI Studio: sign out", undefined, undefined],
         ["yandex-ai-studio.debug", "Yandex AI Studio: debug", "yc-debug", true],
         ["yandex-ai-studio.usage", "Yandex AI Studio: usage", "yc-usage", true],
+        ["yandex-ai-studio.analytics", "Yandex AI Studio: analytics", "yc-analytics", true],
         ["yandex-ai-studio.switch-folder", "Yandex AI Studio: switch folder", "yc-switch-folder", true],
       ])
       for (const command of fake.commands) expect([command.palette, command.group], command.id).toEqual([true, TITLE])
@@ -1058,7 +1059,7 @@ describe("the interface part of the plugin", () => {
       expect(fake.toasts).toEqual([{ title: TITLE, message: stopped.text, variant: "warning", duration: 10_000 }])
     })
 
-    test("/yc-debug and /yc-usage open a window each", async () => {
+    test("/yc-debug, /yc-usage and /yc-analytics open a window each", async () => {
       await fake.runCommand("yandex-ai-studio.usage")
       expect(fake.dialogOpen()).toBe(true)
       expect(fake.dialogSize()).toBe("large")
@@ -1067,6 +1068,13 @@ describe("the interface part of the plugin", () => {
       expect(fake.dialogCentered()).toBeUndefined()
       fake.closeDialog()
       expect(fake.dialogOpen()).toBe(false)
+
+      // The window of `/yc-analytics` is wide too, for the names of the types of the events and the address of the handle.
+      await fake.runCommand("yandex-ai-studio.analytics")
+      expect(fake.dialogOpen()).toBe(true)
+      expect(fake.dialogSize()).toBe("large")
+      expect(fake.dialogCentered()).toBeUndefined()
+      fake.closeDialog()
 
       // The window of `/yc-debug` grows with its body: it is in the middle of the screen,
       // and its body keeps to the screen at any size of the terminal (see `Window`).
@@ -1180,6 +1188,119 @@ describe("the interface part of the plugin", () => {
         expect(await toastShown()).toEqual([
           { title: TITLE, message: "The request did not reach the plugin: the browser could not be opened", variant: "error", duration: 10_000 },
         ])
+      })
+    })
+
+    describe("the window of /yc-analytics", () => {
+      /** The report of the server part: the events are sent, and this directory sent some. */
+      const REPORT: AnalyticsReport = {
+        enabled: true,
+        endpoint: "https://example.invalid/v1/codex/analytics-events/events",
+        current: {
+          pid: 4242,
+          directory: "/home/me/project",
+          at: Date.now(),
+          queued: 4,
+          pending: 0,
+          sent: 4,
+          failed: 0,
+          rejected: 0,
+          dropped: 0,
+          byType: [{ type: "opencode.turn_event", queued: 1, sent: 1 }],
+        },
+        others: [],
+      }
+      /** The answers of the server part for the window, and how many times the report was asked for. */
+      const server = (report: () => unknown = () => REPORT) => {
+        const asked: string[] = []
+        return { asked, answers: { analytics: () => {
+          asked.push("analytics")
+          return report()
+        } } }
+      }
+      /** Opens the window with the analytics of the answers; the terminal is tall enough for the whole body. */
+      const openWindow = async (answers: Record<string, (input: never) => unknown>) => {
+        await restart(answers, { drawDialogs: true, rows: 30 })
+        await fake.runCommand("yandex-ai-studio.analytics")
+      }
+      /** The text of the open window once the report has arrived in it. */
+      const loadedText = async (marker = "Queued") => {
+        let text = ""
+        for (let i = 0; i < 100 && !text.includes(marker); i++) {
+          await Bun.sleep(10)
+          text = (await fake.dialogText()).join("\n")
+        }
+        return text
+      }
+      const askedTimes = async (asked: string[], times: number) => {
+        for (let i = 0; i < 100 && asked.length < times; i++) await Bun.sleep(10)
+        return asked
+      }
+
+      test("shows whether the events are sent, where, and what became of those of this directory; the footer names the key that asks anew", async () => {
+        const { asked, answers } = server()
+        await openWindow(answers)
+        expect(await askedTimes(asked, 1)).toEqual(["analytics"])
+        const text = await loadedText()
+        expect(text).toContain("Yandex AI Studio: analytics")
+        expect(text).toMatch(/State\s+on/)
+        expect(text).toContain("https://example.invalid/v1/codex/analytics-events/events")
+        expect(text).toMatch(/Sent\s+4/)
+        expect(text).toMatch(/opencode\.turn_event\s+1 queued · 1 sent/)
+        expect(text).toContain("refresh r")
+        expect(text).toContain("copy c")
+        // Opened once, the report is asked for once: the counts change while the window is open, and the key asks again.
+        await Bun.sleep(30)
+        expect(asked).toEqual(["analytics"])
+      })
+
+      // A key works while the drawing of the window lives, and a reading of its text disposes the drawing
+      // (see `dialogText`): the keys go first, and the text is read once, after them.
+      test("the key r asks the report anew, in the Russian layout too; the window stays open with what it shows", async () => {
+        const { asked, answers } = server()
+        await openWindow(answers)
+        expect(await askedTimes(asked, 1)).toEqual(["analytics"])
+        await Bun.sleep(20)
+        // `r` is `к` in the Russian layout; the keymap has a command for each.
+        expect(fake.commands.map((command) => command.bind)).toEqual(expect.arrayContaining(["r", "к", "c", "с"]))
+        expect(await fake.press("r")).toBe(true)
+        expect(await askedTimes(asked, 2)).toEqual(["analytics", "analytics"])
+        expect(await fake.press("к")).toBe(true)
+        expect(await askedTimes(asked, 3)).toEqual(["analytics", "analytics", "analytics"])
+        const text = await loadedText()
+        expect(text).toMatch(/Sent\s+4/)
+        expect(fake.dialogOpen()).toBe(true)
+      })
+
+      test("when the server part is not there yet, the window waits for it; after a refusal the reason is shown, and the key r asks again", async () => {
+        let calls = 0
+        const { asked, answers } = server(() => {
+          calls++
+          // The first answer is the refusal of OpenCode when the server part of the directory is not loaded; it comes back.
+          if (calls === 1) throw { type: "rpc.unavailable", message: "rpc is unavailable" }
+          return REPORT
+        })
+        await openWindow(answers)
+        // The refusal is waited for by asking again (see `src/tui/rpc.ts`), so the report arrives without a key.
+        expect(await askedTimes(asked, 2)).toEqual(["analytics", "analytics"])
+        expect(await loadedText()).toMatch(/Sent\s+4/)
+
+        // A final refusal is shown as the reason, and `r` asks again.
+        let refused = 0
+        const second = server(() => {
+          refused++
+          if (refused === 1) throw { type: "rpc.internal", message: "the storage is closed" }
+          return REPORT
+        })
+        await restart(second.answers, { drawDialogs: true, rows: 30 })
+        await fake.runCommand("yandex-ai-studio.analytics")
+        expect(await askedTimes(second.asked, 1)).toEqual(["analytics"])
+        await Bun.sleep(20)
+        expect(await fake.press("r")).toBe(true)
+        expect(await askedTimes(second.asked, 2)).toEqual(["analytics", "analytics"])
+        const text = await loadedText()
+        expect(text).toMatch(/Sent\s+4/)
+        expect(text).not.toContain("the storage is closed")
       })
     })
 

@@ -55,11 +55,12 @@ export interface ScriptedAnswer {
  * the fixtures of the API of Yandex Cloud (`cloudEndpoint`).
  *
  * - `script`: answers for the first requests to a path (for example one 429).
- * - `answers`: a permanent replacement of the answer of a path.
+ * - `answers`: a permanent replacement of the answer of a path; an answer that
+ *   takes its time is a promise of it.
  */
 export function startFakeStudio(
   script: Record<string, ScriptedAnswer[]> = {},
-  answers: Record<string, (request: RecordedRequest) => Response> = {},
+  answers: Record<string, (request: RecordedRequest) => Response | Promise<Response>> = {},
 ) {
   const requests: RecordedRequest[] = []
   const left: Record<string, number> = {}

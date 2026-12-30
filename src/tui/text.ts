@@ -1,4 +1,14 @@
-import { QUOTA_WARN_PERCENT, SIGN_IN_ATTEMPTS_LIMIT, SUBSCRIPTIONS_URL, type DebugReport, type FolderChoice, type SignInStage, type UsageRefresh } from "../rpc.js"
+import {
+  QUOTA_WARN_PERCENT,
+  SIGN_IN_ATTEMPTS_LIMIT,
+  SUBSCRIPTIONS_URL,
+  type AnalyticsRecord,
+  type AnalyticsReport,
+  type DebugReport,
+  type FolderChoice,
+  type SignInStage,
+  type UsageRefresh,
+} from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
 import type { HiddenBecause, ShownBecause, Visibility } from "./visibility.js"
 
@@ -577,4 +587,82 @@ export const MANAGE_KEY = "m"
 export function usageText(result: UsageRefresh, now = Date.now()): string {
   const lines = linesText(usageLines(result, now))
   return result.usage === null ? lines : `${lines}\nSubscriptions page: ${SUBSCRIPTIONS_URL}`
+}
+
+// ---- the `/yc-analytics` window ----
+
+/** The key of the window of `/yc-analytics` that asks the counters anew: they change while the window is open. */
+export const REFRESH_KEY = "r"
+
+/** The counts of one type of event on one line: the names of the types are as long as the longest of them, so the counts are in a column. */
+const typeLines = (record: AnalyticsRecord): WindowLine[] => {
+  const width = Math.max(0, ...record.byType.map((count) => count.type.length))
+  return record.byType.map((count) => row("", `  ${count.type.padEnd(width)}   ${count.queued} queued · ${count.sent} sent`))
+}
+
+/** Why an event was not sent, as the window says it under the counts, when there are such events. */
+const notSentLines = (record: AnalyticsRecord): WindowLine[] => [
+  ...(record.pending > 0 ? [row("", "  waiting: sent with the next batch, once there is a token and a folder")] : []),
+  ...(record.failed > 0 ? [row("", "  failed: the server or the network did not take the batch, twice")] : []),
+  ...(record.rejected > 0 ? [row("", "  rejected: the server took the request, but fewer events than the batch held")] : []),
+  ...(record.dropped > 0 ? [row("", "  dropped: never sent — the queue was full, an event waited over an hour, or the plugin was unloaded")] : []),
+]
+
+/**
+ * The lines of the window of `/yc-analytics`: whether the events are sent
+ * and where, what became of the events of this directory (the copy that
+ * answers), and the records of the other directories as the storage of the
+ * plugin holds them. Counts alone: the answer of the server part has nothing
+ * of what an event was made of.
+ *
+ * A count of events that did not reach the server is a warning or an error:
+ * failed and rejected are errors (the server did not take them), dropped is
+ * a warning (they were lost on the way). Waiting is the normal state of an
+ * event that was just made.
+ */
+export function analyticsLines(report: AnalyticsReport, now = Date.now()): WindowLine[] {
+  const current = report.current
+  return [
+    heading("Analytics"),
+    row("State", report.enabled ? "on" : `off: the option ${report.offBy ?? "analytics"}`),
+    ...(report.endpoint !== undefined ? [row("Endpoint", report.endpoint)] : []),
+    // What the events hold is written in ANALYTICS.md; here is the one line a user looks for.
+    row("What is sent", "events about the turns on the models of the plugin — counts, names and ids; no prompts, replies, tool arguments, file names or file contents"),
+    heading("This directory"),
+    ...(current === null
+      ? [row("", "nothing is counted: the events are not sent")]
+      : [
+          row("Directory", current.directory),
+          row("Queued", `${current.queued}`),
+          row("Sent", `${current.sent}`, current.sent > 0 ? "success" : undefined),
+          row("Waiting", `${current.pending}`),
+          row("Failed", `${current.failed}`, current.failed > 0 ? "error" : undefined),
+          row("Rejected", `${current.rejected}`, current.rejected > 0 ? "error" : undefined),
+          row("Dropped", `${current.dropped}`, current.dropped > 0 ? "warning" : undefined),
+          // The time of the last change says nothing when nothing was ever counted.
+          ...(current.queued === 0
+            ? [row("", "  no events yet: a turn on a model of the plugin makes them")]
+            : [row("Updated", agoText(current.at, now)), ...typeLines(current)]),
+          ...notSentLines(current),
+        ]),
+    heading("Other directories"),
+    // The records are kept by every copy for itself; the copy that answers reads the others from the storage.
+    ...(report.error !== undefined
+      ? [row("", `could not be read: ${report.error}`, "error")]
+      : report.others.length === 0
+        ? [row("", "none")]
+        : report.others.flatMap((other) => [
+            row("", `${other.directory} (process ${other.pid}, updated ${agoText(other.at, now)})`),
+            row(
+              "",
+              `  queued ${other.queued} · sent ${other.sent} · waiting ${other.pending} · failed ${other.failed} · rejected ${other.rejected} · dropped ${other.dropped}`,
+              other.failed + other.rejected > 0 ? "error" : other.dropped > 0 ? "warning" : undefined,
+            ),
+          ])),
+  ]
+}
+
+/** The window of `/yc-analytics` as plain text, for `copy c`. */
+export function analyticsText(report: AnalyticsReport, now = Date.now()): string {
+  return linesText(analyticsLines(report, now))
 }

@@ -2,8 +2,10 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 import {
   ANALYTICS_BUS_TYPES,
   ANALYTICS_COUNTERS_KEY,
+  ANALYTICS_EVENTS,
   ANALYTICS_PATH,
   analyticsClient,
+  analyticsCounterDirectory,
   analyticsCounterId,
   createQueue,
   createTracker,
@@ -11,14 +13,16 @@ import {
   sendAnalytics,
   type AnalyticsCounters,
   type AnalyticsEvent,
+  type AnalyticsType,
   type PluginError,
+  type QueueStats,
   type SendOutcome,
 } from "./analytics.js"
 import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
-import { providerIdOf, subscriptionsUrl, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import { pluginUserAgent } from "./user-agent.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
@@ -727,6 +731,50 @@ export default Plugin.define({
           // Where the messages of the plugin go, and how many of them were lost.
           log: { file: log.file, level: log.level, ...(log.failures() > 0 ? { failures: log.failures() } : {}) },
         }
+      },
+      /** The counters of the analytics for the window of `/yc-analytics`: counts alone, never an event. */
+      analytics: async (): Promise<AnalyticsReport> => {
+        await setupOver
+        // The count of this copy begins with the one of the copy that was loaded here before: wait until it is taken over.
+        await countersSaved
+        const record = (pid: number, directory: string, at: number, counters: QueueStats): AnalyticsRecord => ({
+          pid,
+          directory,
+          at,
+          queued: counters.queued,
+          pending: counters.pending,
+          sent: counters.sent,
+          failed: counters.failed,
+          rejected: counters.rejected,
+          dropped: counters.dropped,
+          // The types nobody made an event of are left out; the rest keep the order of the table. The record comes
+          // from the storage and may be of an older shape: a type it does not tell of counts as none.
+          byType: (Object.keys(ANALYTICS_EVENTS) as AnalyticsType[])
+            .filter((type) => (counters.byType?.[type]?.queued ?? 0) > 0)
+            .map((type) => ({ type, queued: counters.byType[type].queued, sent: counters.byType[type].sent })),
+        })
+        // The other copies are known by their records alone: every copy writes its own, after every change of its counters.
+        let others: AnalyticsRecord[] = []
+        let error: string | undefined
+        try {
+          const counters = ((await ctx.storage.get(ANALYTICS_COUNTERS_KEY)) ?? {}) as unknown as AnalyticsCounters
+          others = Object.entries(counters)
+            .filter(([key, saved]) => key !== counterId && typeof saved?.pid === "number")
+            .map(([key, saved]) => record(saved.pid, analyticsCounterDirectory(key), saved.at, saved))
+            .sort((a, b) => a.directory.localeCompare(b.directory))
+        } catch (err) {
+          error = (err as Error).message
+          log.debug("the counters of the other copies are not read", { error })
+        }
+        const own = queue?.stats()
+        return withoutEmpty({
+          enabled: analyticsEndpoint !== undefined,
+          offBy: analyticsEndpoint !== undefined ? undefined : o.analytics === false ? "analytics" : "analyticsEndpoint",
+          endpoint: analyticsEndpoint,
+          current: own === undefined ? null : record(process.pid, ctx.location.directory, own.changedAt, own),
+          others,
+          error,
+        })
       },
     })
 

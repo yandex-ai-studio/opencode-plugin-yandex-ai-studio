@@ -53,7 +53,7 @@ const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  * (GNOME Terminal) does not. A key of a window is bound to its twin as well,
  * so that it works in the Russian layout in any terminal.
  */
-const CYRILLIC_TWINS: Readonly<Record<string, readonly string[]>> = { c: ["с"], m: ["ь"] }
+const CYRILLIC_TWINS: Readonly<Record<string, readonly string[]>> = { c: ["с"], m: ["ь"], r: ["к"] }
 
 /** The keys that stand for the key `bind` on the layouts the windows know: the key itself and its twins. */
 export const keysOf = (bind: string): readonly string[] => [bind, ...(CYRILLIC_TWINS[bind] ?? [])]

@@ -718,11 +718,13 @@ export interface QueueStats {
   /** Never sent: the queue was full, the event grew too old while it waited, or the copy was unloaded (or ended) before it could be sent. */
   dropped: number
   byType: Record<AnalyticsType, TypeStats>
+  /** When the counters changed last (when the queue was made, when nothing did yet), in ms. */
+  changedAt: number
 }
 
 export type AnalyticsQueue = ReturnType<typeof createQueue>
 
-const emptyStats = (): QueueStats => ({
+const emptyStats = (changedAt: number): QueueStats => ({
   queued: 0,
   pending: 0,
   sent: 0,
@@ -730,6 +732,7 @@ const emptyStats = (): QueueStats => ({
   rejected: 0,
   dropped: 0,
   byType: Object.fromEntries((Object.keys(ANALYTICS_EVENTS) as AnalyticsType[]).map((type) => [type, { queued: 0, sent: 0 }])) as QueueStats["byType"],
+  changedAt,
 })
 
 /**
@@ -750,7 +753,12 @@ export function createQueue(options: QueueOptions) {
   const clearTimer = options.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>))
   const log = options.log
   const queue: { event: AnalyticsEvent; at: number }[] = []
-  const stats = emptyStats()
+  const stats = emptyStats(now())
+  /** Said after the counters changed: remembers when, and tells the one who keeps them in the storage. */
+  const touched = () => {
+    stats.changedAt = now()
+    options.changed?.()
+  }
   let timer: unknown
   let running: Promise<void> | undefined
   /** The events of the batch that is being sent now: they left the queue but are not sent yet. */
@@ -789,7 +797,7 @@ export function createQueue(options: QueueOptions) {
     if (expired.length > 0) {
       stats.dropped += expired.length
       log?.debug("analytics events were dropped: they waited too long", { events: expired.length, maxAgeMs })
-      options.changed?.()
+      touched()
     }
     return expired
   }
@@ -842,7 +850,7 @@ export function createQueue(options: QueueOptions) {
             stats.failed += batch.length
             warn("analytics events were not sent", { events: batch.length })
           }
-          options.changed?.()
+          touched()
         }
       } finally {
         running = undefined
@@ -857,12 +865,14 @@ export function createQueue(options: QueueOptions) {
       if (queue.length >= limit) {
         stats.dropped++
         warn("analytics events are dropped: the queue is full", { limit })
-        options.changed?.()
+        touched()
         return false
       }
       queue.push({ event, at: now() })
       stats.queued++
       stats.byType[event.event_type].queued++
+      // Told at once: a copy whose events wait for a token leaves a record that says so, not one with nothing counted.
+      touched()
       if (running === undefined) {
         if (queue.length >= batchSize) {
           unSchedule()
@@ -903,7 +913,7 @@ export function createQueue(options: QueueOptions) {
         stats.byType[type].queued += before?.[type]?.queued ?? 0
         stats.byType[type].sent += before?.[type]?.sent ?? 0
       }
-      options.changed?.()
+      touched()
     },
     /** Ends the count at the unload, after the last `flush()`: the events still not sent are dropped, and nothing that happens later is counted. */
     abandon() {
@@ -914,7 +924,7 @@ export function createQueue(options: QueueOptions) {
       if (left === 0) return
       stats.dropped += left
       log?.debug("analytics events were dropped: the plugin was unloaded before they were sent", { events: left })
-      options.changed?.()
+      touched()
     },
     stats: (): QueueStats => ({
       ...stats,
@@ -995,6 +1005,11 @@ export const ANALYTICS_COUNTERS_KEY = "analytics-counters"
 /** The key of the record of the copies of one process in one directory. */
 export function analyticsCounterId(pid: number, directory: string): string {
   return `${pid}:${directory}`
+}
+
+/** The directory of the key of a record made by `analyticsCounterId`: the part after the process. */
+export function analyticsCounterDirectory(key: string): string {
+  return key.slice(key.indexOf(":") + 1)
 }
 
 export interface AnalyticsCountersRecord extends QueueStats {

@@ -200,6 +200,9 @@ export const TEST_TIMEOUT = 90_000
 
 const USAGE = "/v1/api/codex/usage"
 export const USAGE_DESCRIPTION = "Show Yandex AI Studio subscription usage and limits"
+export const ANALYTICS_DESCRIPTION = "What the plugin sent about the turns on its models"
+/** The title of the window of `/yc-analytics`. */
+export const ANALYTICS_TITLE = "Yandex AI Studio: analytics"
 export const DEBUG_DESCRIPTION = "Options, token, models and quota"
 export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tokens"
 /** The description of `/yc-switch-folder`. */
@@ -515,7 +518,7 @@ export interface Fixture {
     pluginOptions?: Record<string, unknown>,
     size?: Size,
     script?: Record<string, ScriptedAnswer[]>,
-    answers?: Record<string, (request: RecordedRequest) => Response>,
+    answers?: Record<string, (request: RecordedRequest) => Response | Promise<Response>>,
   ): Promise<Tui>
   /**
    * Starts the interface with the sign-in pointed at the fake sign-in
