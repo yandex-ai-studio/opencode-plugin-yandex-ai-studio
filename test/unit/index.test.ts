@@ -280,6 +280,8 @@ async function signedInAndSettled(context: FakeContext): Promise<void> {
 }
 const lastProvider = (context: FakeContext) => context.providerAdds.at(-1)!
 const settings = (context: FakeContext) => context.providerAdds.at(-1)!.info.settings!
+/** The models of the agents of the list, in its order: `build`, `plan`, then the subagent and the hidden agent, which get none. */
+const agentModels = (context: FakeContext) => context.agents.map((agent) => agent.model?.id)
 const reports = (context: FakeContext, variant?: string) =>
   context.emitted
     .filter((e) => e.name === "usage.report" && (variant === undefined || (e.payload as { variant: string }).variant === variant))
@@ -1404,6 +1406,31 @@ describe("the account of the token", () => {
     await until("the sessions of the models of the first folder moved", () => context.modelSwitches.length === movedToTheSecondFolder.length)
     expect(context.modelSwitches).toEqual(movedToTheSecondFolder)
   })
+
+  test("after the folder changed the model of new sessions is the model the newest session was moved to, not the one the plugin prefers", async () => {
+    subscriptionsOfTheAccount()
+    // The newest session is the one the user chose GLM in; the older one runs on the model the plugin prefers.
+    const glm = (folder: string) => `gpt://${folder}/glm-5.4/latest`
+    const deepseek = (folder: string) => `gpt://${folder}/deepseek-v4.1-flash/latest`
+    const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: saved(ONE) }, [
+      { id: "ses-glm", model: { providerID: "yandex-ai-studio", id: glm("folder-one") } },
+      { id: "ses-deepseek", model: { providerID: "yandex-ai-studio", id: deepseek("folder-one") } },
+    ])
+    await settle(context)
+    // The choice of the user is the model of the agents, not the preferred model.
+    expect(agentModels(context)).toEqual([glm("folder-one"), glm("folder-one"), undefined, undefined])
+    expect((await context.handlers.debug(undefined as never) as DebugReport).models.defaultModel).toBe(glm("folder-one"))
+
+    // The folder changed: the sessions were moved to the models of the new folder, and the model of new sessions follows.
+    context.storage.set(STORAGE_KEY, saved(TWO))
+    changedElsewhere(context)
+    await until("the sessions were moved", () => context.modelSwitches.length === 2)
+    await until("the model of the agents follows", () => agentModels(context)[0] === glm("folder-two"))
+    expect(agentModels(context)).toEqual([glm("folder-two"), glm("folder-two"), undefined, undefined])
+    expect(context.defaultModel()).toEqual({ providerID: "yandex-ai-studio", modelID: glm("folder-two") })
+    expect((await context.handlers.debug(undefined as never) as DebugReport).models.defaultModel).toBe(glm("folder-two"))
+    expect(context.contractViolations).toEqual([])
+  }, 20_000)
 
   test.skipIf(!POSIX)("the window of /yc-debug shows the refresh token as the storage holds it now, whatever copy of the plugin saved it", async () => {
     const server = signInServer()

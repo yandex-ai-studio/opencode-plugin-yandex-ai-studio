@@ -2,8 +2,10 @@
  * The model of new sessions under the real `opencode run` (the `opencode`
  * from PATH): the plugin gives its model to the agents without a model of
  * their own, so a run that names no model asks the models of the plugin, and
- * no model of OpenCode itself. Everything the plugin talks to is faked like in
- * `aistudio.test.ts`.
+ * no model of OpenCode itself. The model is the one of the newest session of
+ * the provider when the provider offers it — the choice of the user — and the
+ * one the plugin prefers without such a session. Everything the plugin talks
+ * to is faked like in `aistudio.test.ts`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { CAN_RUN, FOLDER, runOpenCode, sandbox, startFakeStudio, type RecordedRequest } from "./helpers.js"
@@ -47,6 +49,21 @@ describe.skipIf(!CAN_RUN)("the model of new sessions under opencode run", () => 
     const asked = studio.requests.filter(isChat).map(modelOf)
     expect(asked.length).toBeGreaterThan(0)
     expect(asked).toContain(PREFERRED)
+    for (const model of asked) expect(model).toMatch(new RegExp(`^gpt://${FOLDER}/`))
+  }, MINUTE)
+
+  test("a run that names no model asks the model of the newest session of the provider: the choice of the user, not the model the plugin prefers", async () => {
+    box.setOptions({ baseURL: studio.baseURL, folderId: FOLDER })
+    const GLM = `gpt://${FOLDER}/glm-5.4/latest`
+    // The first run signs in through the browser and works with a model the plugin does not prefer.
+    await runOpenCode(["run", "--standalone", "-m", `yandex-ai-studio/${GLM}`, "hi"], box.env(), box.dir)
+    const second = await runOpenCode(["run", "--standalone", "hi"], box.env({ FAKE_BROWSER: "never" }), box.dir)
+
+    expect(second.code).toBe(0)
+    expect(second.stdout.trim()).toBe("pong")
+    const asked = studio.requests.filter(isChat).map(modelOf)
+    expect(asked.length).toBeGreaterThan(1)
+    expect(asked.at(-1)).toBe(GLM)
     for (const model of asked) expect(model).toMatch(new RegExp(`^gpt://${FOLDER}/`))
   }, MINUTE)
 })
