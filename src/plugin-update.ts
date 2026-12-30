@@ -24,11 +24,7 @@
  * next one with it.
  */
 import type { Plugin } from "@opencode/plugin"
-import pkg from "../package.json" with { type: "json" }
 import type { PluginUpdate } from "./rpc.js"
-
-/** The version of this copy of the plugin, as its `package.json` names it. */
-export const PLUGIN_VERSION: string = pkg.version
 
 /**
  * The id of the plugin in OpenCode: the one it is defined with, and the one

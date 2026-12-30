@@ -22,6 +22,7 @@ import {
   type ToastVariant,
   type UsagePercentages,
   updateHint,
+  onCentredSentence,
 } from "./text.js"
 import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibility.js"
 
@@ -501,8 +502,18 @@ export default Plugin.define({
         <Show when={homeLine()} keyed>
           {(current) =>
             current.kind === "update" ? (
-              // A click on the line runs /yc-update, the way a click on an indicator does what it stands for.
-              <text fg={context.theme.text.feedback.info.base} width="100%" textAlign="center" onMouseUp={() => void runUpdate()}>
+              // A click on the sentence runs /yc-update, the way a click on an indicator does what it stands for. The
+              // line is as wide as the terminal, and the sentence alone is the way to run the command: a click in the
+              // empty part of the line is not one (`onCentredSentence`).
+              <text
+                fg={context.theme.text.feedback.info.base}
+                width="100%"
+                textAlign="center"
+                onMouseUp={(event) => {
+                  const line = event.currentTarget
+                  if (line !== null && onCentredSentence({ x: line.x, width: line.width }, current.text, event.x)) void runUpdate()
+                }}
+              >
                 {current.text}
               </text>
             ) : (
@@ -659,7 +670,15 @@ export default Plugin.define({
     const runUpdate = async () => {
       const tell = (message: string, variant: ToastVariant) =>
         context.ui.toast.show({ title: "Yandex AI Studio", message, variant, duration: 10_000 })
-      const current = pluginUpdate()
+      let current = pluginUpdate()
+      // Right after the start the last answer of `status` may be older than the list of OpenCode — the plugin is not
+      // listed in it yet —, and the command would say there is nothing to update. So the state is asked for anew
+      // first, and only a state that is unknown after that is told of.
+      if (current.state === "unknown") {
+        await refreshStatus(true)
+        if (!alive) return
+        current = pluginUpdate()
+      }
       if (current.state === "disabled") {
         await tell("The check for updates is switched off: the option updateCheck of the plugin is false.", "warning")
         return

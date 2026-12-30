@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
 import { logFile } from "../../src/log.js"
-import { PLUGIN_VERSION } from "../../src/plugin-update.js"
+import { PLUGIN_VERSION } from "../../src/user-agent.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
 import { type DebugReport, type FolderList, type Report, type UsageRefresh, SUBSCRIPTIONS_URL, subscriptionsUrl } from "../../src/rpc.js"
@@ -1570,9 +1570,9 @@ describe("a newer version of the plugin", () => {
     expect(await known(context)).toEqual(LOCAL_UPDATE)
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
     expect(report.plugin).toEqual({ version: PLUGIN_VERSION, update: LOCAL_UPDATE })
-    // The state is read at the start, and the first read is not told: every interface part asks for the state when it starts.
-    await Bun.sleep(20)
-    expect(told(context)).toEqual([])
+    // The state is read at the start, and the first read is told like any other: an interface part that asked for the state before
+    // a read that found another one must learn of it, and the first read may be the one that found it (PR #92, the review).
+    await toldTimes(context, 1)
     expect(context.contractViolations).toEqual([])
   })
 
@@ -1604,29 +1604,32 @@ describe("a newer version of the plugin", () => {
     const context = await start({})
     // The plugin subscribes to the event of OpenCode alone, next to its own events of the sign-in.
     expect(context.subscriptions).toContainEqual(["plugin.updated"])
-    await Bun.sleep(20)
-    expect(told(context)).toEqual([])
+    // The first read (the plugin from the directory) was told once.
+    await toldTimes(context, 1)
 
     // OpenCode finished its check and found a newer version.
     context.listed[0]!.source = asPackage({ outdated: true })
     context.send("plugin.updated")
-    await toldTimes(context, 1)
-    expect(told(context)).toEqual([{ name: "update.changed", payload: {} }])
+    await toldTimes(context, 2)
+    expect(told(context)).toEqual([
+      { name: "update.changed", payload: {} },
+      { name: "update.changed", payload: {} },
+    ])
     // The event carries nothing: the interface part asks for the state itself.
     expect(await known(context)).toEqual({ state: "available", version: "0.0.1", target: PACKAGE })
 
     // The same list again: nothing changed, nothing is told.
     context.send("plugin.updated")
     await Bun.sleep(20)
-    expect(told(context)).toHaveLength(1)
+    expect(told(context)).toHaveLength(2)
 
     // The newer version is being installed: told. Installed and loaded — told again, with the new version.
     context.listed[0]!.source = asPackage({ version: "0.0.2", outdated: true, updating: true })
     context.send("plugin.updated")
-    await toldTimes(context, 2)
+    await toldTimes(context, 3)
     context.listed[0]!.source = asPackage({ version: "0.0.2" })
     context.send("plugin.updated")
-    await toldTimes(context, 3)
+    await toldTimes(context, 4)
     expect(await known(context)).toEqual({ state: "current", version: "0.0.2", target: PACKAGE })
 
     // Every change is a line of the log with the state.
@@ -1640,7 +1643,8 @@ describe("a newer version of the plugin", () => {
     const { context, tick } = await startedWithWindowTick({})
     context.listed[0]!.source = asPackage({ outdated: true })
     tick()
-    await toldTimes(context, 1)
+    // The first read was told once; the timer found the newer version and told of it.
+    await toldTimes(context, 2)
   })
 
   test("with the option `updateCheck` off nothing is read and nothing is told", async () => {

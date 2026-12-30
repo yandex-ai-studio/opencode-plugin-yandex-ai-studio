@@ -26,6 +26,7 @@ import {
   shorten,
   usageLines,
   updateHint,
+  onCentredSentence,
   usageText,
 } from "../../src/tui/text.js"
 import { windowColumns } from "../../src/tui/window.js"
@@ -50,6 +51,25 @@ describe("the hint about a newer version on the home screen", () => {
     expect(updateHint({ version: "1.4.5" })).toBe("Yandex AI Studio plugin 1.4.5 has an update. Run /yc-update")
     // The version OpenCode installed may be unknown.
     expect(updateHint({})).toBe("Yandex AI Studio plugin has an update. Run /yc-update")
+  })
+
+  test("a click is on the hint when it is on its sentence alone, not on the empty part of its line", () => {
+    const sentence = updateHint({ version: "1.4.5" })
+    // A line as wide as the terminal, from its first column.
+    const line = { x: 0, width: 80 }
+    const from = Math.floor((80 - sentence.length) / 2)
+    expect(onCentredSentence(line, sentence, from)).toBe(true)
+    expect(onCentredSentence(line, sentence, from + sentence.length - 1)).toBe(true)
+    // The empty part of the line, on either side of the sentence.
+    expect(onCentredSentence(line, sentence, from - 1)).toBe(false)
+    expect(onCentredSentence(line, sentence, from + sentence.length)).toBe(false)
+    expect(onCentredSentence(line, sentence, 0)).toBe(false)
+    expect(onCentredSentence(line, sentence, 79)).toBe(false)
+    // The line may start away from the first column of the screen: the sentence is in the middle of the line.
+    expect(onCentredSentence({ x: 10, width: 60 }, sentence, 10 + Math.floor((60 - sentence.length) / 2))).toBe(true)
+    // A sentence as wide as the line, or wider, is clicked anywhere on the line.
+    expect(onCentredSentence({ x: 0, width: 5 }, "12345", 0)).toBe(true)
+    expect(onCentredSentence({ x: 0, width: 5 }, "123456", 4)).toBe(true)
   })
 })
 

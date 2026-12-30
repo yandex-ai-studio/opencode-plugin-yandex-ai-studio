@@ -286,6 +286,19 @@ export function updateHint(update: { readonly version?: string }): string {
   return `Yandex AI Studio plugin${update.version !== undefined ? ` ${update.version}` : ""} has an update. Run /yc-update`
 }
 
+/**
+ * Whether the column `column` of the screen is on the `sentence` drawn in
+ * the middle of a line that starts at the column `x` and is `width` columns
+ * wide. The line of the hint on the home screen is as wide as the terminal,
+ * and a click anywhere in it would reach its handler; the sentence alone is
+ * what the click is meant for, so the handler asks this before it acts. The
+ * sentence is plain Latin, so a character is a column.
+ */
+export function onCentredSentence(line: { readonly x: number; readonly width: number }, sentence: string, column: number): boolean {
+  const from = line.x + Math.floor((line.width - sentence.length) / 2)
+  return column >= from && column < from + sentence.length
+}
+
 /** What the row `Update` of the `Plugin` section says in every state of `PluginUpdate`. */
 const UPDATE_STATE: Record<PluginUpdate["state"], { readonly text: string; readonly feedback?: Feedback }> = {
   available: { text: "a newer version is in npm: run /yc-update", feedback: "warning" },

@@ -118,10 +118,11 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
     tui = startTui(demo.env, demo.project, { cols: COLS, rows: 60 })
     // The hint is the bottom line of the home screen, once OpenCode's own check found the newer version.
     await tui.waitFor("Yandex AI Studio plugin 0.0.1-demo has an update. Run /yc-update", 40_000)
-    // The command: OpenCode installs the newer version and loads the plugin anew from it.
+    // The command: OpenCode installs the newer version and loads the plugin anew from it. The hint goes away as
+    // soon as OpenCode starts the install, so the reload is waited for in the log of the plugin, not on the screen.
     await tui.runCommand("/yc-update", "Update the Yandex AI Studio plugin")
     await tui.waitFor("Updating the Yandex AI Studio plugin 0.0.1-demo", 40_000)
-    for (let i = 0; i < 300 && tui.lines().some((text) => text.includes("has an update")); i++) await Bun.sleep(100)
+    await tui.waitForPluginLog(/plugin loaded.*\bversion=0\.0\.2-demo\b/, 60_000)
     expect(tui.lines().some((text) => text.includes("has an update"))).toBe(false)
     // The plugin runs the newer version now.
     await tui.runCommand("/yc-debug", "Options, token, models and quota")

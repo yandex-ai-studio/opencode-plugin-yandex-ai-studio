@@ -23,8 +23,8 @@ import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
 import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type PluginUpdate, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
-import { pluginUserAgent } from "./user-agent.js"
-import { listedAs, type ListedPlugin, PLUGIN_ID, PLUGIN_VERSION, updateOf } from "./plugin-update.js"
+import { pluginUserAgent, PLUGIN_VERSION } from "./user-agent.js"
+import { listedAs, type ListedPlugin, PLUGIN_ID, updateOf } from "./plugin-update.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
   DEFAULT_INTERACTIVE_TIMEOUT_MS,
@@ -1633,26 +1633,31 @@ export default Plugin.define({
 
     // ---- a newer version of the plugin: the list of the plugins of OpenCode changed ----
     /**
-     * Reads the state of the update anew and, when it differs from what was
-     * read last, tells every interface part (`update.changed`): each asks
+     * Reads the state of the update anew and, when it differs from the state
+     * told last, tells every interface part (`update.changed`): each asks
      * for the state itself, as after `yandex-auth.changed`. Nothing is read
      * or told with the option `updateCheck` off: there is nothing to show.
-     * The first read is not told: every interface part asks for the state
-     * when it starts.
+     *
+     * The first read is told as well. It is not enough to compare with what
+     * was read last: the interface part may ask `status` between two reads
+     * and learn a state that the next read finds the same as the one before
+     * it — then no event would come, and the hint would be missing until the
+     * state changed again (found in the review of PR #92). An interface part
+     * asked for the state when it started, so one more question costs little;
+     * a missing hint costs the update.
      */
     let updateTold: string | undefined
     const updateChanged = async (): Promise<void> => {
       if (!updateCheck) return
       const next = await readUpdate()
       const told = JSON.stringify(next)
+      // Nothing told yet differs from every state.
       if (told === updateTold) return
-      const first = updateTold === undefined
       updateTold = told
       log.info("the state of the update of the plugin", {
         state: next.state,
         ...(next.state === "available" || next.state === "updating" || next.state === "current" ? { version: next.version ?? "unknown" } : {}),
       })
-      if (first) return
       await rpc.events.emit("update.changed", {} as never).catch(() => {})
     }
     // The check of OpenCode runs after the `setup()` of the plugin: the first event of the bus comes before its result

@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 import { PLUGIN_PACKAGE, startFakeRegistry } from "../../helpers/fake-registry.js"
-import { CAN_RUN, TEST_TIMEOUT, UPDATE_DESCRIPTION, fixture, gone, openDebug } from "./helpers.js"
+import { CAN_RUN, TEST_TIMEOUT, UPDATE_DESCRIPTION, click, fixture, gone, openDebug } from "./helpers.js"
 import { FOLDER, REPO } from "../opencode-run/helpers.js"
 
 /** The version the plugin is installed as, and the one the registry has as `latest` from then on. */
@@ -57,7 +57,7 @@ describe.skipIf(!CAN_RUN)("a plugin installed from npm in the TUI", () => {
   beforeEach(() => fx.prepare({ package: PLUGIN_PACKAGE }), TEST_TIMEOUT)
   afterEach(fx.close, TEST_TIMEOUT)
 
-  test("a newer version in the registry is hinted on the home screen, /yc-debug names it, and /yc-update installs it", async () => {
+  test("a newer version in the registry is hinted on the home screen, /yc-debug names it, and a click on the hint installs it as /yc-update does; a click beside its sentence does nothing", async () => {
     const registry = await startFakeRegistry([INSTALLED, NEWER], INSTALLED)
     try {
       await fx.box.installPlugin(registry)
@@ -86,15 +86,42 @@ describe.skipIf(!CAN_RUN)("a plugin installed from npm in the TUI", () => {
       screen.write("\x1b")
       await gone(screen, "Yandex AI Studio: debug")
 
-      // The command asks OpenCode to ask the registry right now and to install what it finds.
-      await screen.runCommand("/yc-update", UPDATE_DESCRIPTION)
+      // The line is as wide as the terminal, and the sentence alone is the way to run the command: a click in the
+      // empty part of the line, on either side of the sentence, runs nothing.
+      const tarball = `/opencode-yandex-ai-studio/-/opencode-yandex-ai-studio-${NEWER}.tgz`
+      const hint = "Yandex AI Studio plugin 0.0.1-test has an update. Run /yc-update"
+      const line = screen.rows().find((row) => row.includes(hint))
+      expect(line).toBeDefined()
+      const from = line!.indexOf(hint)
+      expect(from).toBeGreaterThan(5)
+      expect(from + hint.length).toBeLessThan(139 - 5)
+      // Each click waits for the row to stay the same in two readings (the helper of master).
+      await click(screen, hint, 1)
+      await click(screen, hint, 137)
+      await Bun.sleep(1_500)
+      expect(screen.rows().some((row) => row.includes("Updating the Yandex AI Studio plugin"))).toBe(false)
+      expect(registry.requests()).not.toContain(tarball)
+      // The hint is still there: nothing ran.
+      expect(screen.rows().some((row) => row.includes(hint))).toBe(true)
+
+      // A click on the sentence runs the command, which asks OpenCode to ask the registry right now and to install
+      // what it finds.
+      await click(screen, hint)
       await screen.waitFor("Updating the Yandex AI Studio plugin 0.0.1-test", 120_000)
-      // OpenCode installs the newer version and loads both parts of the plugin anew from it: the hint goes away,
-      // and nothing is told of the success — the hint was what told of the newer version.
+      // OpenCode marks the plugin as being updated at once, before it asks npm for anything, so the hint goes
+      // away before anything is installed (checked live on 2.5.1): the hint going away says nothing of the
+      // install. The install is waited for by what it leaves behind — the registry gives the package of the
+      // newer version, and OpenCode loads the plugin anew from it, which the plugin writes to its log —
+      // and only then the screen is read. (In CI the install is slower than the screen: the test failed
+      // when it read the registry right after the hint went away.)
+      const limit = Date.now() + 120_000
+      while (!registry.requests().includes(tarball) && Date.now() < limit) await Bun.sleep(100)
+      expect(registry.requests()).toContain(tarball)
+      await screen.waitForPluginLog(/plugin loaded.*\bversion=0\.0\.2-test\b/, 120_000)
+      // The hint is gone: the newer version runs, and OpenCode reports nothing newer. Nothing is told of
+      // the success — the hint was what told of the newer version.
       await gone(screen, "has an update. Run /yc-update", 120_000)
       await screen.waitFor("YC[29%/35%]", 120_000)
-      // The registry gave the package of the newer version.
-      expect(registry.requests()).toContain(`/opencode-yandex-ai-studio/-/opencode-yandex-ai-studio-${NEWER}.tgz`)
 
       // The plugin runs the newer version now, and OpenCode reports nothing newer.
       const after = await openDebug(screen)

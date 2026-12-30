@@ -786,14 +786,33 @@ describe("the interface part of the plugin", () => {
       }
     })
 
-    test("a click on the hint runs /yc-update", async () => {
+    test("a click on the sentence of the hint runs /yc-update; a click in the empty part of the line does not", async () => {
       await restart(withUpdate(available).answers)
       const line = await fake.mountSlot("home.footer")
       try {
-        // A click anywhere on the line: the first row with text.
-        await line.click(5, 0)
+        const sentence = "Yandex AI Studio plugin 1.4.5 has an update. Run /yc-update"
+        const shown = await line.text()
+        // The sentence is centred in the line, which is as wide as the terminal: the line alone would be a large
+        // target for a stray click at the bottom of the home screen.
+        const from = shown.indexOf(sentence)
+        expect(from).toBeGreaterThan(0)
+        // The line is as wide as the terminal of the test renderer.
+        expect(from + sentence.length).toBeLessThan(80)
+
+        // A click in the empty part of the line, on either side of the sentence, asks for nothing.
+        await line.click(0, 0)
+        await line.click(from - 1, 0)
+        await line.click(from + sentence.length, 0)
+        await Bun.sleep(30)
+        expect(fake.pluginCalls).toEqual([])
+
+        // A click on the sentence: anywhere on it.
+        await line.click(from, 0)
         await Bun.sleep(30)
         expect(fake.pluginCalls.map((call) => call.method)).toEqual(["check"])
+        await line.click(from + sentence.length - 1, 0)
+        await Bun.sleep(30)
+        expect(fake.pluginCalls.map((call) => call.method)).toEqual(["check", "check"])
       } finally {
         await line.dispose()
       }
@@ -881,6 +900,18 @@ describe("the interface part of the plugin", () => {
         ])
         // Nothing was asked of OpenCode: there is nothing to ask.
         expect(fake.pluginCalls).toEqual([])
+      })
+
+      test("right after the start the state may be unknown although OpenCode lists the plugin: the command asks for the state anew first", async () => {
+        const { answers, change } = withUpdate({ state: "unknown" })
+        await restart(answers)
+        // The list of OpenCode came since the first answer of the server part: the next answer knows the newer version.
+        change(available)
+        fake.pluginAnswers.check = () => listed({ outdated: true })
+
+        await fake.runCommand("yandex-ai-studio.update")
+        expect((await callsBecome(2)).map((call) => call.method)).toEqual(["check", "update"])
+        expect(fake.toasts.map((toast) => toast.variant)).toEqual(["info"])
       })
 
       test("a refusal of OpenCode is said as an error, and nothing is installed after a refused check", async () => {
