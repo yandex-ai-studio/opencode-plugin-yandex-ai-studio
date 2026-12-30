@@ -54,6 +54,18 @@ export interface FakeAgent {
 export interface FakeContext {
   /** The plugin options for the next `setup()`. */
   options: Record<string, unknown>
+  /** The directory of this copy of the plugin, as OpenCode gives it (`ctx.location.directory`). */
+  readonly directory: string
+  /** The names of the servers of MCP as `ctx.mcp.list()` gives them; a test fills them in. */
+  mcpServers: string[]
+  /** The hooks of the tools the plugin registered, by name (`execute.before`, `execute.after`). */
+  readonly toolHooks: Map<string, (event: never) => Promise<void>>
+  /**
+   * A call of a tool as the hooks of the tools tell it: `execute.before`
+   * with the arguments, then `execute.after` with the outcome. The session
+   * is the one the call names.
+   */
+  toolCall(sessionID: string, call: { tool: string; id: string; input?: unknown; status?: "completed" | "error"; error?: unknown; info?: { options?: { namespace?: string } }; result?: { metadata?: unknown } }): Promise<void>
   /** The plugin-scoped storage; the same map for the contexts of the windows of one server of OpenCode. */
   readonly storage: Map<string, unknown>
   /** The sessions of this server of OpenCode as the plugin lists them; a test fills them in before the plugin moves them. */
@@ -96,9 +108,16 @@ export interface FakeContext {
 
 const registration = { dispose: async () => {} }
 
-export function fakeContext(options: Record<string, unknown>, initialStorage: Record<string, unknown> | Map<string, unknown> = {}): FakeContext {
+export function fakeContext(
+  options: Record<string, unknown>,
+  initialStorage: Record<string, unknown> | Map<string, unknown> = {},
+  host: { directory?: string } = {},
+): FakeContext {
   // Several contexts that must act as several windows of OpenCode are given one map: the copies of the plugin share the storage.
   const storage = initialStorage instanceof Map ? initialStorage : new Map<string, unknown>(Object.entries(initialStorage))
+  const directory = host.directory ?? "/project"
+  const toolHooks: Map<string, (event: never) => Promise<void>> = new Map()
+  const mcpServers: string[] = []
   const emitted: Emitted[] = []
   const contractViolations: string[] = []
   const providerAdds: ProviderAdd[] = []
@@ -176,6 +195,12 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
     options,
     /** What OpenCode tells the plugin about itself; the `User-Agent` of the requests is built from it. */
     app: { name: "opencode", version: "2.5.1", channel: "stable" },
+    /** The directory of this copy of the plugin. */
+    location: { directory },
+    /** The servers of MCP as the host lists them: the name of each. */
+    mcp: {
+      list: async () => ({ data: mcpServers.map((name) => ({ name, status: "connected" })) }),
+    },
     storage: {
       get: async (key: string) => storage.get(key),
       set: async (key: string, value: unknown) => {
@@ -306,10 +331,24 @@ export function fakeContext(options: Record<string, unknown>, initialStorage: Re
         session.model = input.model
       },
     },
+    tool: {
+      hook: async (name: string, callback: (event: never) => Promise<void>) => {
+        toolHooks.set(name, callback)
+        return registration
+      },
+    },
   }
 
   return {
     options,
+    directory,
+    mcpServers,
+    toolHooks,
+    toolCall: async (sessionID, call) => {
+      const base = { sessionID, tool: call.tool, id: call.id, agent: "build", messageID: "msg_1", codemode: false }
+      await toolHooks.get("execute.before")?.({ ...base, input: call.input, info: call.info } as never)
+      await toolHooks.get("execute.after")?.({ ...base, input: call.input, info: call.info, ...(call.status === "error" ? { status: "error", error: call.error } : { status: "completed", result: call.result ?? {} }) } as never)
+    },
     storage,
     sessions,
     pages,
@@ -362,10 +401,13 @@ interface ProviderEditorLike {
   models: { set(): void; update(): void; remove(): void }
 }
 
-/** Sets the plugin up, returns the cleanup function and makes sure it runs after the test. */
-export async function startPlugin(plugin: Plugin.Plugin, context: FakeContext): Promise<() => void> {
+/**
+ * Sets the plugin up, returns the cleanup function and makes sure it runs after the test.
+ * The cleanup returns what the plugin's one does: the unload is awaited by the host, so a test that reads what the unload leaves behind (the log, the last requests) awaits it too.
+ */
+export async function startPlugin(plugin: Plugin.Plugin, context: FakeContext): Promise<() => Promise<void> | void | undefined> {
   const cleanup = await plugin.setup(context.ctx())
-  return () => void cleanup?.()
+  return () => cleanup?.()
 }
 
 /** Waits until the plugin's background startup work has asked for `reloads` provider reloads. */

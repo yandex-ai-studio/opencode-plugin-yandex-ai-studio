@@ -112,6 +112,9 @@ function aiStudio(overrides: Overrides) {
         return { body: fixture("models-codex.json") }
       case "/api/codex/usage":
         return { body: fixture("usage.json") }
+      case "/codex/analytics-events/events":
+        // The handle of the analytics takes every event it is given.
+        return { body: { accepted: ((JSON.parse(call.body ?? "{}") as { events?: unknown[] }).events ?? []).length } }
       default:
         return { status: 404, body: `unexpected request ${call.url}` }
     }
@@ -142,7 +145,7 @@ const savedBrowser = process.env.BROWSER
 const temp = mkdtempSync(join(tmpdir(), "yandex-ai-studio-plugin-"))
 let overrides: Overrides
 let http: FetchStub
-let cleanups: Array<() => void> = []
+let cleanups: Array<() => Promise<void> | void | undefined> = []
 
 const savedTemp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP }
 // The level of the log of the machine running the tests must not change what the tests see.
@@ -170,7 +173,7 @@ beforeEach(() => {
 afterEach(async () => {
   // A test that moved the clock may have failed before putting the real time back.
   jest.useRealTimers()
-  for (const cleanup of cleanups) cleanup()
+  for (const cleanup of cleanups) await cleanup()
   await sleep(0)
   http.restore()
   for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_BROWSER")) delete process.env[name]
@@ -511,7 +514,7 @@ describe("setup()", () => {
       }
       return read(key)
     }
-    const settingUp = Promise.resolve(plugin.setup(ctx)).then((dispose) => cleanups.push(() => void dispose?.()))
+    const settingUp = Promise.resolve(plugin.setup(ctx)).then((dispose) => cleanups.push(() => dispose?.()))
     while (Object.keys(context.handlers).length === 0) await Bun.sleep(10)
     expect(stopped).toBe(true)
 
@@ -2416,7 +2419,7 @@ describe("cleanup", () => {
   test("stops the background work", async () => {
     const context = await start({ baseURL: BASE, folderId: FOLDER, refreshIntervalMs: 20 }, { [STORAGE_KEY]: storedState() })
     await settle(context)
-    cleanups.pop()!()
+    await cleanups.pop()!()
     const reloads = context.reloads()
     await sleep(80)
     expect(context.reloads()).toBe(reloads)
@@ -2672,8 +2675,8 @@ describe("the log of the plugin in work", () => {
     expect(debug).toContain('message="model listing fetched"')
     expect(debug).toContain('message="usage fetched"')
     expect(debug).toMatch(/message="event emitted to the interface part" event=usage\.updated/)
-    // The unload is the last line: the lines that wait are written before the log is closed.
-    for (const cleanup of cleanups.splice(0)) cleanup()
+    // The unload is the last line: the lines that wait are written before the log is closed. The unload is awaited: it sends the analytics that are gathered first.
+    for (const cleanup of cleanups.splice(0)) await cleanup()
     const info = (await pluginLog()).info.join("\n")
     expect(info).toContain('message="plugin loaded"')
     expect(info).toContain('message="plugin unloaded"')
