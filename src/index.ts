@@ -621,9 +621,12 @@ export default Plugin.define({
        * `/yc-usage` (its key `m`, or a click on its row about the
        * subscriptions): the page of the subscription the plugin works with
        * when the account names one, otherwise the list of the subscriptions
-       * (`subscriptionsUrl`). The browser is the one the sign-in opens.
+       * (`subscriptionsUrl`). The browser is the one the sign-in opens. The
+       * answer is a report when the page could not be opened; when the
+       * browser is opening, there is nothing to report — the browser is the
+       * report itself — and the answer is `null`.
        */
-      openSubscriptions: async (): Promise<Report> => {
+      openSubscriptions: async (): Promise<Report | null> => {
         await setupOver
         const page = subscriptionsUrl(manager.account())
         log.info("the page of the subscriptions is asked for", { page })
@@ -634,7 +637,7 @@ export default Plugin.define({
           log.warn("the page of the subscriptions could not be opened", { error: reason, page })
           return { text: `The subscriptions page could not be opened: ${reason}. It is at ${page}`, variant: "error" }
         }
-        return { text: "The subscriptions page is being opened in the browser", variant: "info" }
+        return null
       },
       /** The folder the user chose in the window of the sign-in, from whatever window of OpenCode; whether it was taken as one of those the window offers. */
       choose: async (input: unknown): Promise<ChoiceTaken> => {

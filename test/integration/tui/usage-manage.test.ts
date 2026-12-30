@@ -39,8 +39,25 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
     expect(window.some((line) => /Subscriptions\s+manage in the browser \(m\)/.test(line))).toBe(true)
     expect(window.some((line) => /manage subscriptions\s+m/.test(line))).toBe(true)
   }
-  /** The report of the opening, as the toast says it. */
-  const REPORT = /subscriptions page is being opened in the browser/
+  /**
+   * The words of the reports of the opening, which the window shows as a toast: the page could not be opened, or
+   * the request did not reach the plugin. None is expected when the browser opens: it is the report itself.
+   */
+  const REPORT = /subscriptions page could not be opened|did not reach the plugin/i
+  /**
+   * How long the answer of the server part may take to reach the window after the browser was asked: a toast
+   * of a report would be on the screen by then.
+   */
+  const ANSWER_MS = 1_000
+  /** Waits until the stand-in browser was asked for one address more than `before`, and resolves with the addresses since then. */
+  const opened = async (screen: Tui, before: number): Promise<string[]> => {
+    const limit = Date.now() + 30_000
+    while (addresses().length <= before) {
+      if (Date.now() > limit) throw new Error(`The browser was not asked for the page within 30 s:\n${screen.lines().join("\n")}`)
+      await Bun.sleep(100)
+    }
+    return addresses().slice(before)
+  }
   /**
    * Without the option `folderId` the folder comes from the subscription of
    * the account, and the page opened is that of the subscription: the fixture
@@ -48,15 +65,18 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
    */
   const PAGE = `https://aistudio.yandex.ru/manage/folders/b1gfixtures000000000/subscriptions/assfixturesubscription`
 
-  test("the key m opens the page of the subscription of the account, and the window stays open", async () => {
+  test("the key m opens the page of the subscription of the account without a toast, and the window stays open", async () => {
     const screen = await fx.openTui(undefined, { folderId: undefined })
     await openUsage(screen)
     const askedBefore = addresses().length
 
     screen.write("m")
-    await screen.waitFor(REPORT)
     // The browser was asked for the page alone: one address more, the one of the subscription.
-    expect(addresses().slice(askedBefore)).toEqual([PAGE])
+    expect(await opened(screen, askedBefore)).toEqual([PAGE])
+    // No toast about it: the browser that opens is the report itself. The answer of the server part, which
+    // would say so, reaches the window within a moment after the browser was asked.
+    await Bun.sleep(ANSWER_MS)
+    expect(screen.lines().some((line) => REPORT.test(line))).toBe(false)
     // The window is still open with its title, and the indicator stays in the status line.
     await screen.waitFor("Yandex AI Studio: usage")
     await screen.waitFor("YC[29%/35%]")
@@ -68,8 +88,7 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
     const askedBefore = addresses().length
 
     await click(screen, "manage in the browser")
-    await screen.waitFor(REPORT)
-    expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    expect(await opened(screen, askedBefore)).toEqual([SUBSCRIPTIONS_URL])
   }, TEST_TIMEOUT)
 
   test("the keys work in the Russian layout too: the letter of the layout stands for the key", async () => {
@@ -81,8 +100,7 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
 
     // The key `m` is `ь` in the Russian layout, and `c` is `с`.
     screen.write("ь")
-    await screen.waitFor(REPORT)
-    expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    expect(await opened(screen, askedBefore)).toEqual([SUBSCRIPTIONS_URL])
     screen.write("с")
     await screen.waitFor("✓ copied")
   }, TEST_TIMEOUT)
