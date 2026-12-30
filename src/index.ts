@@ -1,4 +1,19 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
+import {
+  ANALYTICS_BUS_TYPES,
+  ANALYTICS_COUNTERS_KEY,
+  ANALYTICS_PATH,
+  analyticsClient,
+  analyticsCounterId,
+  createQueue,
+  createTracker,
+  pruneAnalyticsCounters,
+  sendAnalytics,
+  type AnalyticsCounters,
+  type AnalyticsEvent,
+  type PluginError,
+  type SendOutcome,
+} from "./analytics.js"
 import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
@@ -78,6 +93,17 @@ export interface Options {
    * tests or copies run at a time.
    */
   oauthCallbackPort?: number
+  /**
+   * Whether the plugin sends analytics to Yandex AI Studio about the turns
+   * on its models (default: `true`). What is sent is in `ANALYTICS.md`; with
+   * `false` nothing is sent and nothing is collected.
+   */
+  analytics?: boolean
+  /**
+   * Address of the handle the analytics go to (`POST <baseURL>/codex/analytics-events/events`
+   * by default). `null` switches the analytics off like `analytics: false`.
+   */
+  analyticsEndpoint?: string | null
 }
 
 const DEFAULT_BASE_URL = "https://apps.ai.api.cloud.yandex.net/v1"
@@ -152,6 +178,8 @@ export const OPTION_NAMES = [
   "oauthBaseURL",
   "iamBaseURL",
   "oauthCallbackPort",
+  "analytics",
+  "analyticsEndpoint",
 ] as const satisfies readonly (keyof Options)[]
 type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
 const everyOptionIsNamed: EveryOptionIsNamed = true
@@ -226,9 +254,11 @@ async function oauthSourceFromOptions(
   o: Options,
   storage: Plugin.Context["storage"],
   log: Logger,
+  record: (error: PluginError) => void = () => {},
 ): Promise<TokenSource> {
   const unusable = (error: Error, key: TokenSourceDetails["key"]): TokenSource => {
     log.error("the oauth sign-in cannot work", { error: error.message })
+    record({ step: "oauth", code: "unusable", fatal: true })
     return unusableOAuthSource(error, { key })
   }
   let endpoints
@@ -291,6 +321,86 @@ export default Plugin.define({
     // the requests of the plugin to the API take it as an option, the requests to the models are changed by the hook
     // of `http.request` below.
     const userAgent = pluginUserAgent(ctx.app)
+
+    // ---- analytics (ANALYTICS.md) ----
+    // What the plugin sends about the turns on its models: the events are
+    // made by the tracker (`src/analytics.ts`) and kept by the queue until
+    // there is a token and a folder to send them with.
+    const analyticsEndpoint =
+      o.analytics === false || o.analyticsEndpoint === null ? undefined : o.analyticsEndpoint ?? `${baseURL.replace(/\/+$/, "")}${ANALYTICS_PATH}`
+    /**
+     * The names of the servers of MCP as they are configured now. A tool of
+     * an MCP server is named with the namespace of the server, like a tool of
+     * a plugin (`opencode_session_rename`, `automation_create`), and only
+     * the list of the servers tells them apart. The list is read at the
+     * start and at the beginning of every turn.
+     */
+    let mcpServers: ReadonlySet<string> | undefined
+    const readMcpServers = () =>
+      ctx.mcp
+        .list()
+        .then((list) => {
+          mcpServers = new Set(list.data.map((server) => server.name))
+        })
+        .catch((err: Error) => void log.debug("the servers of MCP are not listed; their tools are not told apart", { error: err.message }))
+    /**
+     * The key of the record of this copy among the counters of the storage: one record per process and directory. The copy of a directory is loaded anew many times in one process (at every wake-up of the directory), and every load takes over the record left by the one before, so the records do not pile up.
+     */
+    const counterId = analyticsCounterId(process.pid, ctx.location.directory)
+    /**
+     * How the events are sent, set once the token manager exists (the queue is made before it). Without a token or a folder there is nothing to ask with: the batch waits.
+     */
+    let sendEvents: ((events: readonly AnalyticsEvent[]) => Promise<SendOutcome>) | undefined
+    /**
+     * Writes the record of this copy among the counters of the others; every copy writes its own record alone, and the writes go one after another, so each one keeps what the others wrote meanwhile.
+     */
+    const saveCounters = () =>
+      (countersSaved = countersSaved.then(async () => {
+        try {
+          const counters = ((await ctx.storage.get(ANALYTICS_COUNTERS_KEY)) ?? {}) as unknown as AnalyticsCounters
+          await ctx.storage.set(ANALYTICS_COUNTERS_KEY, {
+            ...counters,
+            [counterId]: { ...queue?.stats(), pid: process.pid, at: Date.now() },
+          } as unknown as Parameters<typeof ctx.storage.set>[1])
+        } catch (err) {
+          log.debug("the counters of the analytics were not saved", { error: (err as Error).message })
+        }
+      }))
+    // The counters of what became of the events are kept in the memory of this copy (not read from the storage at every change) for one reason: they count
+    // the events of this copy (and of the copies of this directory it took the count over from) alone, and nothing else reads them but the record they are
+    // written to after every change.
+    const queue = analyticsEndpoint === undefined ? undefined : createQueue({ send: (events) => (sendEvents === undefined ? Promise.resolve("waiting") : sendEvents(events)), log, changed: () => void saveCounters() })
+    // The first writes go one after another: the removal of the records of the processes that are over, then the taking over of the record the copy of this
+    // directory left before (the removal keeps it: its process is this one). The records of this copy come after them.
+    let countersSaved: Promise<void> = Promise.resolve()
+    if (queue !== undefined) {
+      countersSaved = pruneAnalyticsCounters(ctx.storage, process.pid)
+        .catch((err: Error) => void log.debug("the counters of the processes that are over were not removed", { error: err.message }))
+        .then(async () => {
+          try {
+            const counters = (await ctx.storage.get(ANALYTICS_COUNTERS_KEY)) as AnalyticsCounters | undefined
+            const before = counters?.[counterId]
+            if (before !== undefined && before.pid === process.pid) queue.carry(before)
+          } catch (err) {
+            log.debug("the counters of the copy that was loaded before are not read; the count starts anew", { error: (err as Error).message })
+          }
+        })
+    }
+    const tracker =
+      queue === undefined
+        ? undefined
+        : createTracker({ providerID, directory: ctx.location.directory, client: analyticsClient(ctx.app), mcpNamespaces: () => mcpServers, home: process.env.HOME })
+    /**
+     * An error of the plugin itself, told where it happens; it becomes one
+     * event of the analytics, and the same error is sent once in ten minutes.
+     * The step names the part of the plugin that failed, the code the kind of
+     * the failure — never the message, which stays in the log.
+     */
+    const record = (error: PluginError) => {
+      const event = tracker?.pluginError(error)
+      if (event !== undefined) queue?.push(event)
+    }
+    const httpStatusOf = (err: unknown) => (err instanceof ApiHttpError ? err.status : undefined)
 
     // The folder comes from the option or from the subscriptions API. The
     // provider is registered without waiting for the sign-in that finds
@@ -780,7 +890,7 @@ export default Plugin.define({
     }
     const manager = new TokenManager(
       {
-        source: await oauthSourceFromOptions(o, ctx.storage, log),
+        source: await oauthSourceFromOptions(o, ctx.storage, log, record),
         interactiveTimeoutMs: o.interactiveTimeoutMs,
         tokenTtlMs: o.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS,
         safetyMs: o.safetyMs ?? DEFAULT_SAFETY_MS,
@@ -839,7 +949,10 @@ export default Plugin.define({
         account: async (token, signal) => {
           // The folder is known without the account: the option names it.
           if (o.folderId) return undefined
-          const final = (detail: string) => new TokenSourceError(`Yandex AI Studio: ${detail}. ${NO_FOLDER_ADVICE}`, false, detail)
+          const final = (detail: string) => {
+            record({ step: "account", code: detail === NO_FOLDER ? "no_folder" : "failed", fatal: true })
+            return new TokenSourceError(`Yandex AI Studio: ${detail}. ${NO_FOLDER_ADVICE}`, false, detail)
+          }
           let subs: readonly UserSubscription[]
           try {
             subs = await fetchSubscriptions(subscriptionsEndpoint, token, { log, signal, userAgent })
@@ -847,6 +960,7 @@ export default Plugin.define({
             signal.throwIfAborted()
             // An answer that may pass (5xx, 429, a network that is down) is asked again by the manager; any other answer is final.
             const again = !(err instanceof ApiHttpError) || err.status >= 500 || err.status === 429
+            record({ step: "account", code: "subscriptions_failed", httpStatus: httpStatusOf(err), fatal: !again })
             const detail = `The subscriptions did not answer: ${(err as Error).message}`
             throw new TokenSourceError(
               again
@@ -929,6 +1043,19 @@ export default Plugin.define({
     // never waits for the lock, and the first attempt of this copy does not meet the lock of the check of its own.
     await closeAbandonedWindow()
 
+    // The events of the analytics go with the token the manager holds and the folder that is current then; the queue asks again while there is none.
+    if (analyticsEndpoint !== undefined) {
+      const endpoint = analyticsEndpoint
+      sendEvents = async (events) => {
+        const token = manager.held()
+        if (!token || !folderId) return "waiting"
+        // A request that fails is reported by the queue, once a minute at most; the lines of the request itself stay at the DEBUG level. The logger has only the two
+        // methods `request()` is allowed by its type (`RequestLog`): a line of another level cannot appear here without the type changing.
+        const quiet = { debug: (message: string, fields?: Record<string, unknown>) => log.debug(message, fields), warn: (message: string, fields?: Record<string, unknown>) => log.debug(message, fields) }
+        return sendAnalytics({ log: quiet, endpoint, events, token, folderId, userAgent })
+      }
+    }
+
     // ---- provider registration ----
 
     const codexModelsEndpoint =
@@ -992,6 +1119,7 @@ export default Plugin.define({
           // Usage is advisory only; never surface it as an error.
           if (token === manager.held()) {
             log.warn("usage fetch failed", { error: (err as Error).message })
+            record({ step: "quota", code: "failed", httpStatus: httpStatusOf(err), fatal: false })
             usage.error = (err as Error).message
           }
         } finally {
@@ -1175,6 +1303,7 @@ export default Plugin.define({
             // What the provider serves meanwhile: the list of the previous run, or nothing.
             served: inventory.saved ? `${inventory.models.length} models from the list of the previous run` : "no models",
           })
+          record({ step: "models-listing", code: "failed", httpStatus: httpStatusOf(err), fatal: false })
         } finally {
           inventoryInflight = undefined
         }
@@ -1291,6 +1420,7 @@ export default Plugin.define({
             return
           }
           log.error("token refresh failed", { error: err.message })
+          record({ step: "sign-in", code: "failed", fatal: true })
         })
     /**
      * `/yc-auth` brought a token that may belong to another account: the
@@ -1454,6 +1584,7 @@ export default Plugin.define({
       const is429 = event.error.status === 429 || /429|rate.?limit/i.test(message)
       if (!is401 && !is429) return
       if (is429) {
+        record({ step: "request", code: "http_429", httpStatus: 429, fatal: false })
         // Ask the usage endpoint when the window resets and sleep until then
         // (capped) instead of a blind exponential backoff. Await so the
         // delay uses the *fresh* reset_after_seconds, not the last snapshot.
@@ -1469,8 +1600,10 @@ export default Plugin.define({
         event.decision = { retry: true, delay }
         return
       }
+      record({ step: "request", code: "http_401", httpStatus: 401, fatal: false })
       if (event.attempt >= 3) {
         log.warn("the request is not repeated: three attempts are over", { attempt: event.attempt })
+        record({ step: "request", code: "attempts_exhausted", fatal: false })
         event.decision = { retry: false }
         return
       }
@@ -1490,9 +1623,45 @@ export default Plugin.define({
         event.decision = { retry: true, delay: 500 }
       } catch (err) {
         event.decision = { retry: false }
-        if (!(err instanceof SignInStoppedError)) log.error("refresh during retry failed", { error: (err as Error).message })
+        if (!(err instanceof SignInStoppedError)) {
+          log.error("refresh during retry failed", { error: (err as Error).message })
+          record({ step: "request", code: "renew_failed", fatal: false })
+        }
       }
     })
+
+    // ---- analytics: the events of the bus and of the tools (ANALYTICS.md) ----
+    // Every copy of the plugin receives every event of the bus of the server, whatever directory the session is in;
+    // the tracker sends the events of the sessions of the directory of this copy alone. The hooks of the tools come
+    // to the copy of the session's directory alone, and name the tool, which the events of the bus do not.
+    const analyticsSubscription = new AbortController()
+    const analyticsHooks: { dispose(): Promise<void> }[] = []
+    if (tracker !== undefined && queue !== undefined) {
+      void readMcpServers()
+      void (async () => {
+        try {
+          for await (const event of await ctx.event.subscribe({ types: [...ANALYTICS_BUS_TYPES], signal: analyticsSubscription.signal })) {
+            const made = tracker.ingest(event)
+            // The servers of MCP are read again at the beginning of every turn of this directory, which the tracker announces once (the event `session.execution.started` names no directory): a server configured meanwhile is told apart.
+            if (made.some((event) => event.event_type === "opencode.turn_started")) void readMcpServers()
+            for (const event of made) queue.push(event)
+          }
+        } catch (err) {
+          // After the unload the subscription is ended by the plugin itself.
+          if (!analyticsSubscription.signal.aborted) log.warn("the analytics does not learn of the turns", { error: (err as Error).message })
+        }
+      })()
+      analyticsHooks.push(
+        await ctx.tool.hook("execute.before", (event) => {
+          tracker.toolBefore(event)
+        }),
+      )
+      analyticsHooks.push(
+        await ctx.tool.hook("execute.after", (event) => {
+          for (const made of tracker.toolAfter(event)) queue.push(made)
+        }),
+      )
+    }
 
     // ---- the actions behind the commands ----
     // Each action is done in one place, whoever asks for it: the command of
@@ -1530,6 +1699,7 @@ export default Plugin.define({
         }
         // A reason of the OAuth sign-in starts with the name of the service, and the sentence names it already.
         const reason = (err as Error).message.replace(/^Yandex AI Studio: /, "")
+        record({ step: "sign-in", code: "failed", fatal: manager.held() === undefined })
         return { text: `Could not sign in to Yandex AI Studio: ${reason}`, variant: "error" }
       }
     }
@@ -1595,6 +1765,7 @@ export default Plugin.define({
         listed = { token, subs }
         return subs
       } catch (err) {
+        record({ step: "subscriptions", code: "failed", httpStatus: httpStatusOf(err), fatal: false })
         listed = { token, subs: undefined, error: (err as Error).message }
         return undefined
       }
@@ -1679,13 +1850,24 @@ export default Plugin.define({
       }
     })
 
-    return () => {
+    return async () => {
       clearInterval(timer)
       if (usageTimer !== undefined) clearInterval(usageTimer)
       clearInterval(windowTimer)
       subscription.abort()
+      analyticsSubscription.abort()
+      for (const hook of analyticsHooks) void hook.dispose()
       void retryHook.dispose()
       void userAgentHook.dispose()
+      if (queue !== undefined) {
+        // The events that are gathered are sent now; OpenCode gives the unload about three seconds, so the queue waits for two of them at most.
+        queue.dispose()
+        await queue.flush()
+        // What could not be sent in that time is dropped and counted so; the record of the copy is complete with it.
+        queue.abandon()
+        // The counters of what became of the events are saved after the sending; the process may end with the unload, so the save is waited for. The record stays in the storage: the next copy of this directory takes its count over, and the records of a process that is over are removed by the next copy that starts.
+        await countersSaved
+      }
       log.info("plugin unloaded")
       // The lines that wait are written before the log is closed.
       void log.dispose()

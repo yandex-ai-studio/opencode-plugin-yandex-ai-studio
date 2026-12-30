@@ -122,6 +122,11 @@ export function startFakeStudio(
         if (id !== known) return new Response("not found", { status: 404 })
         return new Response(cloudFixtureText(kind === "folders" ? "folder.json" : "cloud.json"), { headers: { "content-type": "application/json" } })
       }
+      // The handle of the analytics of the plugin (`src/analytics.ts`): like the real one, it answers how many events it took (`not seen live`: the body of the real answer).
+      if (request.method === "POST" && path === "/v1/codex/analytics-events/events") {
+        const body = JSON.parse(text ?? "{}") as { events?: unknown[] }
+        return Response.json({ accepted: body.events?.length ?? 0 })
+      }
       const files: Record<string, string> = {
         "/v1/subscriptions": "subscriptions.json",
         "/v1/models-codex": "models-codex.json",
