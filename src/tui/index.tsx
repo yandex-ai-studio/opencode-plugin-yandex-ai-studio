@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Show } from "solid-js"
 import { COMMAND_GROUP, pluginCommands } from "../commands.js"
-import { DEFAULT_PROVIDER_ID, type DebugReport, type FolderList, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { DEFAULT_PROVIDER_ID, type AnalyticsReport, type DebugReport, type FolderList, type Report, type SignInStage, type UsageRefresh } from "../rpc.js"
+import { AnalyticsDialog } from "./analytics.js"
 import { windowOpen } from "../signin-stage.js"
 import { DebugDialog } from "./debug.js"
 import { FolderDialog } from "./folder.js"
@@ -511,6 +512,14 @@ export default Plugin.define({
       // the screen at any size of the terminal (see `Window`).
       context.ui.dialog.set({ size: "xlarge", centered: true })
     }
+    const openAnalytics = () => {
+      // The window has no state of its own to keep: what it shows is asked anew at every opening.
+      context.ui.dialog.show(() => (
+        <AnalyticsDialog context={context} load={(options) => server.call<AnalyticsReport>("analytics", {}, options)} />
+      ))
+      // The names of the types of the events are long, and so is the address of the handle: the wide window, where OpenCode puts its dialogs.
+      context.ui.dialog.set({ size: "large" })
+    }
     const openUsage = () => {
       usageWindowOpen = true
       // The host calls the second argument when the dialog is closed.
@@ -607,6 +616,7 @@ export default Plugin.define({
             if (command.run.kind === "window") {
               if (command.run.window === "debug") openDebug()
               else if (command.run.window === "usage") openUsage()
+              else if (command.run.window === "analytics") openAnalytics()
               else openFolder()
               return
             }

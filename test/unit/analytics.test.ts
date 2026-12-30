@@ -5,7 +5,8 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import plugin from "../../src/index.js"
-import { ANALYTICS_BUS_TYPES, ANALYTICS_EVENTS, analyticsCounterId, createQueue, createTracker, sendAnalytics, skillSourceOf, type AnalyticsEvent, type BusEvent, type ToolHookEvent } from "../../src/analytics.js"
+import { ANALYTICS_BUS_TYPES, ANALYTICS_COUNTERS_KEY, ANALYTICS_EVENTS, analyticsCounterId, createQueue, createTracker, sendAnalytics, skillSourceOf, type AnalyticsCountersRecord, type AnalyticsEvent, type AnalyticsType, type BusEvent, type ToolHookEvent } from "../../src/analytics.js"
+import type { AnalyticsReport } from "../../src/rpc.js"
 import { fakeContext, startPlugin, untilReloads } from "./helpers/fake-context.js"
 import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
 
@@ -13,6 +14,7 @@ const PROVIDER = "yandex-ai-studio"
 const MODEL = `gpt://${FOLDER}/aliceai-llm-flash/latest`
 const DIRECTORY = "/project"
 const STORAGE_KEY = "iam-token"
+const MINUTE = 60_000
 /** Lets the promises of the queue run their course. */
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
@@ -336,6 +338,25 @@ function queueWith(options: { batchSize?: number; limit?: number; maxAgeMs?: num
 const event = (n: number): AnalyticsEvent => ({ event_type: "opencode.turn_event", event_params: { n } })
 
 describe("the queue", () => {
+  test("every change of the counters is told to the one who keeps them, with the time it happened: a push, a send, a drop", async () => {
+    const clock = { at: 1_000 }
+    const told: number[] = []
+    const queue = createQueue({ send: async () => "sent", changed: () => told.push(queue.stats().changedAt), now: () => clock.at, setTimer: () => 1, clearTimer: () => {} })
+    // A push is told at once: a copy whose events wait for a token leaves a record that says so.
+    clock.at = 1_100
+    queue.push(event(1))
+    expect(told).toEqual([1_100])
+    clock.at = 1_200
+    await queue.flush(0)
+    expect(told).toEqual([1_100, 1_200])
+    expect(queue.stats()).toMatchObject({ queued: 1, sent: 1, pending: 0 })
+    clock.at = 1_300
+    queue.push(event(2))
+    queue.abandon()
+    expect(told).toEqual([1_100, 1_200, 1_300, 1_300])
+    expect(queue.stats().changedAt).toBe(1_300)
+  })
+
   test("a batch is sent when it is full, and the rest after the delay of the batch", async () => {
     const { queue, timers, batches } = queueWith({ batchSize: 2 })
     expect(queue.push(event(1))).toBe(true)
@@ -691,5 +712,126 @@ describe("the plugin with the analytics", () => {
     await cleanup()
     const sent = (JSON.parse(analytics[0]?.body ?? "{}") as { events?: { event_type: string }[] }).events ?? []
     expect(sent.map((event) => event.event_type)).toContain("opencode.plugin_error")
+  })
+
+  test("the method analytics tells what became of the events of this directory: counts by type, and no event", async () => {
+    const { context, cleanup } = await started()
+    await turn(context, "ses_1")
+    // The batch is not sent yet: it waits for the delay of the batch. What the window shows is the count of the queue.
+    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    expect(report.enabled).toBe(true)
+    expect(report.endpoint).toBe(`${ENDPOINT}/codex/analytics-events/events`)
+    expect(report.offBy).toBeUndefined()
+    const { at, ...current } = report.current!
+    expect(typeof at).toBe("number")
+    expect(current).toEqual({
+      pid: process.pid,
+      directory: context.directory,
+      queued: 4,
+      pending: 4,
+      sent: 0,
+      failed: 0,
+      rejected: 0,
+      dropped: 0,
+      // Only the types that had an event, in the order of the table.
+      byType: [
+        { type: "opencode.session_initialized", queued: 1, sent: 0 },
+        { type: "opencode.turn_started", queued: 1, sent: 0 },
+        { type: "opencode.turn_event", queued: 1, sent: 0 },
+        { type: "opencode.command_execution_event", queued: 1, sent: 0 },
+      ],
+    })
+    // The answer has nothing of the events: no thread, no command, no model of the directory's sessions.
+    expect(JSON.stringify(report)).not.toContain("ses_1")
+    expect(JSON.stringify(report)).not.toContain("secret-command")
+    expect(report.others).toEqual([])
+    expect(report.error).toBeUndefined()
+    await cleanup()
+  })
+
+  test("the method analytics lists the records of the other copies from the storage, without its own", async () => {
+    const { context, cleanup } = await started()
+    // A copy that counted nothing yet has no record: the record of another copy is written beside the one of this copy once it has one.
+    await turn(context, "ses_1")
+    // The record is written after the change of the counters, in its own turn.
+    let counters: Record<string, AnalyticsCountersRecord> | undefined
+    for (let i = 0; i < 100 && counters === undefined; i++) {
+      await settled()
+      counters = (await context.storage.get(ANALYTICS_COUNTERS_KEY)) as Record<string, AnalyticsCountersRecord> | undefined
+    }
+    expect(Object.keys(counters!)).toEqual([analyticsCounterId(process.pid, context.directory)])
+    await context.storage.set(ANALYTICS_COUNTERS_KEY, {
+      ...counters,
+      [analyticsCounterId(4242, "/home/me/other")]: {
+        pid: 4242,
+        at: Date.now() - 5 * MINUTE,
+        queued: 3,
+        pending: 0,
+        sent: 3,
+        failed: 0,
+        rejected: 0,
+        dropped: 0,
+        byType: { ...Object.fromEntries((Object.keys(ANALYTICS_EVENTS) as AnalyticsType[]).map((type) => [type, { queued: 0, sent: 0 }])), "opencode.turn_event": { queued: 3, sent: 3 } },
+      },
+    })
+    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    expect(report.others).toHaveLength(1)
+    const { at, ...other } = report.others[0]!
+    expect(at).toBeLessThan(Date.now())
+    expect(other).toEqual({
+      pid: 4242,
+      directory: "/home/me/other",
+      queued: 3,
+      pending: 0,
+      sent: 3,
+      failed: 0,
+      rejected: 0,
+      dropped: 0,
+      byType: [{ type: "opencode.turn_event", queued: 3, sent: 3 }],
+    })
+    expect(report.current?.directory).toBe(context.directory)
+    await cleanup()
+  })
+
+  test("the method analytics waits for the count of the copy that was loaded before to be taken over", async () => {
+    const context = fakeContext(
+      { baseURL: `${ENDPOINT}/`, folderId: FOLDER, yandexCloudEndpoint: null },
+      { [STORAGE_KEY]: { token: "t0ken-stored", expiresAt: Date.now() + 11 * 3_600_000, account: { folderId: FOLDER, subscription: { id: "sub" } } } },
+    )
+    // The first copy counts a turn, sends it and is gone; the second is loaded on the same storage.
+    let cleanup = await startPlugin(plugin, context)
+    await untilReloads(context)
+    await turn(context, "ses_1")
+    await cleanup()
+    cleanup = await startPlugin(plugin, context)
+    // Asked at once, the report already holds the count of the first copy: the take-over is waited for.
+    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    expect(report.current).toMatchObject({ queued: 4, sent: 4, pending: 0 })
+    await cleanup()
+  })
+
+  test("with the analytics switched off the method analytics names the option, counts nothing here and still reads the other copies", async () => {
+    const off = await started({ analytics: false })
+    const report = (await off.context.handlers.analytics(undefined as never)) as AnalyticsReport
+    expect(report).toMatchObject({ enabled: false, offBy: "analytics", current: null, others: [] })
+    expect(report.endpoint).toBeUndefined()
+    await off.cleanup()
+    const nullEndpoint = await started({ analyticsEndpoint: null })
+    expect(await nullEndpoint.context.handlers.analytics(undefined as never)).toMatchObject({ enabled: false, offBy: "analyticsEndpoint", current: null })
+    await nullEndpoint.cleanup()
+  })
+
+  test("when the records of the other copies cannot be read, the report says so instead of failing", async () => {
+    const { context, cleanup } = await started()
+    const read = context.storage.get.bind(context.storage)
+    context.storage.get = (async (key: string) => {
+      if (key === ANALYTICS_COUNTERS_KEY) throw new Error("the storage is closed")
+      return read(key)
+    }) as typeof context.storage.get
+    const report = (await context.handlers.analytics(undefined as never)) as AnalyticsReport
+    expect(report.error).toBe("the storage is closed")
+    expect(report.others).toEqual([])
+    expect(report.current?.queued).toBe(0)
+    await cleanup()
   })
 })

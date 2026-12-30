@@ -12,12 +12,15 @@ describe("the commands of the plugin", () => {
       expect(command.id).toBe(`yandex-ai-studio.${command.name.slice("yc-".length)}`)
       expect(command.title).toMatch(/^Yandex AI Studio: /)
       expect(command.description.length).toBeGreaterThan(0)
+      // The suggestion of the prompt is 75 columns wide, and the column of the names is as wide as the longest name and two more:
+      // a longer description is cut without an ellipsis (seen with `/yc-usage` on OpenCode 2.5.1).
+      expect(command.description.length).toBeLessThanOrEqual(51)
     }
     expect(COMMAND_GROUP).toBe("Yandex AI Studio")
   })
 
   test("the sign-in and the sign-out are commands; the names keep their prefix `yc-`", () => {
-    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage", "yc-switch-folder"])
+    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage", "yc-analytics", "yc-switch-folder"])
   })
 
   test("the sign-in says that it goes through the browser", () => {
@@ -30,6 +33,7 @@ describe("the commands of the plugin", () => {
       ["yc-signout", { kind: "action", method: "signOut" }],
       ["yc-debug", { kind: "window", window: "debug" }],
       ["yc-usage", { kind: "window", window: "usage" }],
+      ["yc-analytics", { kind: "window", window: "analytics" }],
       ["yc-switch-folder", { kind: "window", window: "folder" }],
     ])
   })

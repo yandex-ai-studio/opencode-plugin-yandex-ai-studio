@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import type { AnalyticsType } from "./analytics.js"
 import { SIGN_IN_STAGES, type FolderChoice, type SignInStage, type SignInStageName } from "./signin-stage.js"
 import type { SignInState } from "./token.js"
 
@@ -194,6 +195,67 @@ export type UsageRefresh =
   | { readonly usage: UsageReading; readonly error: null }
   | { readonly usage: null; readonly error: string }
 
+/** The counters of one type of event, as the method `analytics` tells them. */
+export interface AnalyticsTypeCount {
+  /** The name of the event: `opencode.<stem>`, one of the table `ANALYTICS_EVENTS`. */
+  readonly type: AnalyticsType
+  /** Put into the queue. */
+  readonly queued: number
+  /** Taken by the server. */
+  readonly sent: number
+}
+
+/**
+ * What became of the events of one copy of the plugin, as the method
+ * `analytics` tells it: the counters of its queue (`QueueStats` of
+ * `src/analytics.ts`), the process and the directory of the copy, and when
+ * its counters changed last.
+ */
+export interface AnalyticsRecord {
+  /** The process of OpenCode the copy belongs to. */
+  readonly pid: number
+  /** The directory the copy works in. */
+  readonly directory: string
+  /** When the counters changed last, in ms. */
+  readonly at: number
+  /** Put into the queue since the start of the copy (and of the copies of this process and directory it took over). */
+  readonly queued: number
+  /** In the queue now: not sent yet. */
+  readonly pending: number
+  /** Taken by the server. */
+  readonly sent: number
+  /** Not taken: the server or the network refused the batch twice. */
+  readonly failed: number
+  /** Taken as a request, but not as events: the server accepted fewer than the batch. */
+  readonly rejected: number
+  /** Never sent: the queue was full, the event grew too old, or the copy was unloaded before it could be sent. */
+  readonly dropped: number
+  /** Only the types with at least one event, in the order of the table `ANALYTICS_EVENTS`. */
+  readonly byType: readonly AnalyticsTypeCount[]
+}
+
+/**
+ * The answer of the method `analytics`: what became of the events of the
+ * analytics, for the window of `/yc-analytics`. The copy that answers tells
+ * its own counters as its queue counts them now; the records of the other
+ * copies are read from the storage of the plugin, where every copy writes
+ * its record.
+ */
+export interface AnalyticsReport {
+  /** Whether the plugin sends the events now. */
+  readonly enabled: boolean
+  /** The option that switches the sending off; absent when it is on. */
+  readonly offBy?: "analytics" | "analyticsEndpoint"
+  /** Where the events go; absent when they are not sent. */
+  readonly endpoint?: string
+  /** The counters of this copy; `null` when the analytics is off and the copy counts nothing. */
+  readonly current: AnalyticsRecord | null
+  /** The records of the other copies as the storage holds them, in the order of their directories. */
+  readonly others: readonly AnalyticsRecord[]
+  /** Why the records of the other copies could not be read; absent when they were. */
+  readonly error?: string
+}
+
 /**
  * A report to the user: what a command of the plugin came to, in a sentence
  * that the interface part shows as a toast. A report never becomes a prompt
@@ -304,6 +366,31 @@ const STAGE_PROPERTIES = {
   timedOut: { type: "boolean" },
 } as const
 const STAGE_REQUIRED = ["stage"]
+
+/** The fields of the record of one copy in the answer of the method `analytics` (see `AnalyticsRecord`). */
+const ANALYTICS_TYPE_COUNT = {
+  type: "object",
+  properties: { type: { type: "string" }, queued: { type: "number" }, sent: { type: "number" } },
+  required: ["type", "queued", "sent"],
+  additionalProperties: false,
+}
+const ANALYTICS_RECORD = {
+  type: "object",
+  properties: {
+    pid: { type: "number" },
+    directory: { type: "string" },
+    at: { type: "number" },
+    queued: { type: "number" },
+    pending: { type: "number" },
+    sent: { type: "number" },
+    failed: { type: "number" },
+    rejected: { type: "number" },
+    dropped: { type: "number" },
+    byType: { type: "array", items: ANALYTICS_TYPE_COUNT },
+  },
+  required: ["pid", "directory", "at", "queued", "pending", "sent", "failed", "rejected", "dropped", "byType"],
+  additionalProperties: false,
+} as const
 
 export const YandexAuth = Rpc.define({
   id: "yandex-ai-studio",
@@ -581,6 +668,34 @@ export const YandexAuth = Rpc.define({
           },
         },
         required: ["options", "subscription", "token", "models", "usage", "log"],
+        additionalProperties: false,
+      },
+    },
+    /**
+     * What became of the events of the analytics, for the window of
+     * `/yc-analytics`: whether they are sent and where, the counters of the
+     * copy that answers (the directory the server was started in), and the
+     * records of the other copies from the storage of the plugin. Counts
+     * only: never an event, and never what an event was made of.
+     */
+    analytics: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+          /** The option that switches the sending off; absent when it is on. */
+          offBy: { type: "string", enum: ["analytics", "analyticsEndpoint"] },
+          /** Where the events go; absent when they are not sent. */
+          endpoint: { type: "string" },
+          /** The counters of the copy that answers; `null` when the analytics is off and the copy counts nothing. */
+          current: { ...ANALYTICS_RECORD, type: ["object", "null"] },
+          /** The records of the other copies as the storage holds them. */
+          others: { type: "array", items: ANALYTICS_RECORD },
+          /** Why the records of the other copies could not be read; absent when they were. */
+          error: { type: "string" },
+        },
+        required: ["enabled", "current", "others"],
         additionalProperties: false,
       },
     },

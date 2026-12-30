@@ -35,7 +35,7 @@ async function tokenEvents(run: (attempt: FakeAttempt) => void) {
 describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
-    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "openSubscriptions", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug"])
+    expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "openSubscriptions", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug", "analytics"])
     expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
   })
 
@@ -260,6 +260,32 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...full, settings: {} })).not.toEqual([])
     const { usage: _usage, ...withoutUsage } = full
     expect(validateSchema(debug, withoutUsage)).not.toEqual([])
+  })
+
+  test("analytics tells whether the events are sent, and the counts of this copy and of the other copies — never an event", () => {
+    const schema = method("analytics").output as Schema
+    expect(validateSchema(method("analytics").input as Schema, {})).toEqual([])
+    const count = (type: string, queued: number, sent: number) => ({ type, queued, sent })
+    const record = { pid: 4242, directory: "/home/me/project", at: 1_700_000_000_000, queued: 14, pending: 0, sent: 10, failed: 2, rejected: 0, dropped: 2, byType: [count("opencode.turn_event", 3, 3)] }
+    // On: where the events go is said; the copy that answers counts.
+    expect(validateSchema(schema, { enabled: true, endpoint: "https://example.invalid/events", current: record, others: [] })).toEqual([])
+    expect(validateSchema(schema, { enabled: true, current: null, others: [record] })).toEqual([])
+    // Off: the option that turns the sending off is named, and nothing is counted here.
+    expect(validateSchema(schema, { enabled: false, offBy: "analytics", current: null, others: [] })).toEqual([])
+    expect(validateSchema(schema, { enabled: false, offBy: "analyticsEndpoint", current: null, others: [], error: "storage is closed" })).toEqual([])
+    // The three fields are always there, so the window can tell "nothing yet" from "not read".
+    for (const missing of ["enabled", "current", "others"]) {
+      const rest = Object.fromEntries(Object.entries({ enabled: true, current: record, others: [] }).filter(([field]) => field !== missing))
+      expect(validateSchema(schema, rest)).not.toEqual([])
+    }
+    // The counts are numbers and the names are text: nothing of an event comes through.
+    expect(validateSchema(schema, { enabled: true, current: { ...record, sent: "10" }, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: true, current: { ...record, byType: [count("opencode.turn_event", 3, 3), { type: "opencode.turn_event", event_params: {} }] }, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: true, current: { ...record, events: [{ event_type: "opencode.turn_event" }] }, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: true, current: { ...record, byType: [{ type: "opencode.turn_event", queued: 3 }] }, others: [] })).not.toEqual([])
+    // An option that does not exist cannot be named.
+    expect(validateSchema(schema, { enabled: false, offBy: "baseURL", current: null, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: false, current: null })).not.toEqual([])
   })
 
   test("token events conform once the lifecycle discriminator is removed; the browser opened is told by the stage", async () => {
