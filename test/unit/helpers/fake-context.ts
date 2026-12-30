@@ -35,10 +35,18 @@ interface Definition {
   readonly events: Record<string, { schema: Schema }>
 }
 
-/** A session of this server of OpenCode as the plugin sees it in the list. */
+/**
+ * A session of this server of OpenCode as the plugin sees it in the list. The
+ * list keeps the order of the array: a test puts the newest session first,
+ * the way the host lists them by the time of the update, newest first.
+ */
 export interface FakeSession {
   id: string
   agent?: string
+  /** The session this one serves, when it is a subagent's; a top-level session has none. */
+  parentID?: string
+  /** Whether the user archived the session. */
+  archived?: boolean
   /** The model the session runs with; a session without one runs as the default one. */
   model?: { providerID: string; id: string; variant?: string }
 }
@@ -354,12 +362,20 @@ export function fakeContext(
         hooks.set(name, callback)
         return registration
       },
-      // The sessions are listed by pages, as the host does: the cursor is the place in the list.
-      list: async (input: { cursor?: string } = {}) => {
+      // The sessions are listed by pages, as the host does: the cursor is the place in the list. Of the filters
+      // of the host, the ones the plugin asks with: the newest first (the order of the array), the top-level
+      // sessions only, and the ones that are not archived.
+      list: async (input: { order?: "asc" | "desc"; parentID?: string | null; archived?: boolean; cursor?: string } = {}) => {
+        const chosen = sessions.filter(
+          (session) =>
+            (input.parentID === undefined || (session.parentID ?? null) === input.parentID) &&
+            (input.archived === undefined || Boolean(session.archived) === input.archived),
+        )
+        const ordered = input.order === "asc" ? [...chosen].reverse() : chosen
         const from = input.cursor === undefined ? 0 : Number(input.cursor)
-        const data = sessions.slice(from, from + pages.size).map((session) => ({ ...session }))
+        const data = ordered.slice(from, from + pages.size).map((session) => ({ ...session }))
         const next = from + pages.size
-        return { data, cursor: { previous: null, ...(next < sessions.length ? { next: String(next) } : {}) } }
+        return { data, cursor: { previous: null, ...(next < ordered.length ? { next: String(next) } : {}) } }
       },
       switchModel: async (input: { sessionID: string; model: { providerID: string; id: string; variant?: string } }) => {
         const session = sessions.find((candidate) => candidate.id === input.sessionID)
