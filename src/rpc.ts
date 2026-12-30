@@ -12,12 +12,21 @@ export type { FolderChoice, SignInStage } from "./signin-stage.js"
  */
 export const QUOTA_WARN_PERCENT = 80
 
-/**
- * The page where the subscriptions of the account are managed. The window of
- * `/yc-usage` opens it in the browser (the method `openSubscriptions`) and
- * names it in the text it copies.
- */
+/** The page with the list of the subscriptions of the account. */
 export const SUBSCRIPTIONS_URL = "https://aistudio.yandex.ru/manage/link/subscriptions"
+
+/**
+ * The page where the subscriptions are managed: that of the subscription the
+ * plugin works with, when the account of the token names one — the folder and
+ * the subscription are both in the address, — and otherwise the list of the
+ * subscriptions (the folder comes from the option `folderId`, or there is no
+ * account yet).
+ */
+export function subscriptionsUrl(account: { readonly folderId: string; readonly subscription: Readonly<Record<string, string>> } | undefined): string {
+  const id = account?.subscription.id
+  if (account === undefined || id === undefined || id === "") return SUBSCRIPTIONS_URL
+  return `https://aistudio.yandex.ru/manage/folders/${encodeURIComponent(account.folderId)}/subscriptions/${encodeURIComponent(id)}`
+}
 
 /**
  * How many browser sign-ins in a row may end without a sign-in before the

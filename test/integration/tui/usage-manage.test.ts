@@ -1,6 +1,8 @@
 /**
  * The window of `/yc-usage` opens the page where the subscriptions of the
  * account are managed: by its key `m`, and by a click on the row about the
+ * subscriptions. The page is that of the subscription of the account when
+ * the record of the sign-in names one, and otherwise the list of the
  * subscriptions. The browser is the stand-in of the sandbox (`BROWSER`), and
  * its log names the address it was asked for. The tests are files by
  * scenario that run side by side; the README next to this file says how they
@@ -39,22 +41,28 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
   }
   /** The report of the opening, as the toast says it. */
   const REPORT = /subscriptions page is being opened in the browser/
+  /**
+   * Without the option `folderId` the folder comes from the subscription of
+   * the account, and the page opened is that of the subscription: the fixture
+   * names it (`subscriptions.json`), with its folder in the address.
+   */
+  const PAGE = `https://aistudio.yandex.ru/manage/folders/b1gfixtures000000000/subscriptions/assfixturesubscription`
 
-  test("the key m opens the subscriptions page in the browser, and the window stays open", async () => {
-    const screen = await fx.openTui()
+  test("the key m opens the page of the subscription of the account, and the window stays open", async () => {
+    const screen = await fx.openTui(undefined, { folderId: undefined })
     await openUsage(screen)
     const askedBefore = addresses().length
 
     screen.write("m")
     await screen.waitFor(REPORT)
-    // The browser was asked for the page alone: one address more, the one the window names.
-    expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    // The browser was asked for the page alone: one address more, the one of the subscription.
+    expect(addresses().slice(askedBefore)).toEqual([PAGE])
     // The window is still open with its title, and the indicator stays in the status line.
     await screen.waitFor("Yandex AI Studio: usage")
     await screen.waitFor("YC[29%/35%]")
   }, TEST_TIMEOUT)
 
-  test("a click on the row of the subscriptions opens the page too", async () => {
+  test("a click on the row of the subscriptions opens the page too: the list of the subscriptions when the folder comes from the option folderId", async () => {
     const screen = await fx.openTui()
     await openUsage(screen)
     const askedBefore = addresses().length

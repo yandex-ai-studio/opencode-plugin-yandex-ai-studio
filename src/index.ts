@@ -3,7 +3,7 @@ import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
-import { providerIdOf, SUBSCRIPTIONS_URL, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, subscriptionsUrl, type ChoiceTaken, type FolderList, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
 import { pluginUserAgent } from "./user-agent.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
 import {
@@ -509,17 +509,20 @@ export default Plugin.define({
       /**
        * Opens the page of the subscriptions in the browser, for the window of
        * `/yc-usage` (its key `m`, or a click on its row about the
-       * subscriptions). The browser is the one the sign-in opens.
+       * subscriptions): the page of the subscription the plugin works with
+       * when the account names one, otherwise the list of the subscriptions
+       * (`subscriptionsUrl`). The browser is the one the sign-in opens.
        */
       openSubscriptions: async (): Promise<Report> => {
         await setupOver
-        log.info("the page of the subscriptions is asked for")
+        const page = subscriptionsUrl(manager.account())
+        log.info("the page of the subscriptions is asked for", { page })
         try {
-          await openInBrowser(SUBSCRIPTIONS_URL)
+          await openInBrowser(page)
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
-          log.warn("the page of the subscriptions could not be opened", { error: reason })
-          return { text: `The subscriptions page could not be opened: ${reason}. It is at ${SUBSCRIPTIONS_URL}`, variant: "error" }
+          log.warn("the page of the subscriptions could not be opened", { error: reason, page })
+          return { text: `The subscriptions page could not be opened: ${reason}. It is at ${page}`, variant: "error" }
         }
         return { text: "The subscriptions page is being opened in the browser", variant: "info" }
       },
