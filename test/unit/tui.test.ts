@@ -1683,6 +1683,33 @@ describe("the interface part of the plugin", () => {
         expect(fake.dialogOpen()).toBe(false)
       })
 
+      test("a click on a line of a folder chooses the folder, as enter does with the one under the cursor", async () => {
+        const { asked, report, answers } = server()
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        await Bun.sleep(50)
+        // The cursor is on the first folder; the second one is clicked on the line of its ids, not of its name.
+        await fake.dialogClick("folder-b")
+        expect(asked.filter(([method]) => method === "chooseFolder")).toEqual([["chooseFolder", { folderId: "folder-b" }]])
+        expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
+        expect(fake.dialogOpen()).toBe(false)
+      })
+
+      test("a click on a folder the server part refuses is said so, and the window stays", async () => {
+        const { answers } = server()
+        answers.chooseFolder = () => {
+          throw { type: "rpc.internal", message: "the token manager is busy" }
+        }
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        await Bun.sleep(50)
+        await fake.dialogClick("Folder B")
+        expect(fake.toasts).toEqual([{ title: TITLE, message: "The folder was not switched: the token manager is busy", variant: "error", duration: 10_000 }])
+        expect(fake.dialogOpen()).toBe(true)
+      })
+
       test("when there is nothing to choose the window says why, and the server part is asked once", async () => {
         const { asked, answers } = server(() => ({ folders: [], reason: "Sign in to Yandex AI Studio first: run /yc-auth." }))
         await restart(answers, { drawDialogs: true, rows: 16 })

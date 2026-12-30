@@ -10,11 +10,14 @@ import { windowColumns, type WindowSize } from "./window.js"
  * The list of the folders of the account, for the window of the sign-in
  * (the stage `choose`) and for the window of `/yc-switch-folder`: two lines
  * per folder (`folderLines`), one folder under the cursor, moved with the
- * arrow keys; `enter` tells the folder to `pick`. The keys are a layer of
- * their own, modal: it lives as long as the window does. The list may
- * change while the window is open (the names come from Yandex Cloud): the
- * cursor stays on the folder it is on. Every window of OpenCode has a
- * cursor of its own: the list is the same everywhere.
+ * arrow keys; `enter` tells the folder to `pick`, and so does a click on
+ * any line of a folder (the mouse is captured by OpenCode itself, and a text
+ * of the plugin gets the click like a text of OpenCode): the cursor moves to
+ * the folder, and it is picked. The keys are a layer of their own, modal: it
+ * lives as long as the window does. The list may change while the window is
+ * open (the names come from Yandex Cloud): the cursor stays on the folder it
+ * is on. Every window of OpenCode has a cursor of its own: the list is the
+ * same everywhere.
  *
  * The lines are cut to the width of the window (`size`, the size of the
  * dialog of OpenCode), so that a long name does not wrap a line; the window
@@ -65,6 +68,15 @@ export function FolderPicker<Folder extends FolderChoice>(props: {
     ],
   }))
   const lines = createMemo(() => folderLines(props.folders(), index(), props.current, windowColumns(props.size, columns())))
+  /**
+   * What a click on a line of a folder does: the cursor moves to the folder,
+   * and it is picked — as `enter` does with the folder under the cursor.
+   */
+  const choose = (folder: number) => {
+    setCursor(folder)
+    const picked = props.folders()[folder]
+    if (picked !== undefined) props.pick(picked.id)
+  }
 
   // The theme is read on every render, so the colours follow the current one.
   const colour = (tone: "base" | "muted" | "selected") =>
@@ -74,10 +86,20 @@ export function FolderPicker<Folder extends FolderChoice>(props: {
       <For each={lines()}>
         {(line) => (
           <box flexDirection="row">
-            <text fg={colour(line.tone)} attributes={line.tone === "selected" ? TextAttributes.BOLD : 0}>
+            <text
+              fg={colour(line.tone)}
+              attributes={line.tone === "selected" ? TextAttributes.BOLD : 0}
+              onMouseUp={() => choose(line.folder)}
+            >
               {line.text}
             </text>
-            <Show when={line.tail}>{(tail) => <text fg={props.context.theme.text.feedback[tail().feedback].base}>{tail().text}</text>}</Show>
+            <Show when={line.tail}>
+              {(tail) => (
+                <text fg={props.context.theme.text.feedback[tail().feedback].base} onMouseUp={() => choose(line.folder)}>
+                  {tail().text}
+                </text>
+              )}
+            </Show>
           </box>
         )}
       </For>
