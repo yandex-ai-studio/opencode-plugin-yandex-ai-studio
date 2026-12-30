@@ -104,8 +104,14 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     await screen.waitFor(SWITCH_FOLDER_TITLE, 60_000)
     await screen.waitFor("(current)", 60_000)
     await screen.waitFor(SECOND_NAME, 30_000)
+    // The quota of every folder comes with the names: the row of the first folder ends with it, after the mark of the current folder.
+    await screen.waitFor(/\(current\)\s+29%\/35%/, 30_000)
     const said = screen.lines().join(" ").replace(/\s+/g, " ")
     expect(said).toMatch(/❯\s+fixtures-folder\s+.*\(current\)/)
+    // It was asked of AI Studio once per folder, with the folder in the header: the second folder is asked only by the window.
+    const askedFolders = () => fx.studio.requests.filter((request) => request.path === "/v1/api/codex/usage").map((request) => request.headers["x-folder-id"])
+    for (let i = 0; i < 100 && !askedFolders().includes(SECOND); i++) await Bun.sleep(100)
+    expect(askedFolders()).toContain(SECOND)
 
     // The second folder is chosen.
     screen.write("\x1b[B")
@@ -136,9 +142,10 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     await screen.waitFor("YC[", 120_000)
 
     await screen.runCommand("/yc-switch-folder", SWITCH_FOLDER_DESCRIPTION)
-    // The names follow the ids: the long one arrives cut.
+    // The names follow the ids: the long one arrives cut. With the quota of the folders at the end of the rows
+    // the names have less room, so the long one loses more of its middle than without them.
     await screen.waitFor(SWITCH_FOLDER_TITLE, 60_000)
-    await screen.waitFor(/❯ the-name-of-the-folder-is…/, 30_000)
+    await screen.waitFor(/❯ the-name-of-the-fold…-of-the-list-cuts-it/, 30_000)
     const lines = screen.lines()
     const at = lines.findIndex((line) => line.includes("(current)"))
     expect(at).toBeGreaterThan(-1)
@@ -146,7 +153,7 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     // did not wrap onto the next line. The screen goes on past the dialog, so the row is read from its mark to the mark of the current folder.
     const row = lines[at]!
     const end = row.indexOf("(current)") + "(current)".length
-    expect(row.slice(0, end)).toMatch(/^\s*❯ the-name-of-the-folder-is….*  \(current\)$/)
+    expect(row.slice(0, end)).toMatch(/^\s*❯ the-name-of-the-fold…-of-the-list-cuts-it\s+fixtures-cloud\s+\(current\)$/)
     expect(row.slice(row.indexOf("❯"), end).length, row).toBeLessThanOrEqual(82)
     // The line under the row is the line of the ids.
     expect(lines[at + 1]).toMatch(new RegExp(`^\\s*${FOLDER}\\s+${CLOUD}(\\s|$)`))

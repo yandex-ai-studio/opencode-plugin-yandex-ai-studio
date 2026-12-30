@@ -306,6 +306,13 @@ export interface Report {
 export interface FolderOffer extends FolderChoice {
   /** True for the folder the plugin works with now. */
   readonly current: boolean
+  /**
+   * The quota of the folder, both windows as the indicator under the prompt
+   * shows them. It comes with the names (the answer asked for with `names`);
+   * `null` when the quota of this folder did not come, and the window shows
+   * nothing for it.
+   */
+  readonly usage?: UsageSnapshot | null
 }
 
 /** The answer of the method `choose`: whether the choice of a folder was taken, and otherwise why. */
@@ -545,7 +552,8 @@ export const YandexAuth = Rpc.define({
      * The folders of the account of the token, for the window of
      * `/yc-switch-folder` (see `FolderList`). Without `names` the answer
      * comes at once, with the ids alone; with `names` it waits for the
-     * names from Yandex Cloud, never longer than a few seconds.
+     * names from Yandex Cloud and for the quota of every folder, never
+     * longer than a few seconds. The quota that did not come is `null`.
      */
     folders: {
       input: { type: "object", properties: { names: { type: "boolean" } }, additionalProperties: false },
@@ -556,7 +564,13 @@ export const YandexAuth = Rpc.define({
             type: "array",
             items: {
               type: "object",
-              properties: { ...FOLDER_CHOICE_PROPERTIES, /** True for the folder the plugin works with now. */ current: { type: "boolean" } },
+              properties: {
+                ...FOLDER_CHOICE_PROPERTIES,
+                /** True for the folder the plugin works with now. */
+                current: { type: "boolean" },
+                /** The quota of the folder (the shape of the event `usage.updated`); absent without `names`, `null` when it did not come. */
+                usage: { type: ["object", "null"], properties: USAGE_PROPERTIES, required: USAGE_REQUIRED, additionalProperties: false },
+              },
               required: [...FOLDER_CHOICE_REQUIRED, "current"],
               additionalProperties: false,
             },

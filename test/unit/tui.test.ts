@@ -1654,6 +1654,20 @@ describe("the interface part of the plugin", () => {
         expect(row?.length).toBe(82)
       })
 
+      test("the quota of a folder stands at the end of its line; a folder whose quota did not come has none there", async () => {
+        const quota = { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false }
+        const { answers } = server((input) => ({ folders: input?.names === true ? [{ ...NAMED[0]!, usage: quota }, { ...NAMED[1]!, usage: null }] : IDS }))
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        await Bun.sleep(50)
+        const text = (await fake.dialogText()).join("\n")
+        // The first folder is the current one: the quota stands after the words that say so.
+        expect(text).toMatch(/❯ Folder A\s+Cloud A\s+(\(current\)\s+)?29%\/35%/)
+        // The text of the dialog has no leading spaces of its own.
+        expect(text).toMatch(/\n\s*Folder B\s+Cloud B\s*\n/)
+      })
+
       test("the arrow keys move and enter switches to the folder under the cursor: the report is shown and the window closes", async () => {
         const { asked, report, answers } = server()
         await restart(answers, { drawDialogs: true, rows: 16 })
