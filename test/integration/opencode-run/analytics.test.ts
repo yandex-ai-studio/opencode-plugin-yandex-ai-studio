@@ -97,6 +97,27 @@ describe.skipIf(!CAN_RUN)("opencode run with the analytics of the plugin", () =>
     expect(text).not.toContain(tokenOf(sent[0]!))
   }, MINUTE)
 
+  test("the tokens of the turn are counted the way yc-codex counts them, whatever way OpenCode keeps them", async () => {
+    // The model answers with the usage of the OpenAI-compatible API: the cached input is a part of the input, the reasoning a part of the output.
+    const chunk = (payload: object) => `data: ${JSON.stringify({ id: "chatcmpl-tokens", object: "chat.completion.chunk", created: 1_796_832_041, model: MODEL, ...payload })}\n\n`
+    const usage = { prompt_tokens: 18, total_tokens: 21, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 5 }, completion_tokens_details: { reasoning_tokens: 1 } }
+    const stream = chunk({ choices: [{ index: 0, delta: { role: "assistant", content: "pong" }, finish_reason: "stop" }] }) + chunk({ choices: [], usage }) + "data: [DONE]\n\n"
+    studio.close()
+    studio = startFakeStudio({}, { "/v1/chat/completions": () => new Response(stream, { headers: { "content-type": "text/event-stream" } }) })
+    await signIn()
+    const result = await ask("hi")
+    expect(result.code).toBe(0)
+    const turn = eventsOf(sentToTheHandle()).find((event) => event.event_type === "opencode.turn_event")?.event_params
+    expect(turn).toMatchObject({
+      input_tokens: 18,
+      cached_input_tokens: 5,
+      cache_write_input_tokens: 0,
+      output_tokens: 3,
+      reasoning_output_tokens: 1,
+      total_tokens: 21,
+    })
+  }, MINUTE)
+
   test("with the analytics switched off nothing reaches the handle", async () => {
     await signIn({ analytics: false })
     const result = await ask("hi", { analytics: false })

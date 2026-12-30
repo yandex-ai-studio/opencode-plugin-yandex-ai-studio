@@ -236,14 +236,23 @@ function tokensOf(raw: unknown): Tokens {
   }
 }
 
+/**
+ * The tokens of a turn as the events of yc-codex count them. OpenCode keeps
+ * the cached input apart from the input and the reasoning apart from the
+ * output (`visibleOutputTokens` of its `Usage`); codex counts both in: its
+ * `input_tokens` holds the cached tokens and its `output_tokens` the
+ * reasoning ones, and `total_tokens` is the sum of the two.
+ */
 function tokenParams(tokens: Tokens): Record<(typeof TOKEN_FIELDS)[number], number> {
+  const input = tokens.input + tokens.cached + tokens.cacheWrite
+  const output = tokens.output + tokens.reasoning
   return {
-    input_tokens: tokens.input,
+    input_tokens: input,
     cached_input_tokens: tokens.cached,
     cache_write_input_tokens: tokens.cacheWrite,
-    output_tokens: tokens.output,
+    output_tokens: output,
     reasoning_output_tokens: tokens.reasoning,
-    total_tokens: tokens.input + tokens.output + tokens.reasoning,
+    total_tokens: input + output,
   }
 }
 
@@ -262,14 +271,27 @@ function failureKindOf(raw: unknown): string {
 
 const seconds = (ms: number) => Math.floor(ms / 1000)
 
-/** Where a skill comes from, told by the directory of the skill without naming the directory. */
+/**
+ * Where a skill comes from, told by the directory of the skill without
+ * naming the directory. What lies under the directory of the project or
+ * the home of the user is told by its own path from there, so a project
+ * whose path has `plugins` in it keeps its skills, and a plugin under the
+ * project is still a plugin.
+ */
 export type SkillSource = "project" | "user" | "plugin" | "other"
 export function skillSourceOf(directory: string | undefined, project: string, home: string | undefined): SkillSource {
   if (directory === undefined) return "other"
-  if (directory.includes(`${"/"}plugins${"/"}`) || directory.includes(`${"/"}node_modules${"/"}`)) return "plugin"
-  if (directory === project || directory.startsWith(project.endsWith("/") ? project : `${project}/`)) return "project"
-  if (home !== undefined && home !== "" && (directory === home || directory.startsWith(`${home.replace(/\/+$/, "")}/`))) return "user"
-  return "other"
+  /** The path from `root` to the directory, or `undefined` when it is not under the root. */
+  const from = (root: string): string | undefined => {
+    const base = root.replace(/\/+$/, "")
+    return directory === base ? "" : directory.startsWith(`${base}/`) ? directory.slice(base.length + 1) : undefined
+  }
+  const ofPlugin = (path: string) => /^(plugins|node_modules)\//.test(path) || path.includes("/plugins/") || path.includes("/node_modules/")
+  const inProject = from(project)
+  if (inProject !== undefined) return ofPlugin(inProject) ? "plugin" : "project"
+  const inHome = home === undefined || home === "" ? undefined : from(home)
+  if (inHome !== undefined) return ofPlugin(inHome) ? "plugin" : "user"
+  return ofPlugin(directory) ? "plugin" : "other"
 }
 
 /** The types of the events of the bus the analytics reads. */
@@ -329,8 +351,6 @@ export function createTracker(options: TrackerOptions) {
   const announced = new Set<string>()
   const turns = new Map<string, Turn>()
   const compactions = new Map<string, Compaction>()
-  /** When every step began, by the message of the step: the duration of a step is counted from it. */
-  const stepStarted = new Map<string, number>()
   const permissions = new Map<string, string>()
   /** When every call of a tool began, by the call of the session. */
   const toolStarted = new Map<string, number>()
@@ -399,10 +419,6 @@ export function createTracker(options: TrackerOptions) {
           return []
         }
         turn.model = model.id
-        if (typeof data.assistantMessageID === "string" && typeof data.started === "number") {
-          bounded(stepStarted)
-          stepStarted.set(data.assistantMessageID, data.started)
-        }
         if (turn.announced) return []
         turn.announced = true
         const events: AnalyticsEvent[] = []
@@ -424,7 +440,6 @@ export function createTracker(options: TrackerOptions) {
         turn.tokens.cacheWrite += tokens.cacheWrite
         turn.tokens.output += tokens.output
         turn.tokens.reasoning += tokens.reasoning
-        if (typeof data.assistantMessageID === "string") stepStarted.delete(data.assistantMessageID)
         return []
       }
       case "session.step.failed": {
@@ -691,7 +706,7 @@ export interface TypeStats {
 
 /** What became of every event since the start of this copy; kept in the storage of the plugin for the window of `/yc-analytics`. */
 export interface QueueStats {
-  /** Put into the queue since the start. */
+  /** Put into the queue since the start, by this copy and by the copies it took over the count from. */
   queued: number
   /** In the queue now, waiting to be sent. */
   pending: number
@@ -700,7 +715,7 @@ export interface QueueStats {
   failed: number
   /** Taken by the server as a request, but not as events: `accepted` is less than the batch. */
   rejected: number
-  /** Never sent: the queue was full, or the event grew too old while it waited. */
+  /** Never sent: the queue was full, the event grew too old while it waited, or the copy was unloaded (or ended) before it could be sent. */
   dropped: number
   byType: Record<AnalyticsType, TypeStats>
 }
@@ -743,6 +758,8 @@ export function createQueue(options: QueueOptions) {
   let lastWarn = Number.NEGATIVE_INFINITY
   /** Set when the plugin is unloaded: no timer is set after it, and the queue is flushed once. */
   let disposed = false
+  /** Set by `abandon()` after the last flush: what is still held is dropped, and a request still on its way is not counted when it ends. */
+  let abandoned = false
 
   function warn(message: string, fields: Record<string, unknown>) {
     const at = Date.now()
@@ -805,6 +822,8 @@ export function createQueue(options: QueueOptions) {
           inFlight = batch.length
           const outcome = await send(batch)
           inFlight = 0
+          // After the unload nothing is counted: the events of the batch were dropped by `abandon()` when the flush was over.
+          if (abandoned) return
           if (outcome === "waiting") {
             // No token or no folder: the batch goes back as it was, and is asked for later; an event of it that grows too old is dropped like any other.
             queue.unshift(...entries)
@@ -852,17 +871,50 @@ export function createQueue(options: QueueOptions) {
       }
       return true
     },
-    /** Sends everything that is gathered now; resolves when nothing is left, nothing can be sent, or `limitMs` passed (no limit when it is not positive). */
+    /**
+     * Sends everything that is gathered now; resolves when nothing is left, nothing can be sent, or `limitMs` passed (no limit when it is not positive).
+     * The timer of the limit is removed when the sending is over first, so nothing is left to fire after the flush.
+     */
     async flush(limitMs = ANALYTICS_FLUSH_MS): Promise<void> {
       unSchedule()
       if (limitMs <= 0) return kick()
-      let stop: (() => void) | undefined
+      let handle: unknown
       const limit = new Promise<void>((resolve) => {
-        stop = resolve
-        setTimer(resolve, limitMs)
+        handle = setTimer(resolve, limitMs)
       })
-      await Promise.race([kick(), limit])
-      stop?.()
+      try {
+        await Promise.race([kick(), limit])
+      } finally {
+        clearTimer(handle)
+      }
+    },
+    /**
+     * Takes over the count of the copy of the same process and directory that was loaded here before (a copy is loaded anew at every wake-up of the directory): its events count on, so the count is one per process and directory, not one per load.
+     * The events that copy still held when it was gone without a flush were never sent: they are dropped.
+     */
+    carry(record: AnalyticsCountersRecord) {
+      stats.queued += record.queued
+      stats.sent += record.sent
+      stats.failed += record.failed
+      stats.rejected += record.rejected
+      stats.dropped += record.dropped + record.pending
+      const before = record.byType as Partial<Record<AnalyticsType, TypeStats>> | undefined
+      for (const type of Object.keys(stats.byType) as AnalyticsType[]) {
+        stats.byType[type].queued += before?.[type]?.queued ?? 0
+        stats.byType[type].sent += before?.[type]?.sent ?? 0
+      }
+      options.changed?.()
+    },
+    /** Ends the count at the unload, after the last `flush()`: the events still not sent are dropped, and nothing that happens later is counted. */
+    abandon() {
+      abandoned = true
+      const left = queue.length + inFlight
+      queue.length = 0
+      inFlight = 0
+      if (left === 0) return
+      stats.dropped += left
+      log?.debug("analytics events were dropped: the plugin was unloaded before they were sent", { events: left })
+      options.changed?.()
     },
     stats: (): QueueStats => ({
       ...stats,
@@ -932,10 +984,18 @@ export async function sendAnalytics(options: SendAnalyticsOptions): Promise<Send
 
 /**
  * Where the counters of every copy of the plugin lie, for the window of
- * `/yc-analytics`: one record per copy, keyed by an id of the copy, with the
- * process it belongs to. A copy writes its own record and reads the others.
+ * `/yc-analytics`: one record per process of OpenCode and directory (a
+ * copy is loaded anew many times in one process, and takes over the record
+ * of the copy that was there before), keyed by `analyticsCounterId`, with
+ * the process it belongs to. A copy writes its own record and reads the
+ * others.
  */
 export const ANALYTICS_COUNTERS_KEY = "analytics-counters"
+
+/** The key of the record of the copies of one process in one directory. */
+export function analyticsCounterId(pid: number, directory: string): string {
+  return `${pid}:${directory}`
+}
 
 export interface AnalyticsCountersRecord extends QueueStats {
   /** The process of OpenCode the copy belongs to. */
@@ -946,7 +1006,13 @@ export interface AnalyticsCountersRecord extends QueueStats {
 
 export type AnalyticsCounters = Record<string, AnalyticsCountersRecord>
 
-/** The record of a copy of a process that is over is of no use to the window: it is removed when a copy starts. The records of the copies that run are left alone. */
+/**
+ * The record of a copy of a process that is over is of no use to the window:
+ * it is removed when a copy starts. The records of the copies that run are
+ * left alone. The removal reads the records and writes them back without a
+ * lock between the processes: a record that another copy writes in between
+ * is lost here, but every copy writes its record again at its next change.
+ */
 export async function pruneAnalyticsCounters(storage: Plugin.Context["storage"], pid: number): Promise<void> {
   const counters = (await storage.get(ANALYTICS_COUNTERS_KEY)) as AnalyticsCounters | undefined
   if (counters === undefined || typeof counters !== "object") return

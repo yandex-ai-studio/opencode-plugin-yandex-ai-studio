@@ -1,5 +1,19 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { ANALYTICS_BUS_TYPES, ANALYTICS_COUNTERS_KEY, ANALYTICS_PATH, analyticsClient, createQueue, createTracker, pruneAnalyticsCounters, sendAnalytics, type AnalyticsCounters, type AnalyticsEvent, type PluginError, type SendOutcome } from "./analytics.js"
+import {
+  ANALYTICS_BUS_TYPES,
+  ANALYTICS_COUNTERS_KEY,
+  ANALYTICS_PATH,
+  analyticsClient,
+  analyticsCounterId,
+  createQueue,
+  createTracker,
+  pruneAnalyticsCounters,
+  sendAnalytics,
+  type AnalyticsCounters,
+  type AnalyticsEvent,
+  type PluginError,
+  type SendOutcome,
+} from "./analytics.js"
 import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
@@ -329,8 +343,10 @@ export default Plugin.define({
           mcpServers = new Set(list.data.map((server) => server.name))
         })
         .catch((err: Error) => void log.debug("the servers of MCP are not listed; their tools are not told apart", { error: err.message }))
-    /** The id of this copy among the counters of the storage: one record per copy, with the process it belongs to. */
-    const counterId = `${process.pid}:${crypto.randomUUID()}`
+    /**
+     * The key of the record of this copy among the counters of the storage: one record per process and directory. The copy of a directory is loaded anew many times in one process (at every wake-up of the directory), and every load takes over the record left by the one before, so the records do not pile up.
+     */
+    const counterId = analyticsCounterId(process.pid, ctx.location.directory)
     /**
      * How the events are sent, set once the token manager exists (the queue is made before it). Without a token or a folder there is nothing to ask with: the batch waits.
      */
@@ -351,10 +367,25 @@ export default Plugin.define({
         }
       }))
     // The counters of what became of the events are kept in the memory of this copy (not read from the storage at every change) for one reason: they count
-    // the events of this copy alone, and nothing else reads them but the record they are written to after every change.
+    // the events of this copy (and of the copies of this directory it took the count over from) alone, and nothing else reads them but the record they are
+    // written to after every change.
     const queue = analyticsEndpoint === undefined ? undefined : createQueue({ send: (events) => (sendEvents === undefined ? Promise.resolve("waiting") : sendEvents(events)), log, changed: () => void saveCounters() })
-    // The first write is the removal of the records of the copies of processes that are over: the records of this copy come after it, so the removal does not take them.
-    let countersSaved: Promise<void> = queue === undefined ? Promise.resolve() : pruneAnalyticsCounters(ctx.storage, process.pid).catch(() => {})
+    // The first writes go one after another: the removal of the records of the processes that are over, then the taking over of the record the copy of this
+    // directory left before (the removal keeps it: its process is this one). The records of this copy come after them.
+    let countersSaved: Promise<void> = Promise.resolve()
+    if (queue !== undefined) {
+      countersSaved = pruneAnalyticsCounters(ctx.storage, process.pid)
+        .catch((err: Error) => void log.debug("the counters of the processes that are over were not removed", { error: err.message }))
+        .then(async () => {
+          try {
+            const counters = (await ctx.storage.get(ANALYTICS_COUNTERS_KEY)) as AnalyticsCounters | undefined
+            const before = counters?.[counterId]
+            if (before !== undefined && before.pid === process.pid) queue.carry(before)
+          } catch (err) {
+            log.debug("the counters of the copy that was loaded before are not read; the count starts anew", { error: (err as Error).message })
+          }
+        })
+    }
     const tracker =
       queue === undefined
         ? undefined
@@ -1018,7 +1049,8 @@ export default Plugin.define({
       sendEvents = async (events) => {
         const token = manager.held()
         if (!token || !folderId) return "waiting"
-        // A request that fails is reported by the queue, once a minute at most; the lines of the request itself stay at the DEBUG level.
+        // A request that fails is reported by the queue, once a minute at most; the lines of the request itself stay at the DEBUG level. The logger has only the two
+        // methods `request()` is allowed by its type (`RequestLog`): a line of another level cannot appear here without the type changing.
         const quiet = { debug: (message: string, fields?: Record<string, unknown>) => log.debug(message, fields), warn: (message: string, fields?: Record<string, unknown>) => log.debug(message, fields) }
         return sendAnalytics({ log: quiet, endpoint, events, token, folderId, userAgent })
       }
@@ -1568,7 +1600,7 @@ export default Plugin.define({
         event.decision = { retry: true, delay }
         return
       }
-      record({ step: "request", code: "http_401", httpStatus: event.error.status, fatal: false })
+      record({ step: "request", code: "http_401", httpStatus: 401, fatal: false })
       if (event.attempt >= 3) {
         log.warn("the request is not repeated: three attempts are over", { attempt: event.attempt })
         record({ step: "request", code: "attempts_exhausted", fatal: false })
@@ -1609,9 +1641,10 @@ export default Plugin.define({
       void (async () => {
         try {
           for await (const event of await ctx.event.subscribe({ types: [...ANALYTICS_BUS_TYPES], signal: analyticsSubscription.signal })) {
-            // The servers of MCP are read again at every step of this directory (`session.step.started` names the directory; `session.execution.started` does not): a server configured meanwhile is told apart.
-            if ((event.type === "session.step.started" || event.type === "session.created") && event.location?.directory === ctx.location.directory) void readMcpServers()
-            for (const made of tracker.ingest(event)) queue.push(made)
+            const made = tracker.ingest(event)
+            // The servers of MCP are read again at the beginning of every turn of this directory, which the tracker announces once (the event `session.execution.started` names no directory): a server configured meanwhile is told apart.
+            if (made.some((event) => event.event_type === "opencode.turn_started")) void readMcpServers()
+            for (const event of made) queue.push(event)
           }
         } catch (err) {
           // After the unload the subscription is ended by the plugin itself.
@@ -1830,7 +1863,9 @@ export default Plugin.define({
         // The events that are gathered are sent now; OpenCode gives the unload about three seconds, so the queue waits for two of them at most.
         queue.dispose()
         await queue.flush()
-        // The counters of what became of the events are saved after the sending; the process may end with the unload, so the save is waited for. The record of this copy stays: it is the count of a copy that is over, and it goes when the process is over (the next copy that starts removes the records of processes that are gone).
+        // What could not be sent in that time is dropped and counted so; the record of the copy is complete with it.
+        queue.abandon()
+        // The counters of what became of the events are saved after the sending; the process may end with the unload, so the save is waited for. The record stays in the storage: the next copy of this directory takes its count over, and the records of a process that is over are removed by the next copy that starts.
         await countersSaved
       }
       log.info("plugin unloaded")

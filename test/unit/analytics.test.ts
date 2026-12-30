@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import plugin from "../../src/index.js"
-import { ANALYTICS_BUS_TYPES, createQueue, createTracker, sendAnalytics, skillSourceOf, type AnalyticsEvent, type BusEvent, type ToolHookEvent } from "../../src/analytics.js"
+import { ANALYTICS_BUS_TYPES, ANALYTICS_EVENTS, analyticsCounterId, createQueue, createTracker, sendAnalytics, skillSourceOf, type AnalyticsEvent, type BusEvent, type ToolHookEvent } from "../../src/analytics.js"
 import { fakeContext, startPlugin, untilReloads } from "./helpers/fake-context.js"
 import { ENDPOINT, FOLDER, fixture, stubFetch, type FetchStub, type HttpCall, type Reply } from "./helpers/http.js"
 
@@ -73,12 +73,13 @@ describe("the tracker", () => {
       file_change_count: 0,
       mcp_tool_call_count: 0,
       skill_invocation_count: 0,
-      input_tokens: 15,
+      // The tokens as yc-codex counts them: the cached input (3 read, 2 written) is in `input_tokens`, the reasoning (1) is in `output_tokens`.
+      input_tokens: 20,
       cached_input_tokens: 3,
       cache_write_input_tokens: 2,
-      output_tokens: 6,
+      output_tokens: 7,
       reasoning_output_tokens: 1,
-      total_tokens: 22,
+      total_tokens: 27,
       duration_ms: 1_110,
       started_at: 999,
       completed_at: 1001,
@@ -152,6 +153,11 @@ describe("the tracker", () => {
     expect(skillSourceOf("/home/user/.cache/opencode/plugins/cache/x/skills/a", "/project", "/home/user")).toBe("plugin")
     expect(skillSourceOf("/opt/skills/a", "/project", "/home/user")).toBe("other")
     expect(skillSourceOf(undefined, "/project", "/home/user")).toBe("other")
+    // A plugin inside the project or inside the home is a plugin; a project or a home whose own path has `plugins` in it keeps its skills.
+    expect(skillSourceOf("/project/node_modules/some-plugin/skills/a", "/project", "/home/user")).toBe("plugin")
+    expect(skillSourceOf("/project/plugins/local/skills/a", "/project", "/home/user")).toBe("plugin")
+    expect(skillSourceOf("/home/user/plugins/.opencode/skills/a", "/home/user/plugins", "/home/user")).toBe("project")
+    expect(skillSourceOf("/home/user/plugins/.agents/skills/a", "/elsewhere", "/home/user/plugins")).toBe("user")
   })
 
   test("the turn of a session a subagent started is marked so", () => {
@@ -232,6 +238,47 @@ describe("the tracker", () => {
       "permission.asked",
       "permission.replied",
     ])
+  })
+
+  test("the fields of every event are the ones of the table: none besides them, and each of them is met", () => {
+    const t = tracker({ mcp: ["my-server"] })
+    const all: AnalyticsEvent[] = []
+    const step = (id: string) => void all.push(...t.ingest(bus("session.step.started", { sessionID: "ses_1", assistantMessageID: id, agent: "build", started: 1_000_000, model: { providerID: PROVIDER, id: MODEL } })))
+    step("msg_1")
+    all.push(...t.ingest(bus("session.step.ended", { sessionID: "ses_1", assistantMessageID: "msg_1", tokens: { input: 10, output: 4, reasoning: 1, cache: { read: 3, write: 2 } } })))
+    all.push(...t.ingest(bus("session.retry.scheduled", { sessionID: "ses_1", assistantMessageID: "msg_1", attempt: 2, error: { type: "rate_limit", status: 429, retryAfterMs: 1_500 } })))
+    all.push(...t.ingest(bus("session.compaction.started", { sessionID: "ses_1", reason: "auto" })))
+    all.push(...t.ingest(bus("session.compaction.ended", { sessionID: "ses_1", reason: "auto" })))
+    all.push(...t.ingest(bus("session.compaction.failed", { sessionID: "ses_1", reason: "manual", error: { type: "network", status: 502 } })))
+    all.push(...t.ingest(bus("permission.asked", { sessionID: "ses_1", id: "perm_1", action: "shell" })))
+    all.push(...t.ingest(bus("permission.replied", { sessionID: "ses_1", requestID: "perm_1", reply: "reject" })))
+    all.push(...call(t, "shell"), ...call(t, "edit"), ...call(t, "read"))
+    all.push(...call(t, "shell", { id: "call_failed", status: "error", error: { name: "ToolError", message: "the text of the error" } }))
+    all.push(...call(t, "edit", { id: "call_edit_failed", status: "error", error: { name: "ToolError", message: "the text of the error" } }))
+    all.push(...call(t, "read", { id: "call_read_failed", status: "error", error: { name: "ToolError", message: "the text of the error" } }))
+    all.push(...call(t, "skill", { input: { id: "probe" }, result: { metadata: { name: "probe", directory: "/project/.opencode/skills/probe" } } }))
+    all.push(...call(t, "my-server_search", { info: { options: { namespace: "my-server" } } }))
+    all.push(...call(t, "subagent", { result: { metadata: { sessionID: "ses_child", status: "running" } } }))
+    all.push(t.pluginError({ step: "quota", code: "failed", httpStatus: 500, fatal: false })!)
+    all.push(...t.ingest(bus("session.execution.succeeded", { sessionID: "ses_1" }, { directory: null })))
+    step("msg_2")
+    all.push(...t.ingest(bus("session.execution.interrupted", { sessionID: "ses_1", reason: "user" }, { directory: null })))
+    step("msg_3")
+    all.push(...t.ingest(bus("session.execution.failed", { sessionID: "ses_1", error: { type: "overloaded", status: 503 } }, { directory: null })))
+
+    const common = ["app_server_client", "runtime"]
+    /** The fields met in at least one event of the type. */
+    const met: Record<string, Set<string>> = {}
+    for (const event of all) {
+      const allowed = [...ANALYTICS_EVENTS[event.event_type].fields, ...common]
+      const keys = Object.keys(event.event_params)
+      // No field besides those of the table and the common ones: a field the document does not tell of is not sent.
+      expect(keys.filter((key) => !allowed.includes(key))).toEqual([])
+      for (const key of keys) (met[event.event_type] ??= new Set()).add(key)
+    }
+    expect(Object.keys(met).sort()).toEqual(Object.keys(ANALYTICS_EVENTS).sort())
+    // Every field of the table is sent by some event: a field of the table that nothing sends is a mistake of the table or of the tracker.
+    for (const [type, table] of Object.entries(ANALYTICS_EVENTS)) expect([...met[type]].sort(), type).toEqual([...table.fields, ...common].sort())
   })
 })
 
@@ -389,12 +436,71 @@ describe("the queue", () => {
     finish()
     await settled()
     expect(queue.stats()).toMatchObject({ pending: 0, sent: 1 })
+    // The timer of the limit leaves with the flush, whether it fired or the sending was over first: nothing is left to fire.
+    expect(timers.delays()).toEqual([])
+    queue.push(event(3))
+    const quick = queue.flush(1_000)
+    expect(timers.delays()).toEqual([1_000])
+    await quick
+    expect(timers.delays()).toEqual([])
+    expect(queue.stats()).toMatchObject({ sent: 2 })
     // After the unload no timer is set: what comes later is sent by flush alone or lost.
     queue.dispose()
     queue.push(event(2))
     expect(timers.delays()).toEqual([])
     await queue.flush(0)
-    expect(queue.stats()).toMatchObject({ sent: 2 })
+    expect(queue.stats()).toMatchObject({ sent: 3 })
+  })
+
+  test("the count taken over from the copy that was loaded before goes on; the events it was gone with are dropped", async () => {
+    const before = queueWith()
+    before.queue.push(event(1))
+    await before.queue.flush(0)
+    expect(before.queue.stats()).toMatchObject({ queued: 1, pending: 0, sent: 1 })
+    // The copy is loaded anew in the same process and directory: it takes over the record of the one before.
+    const next = queueWith()
+    next.queue.carry({ ...before.queue.stats(), pid: process.pid, at: 0 })
+    expect(next.queue.stats()).toMatchObject({ queued: 1, pending: 0, sent: 1, dropped: 0 })
+    next.queue.push(event(2))
+    await next.queue.flush(0)
+    expect(next.queue.stats()).toMatchObject({ queued: 2, pending: 0, sent: 2 })
+    expect(next.queue.stats().byType["opencode.turn_event"]).toEqual({ queued: 2, sent: 2 })
+    // A copy that was gone with events still held: they were never sent, and count as dropped.
+    const gone = queueWith()
+    gone.queue.carry({ ...next.queue.stats(), queued: 5, pending: 2, sent: 3, pid: process.pid, at: 0 })
+    expect(gone.queue.stats()).toMatchObject({ queued: 5, pending: 0, sent: 3, dropped: 2 })
+  })
+
+  test("at the end what is not sent is dropped, and a request that ends after it is not counted", async () => {
+    let hang = true
+    let finish: () => void = () => {}
+    const timers = manualTimers()
+    const queue = createQueue({
+      send: () => (hang ? new Promise((resolve) => (finish = () => resolve("sent"))) : Promise.resolve("sent")),
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+    })
+    queue.push(event(1))
+    queue.push(event(2))
+    const flushed = queue.flush(1_000)
+    await settled()
+    timers.fire()
+    await flushed
+    expect(queue.stats().pending).toBe(2)
+    // The unload is over: the two events are dropped, and the record says so.
+    queue.abandon()
+    expect(queue.stats()).toMatchObject({ pending: 0, sent: 0, dropped: 2, queued: 2 })
+    hang = false
+    finish()
+    await settled()
+    // The request ends well after the copy was gone: its events were dropped by then and are not counted twice.
+    expect(queue.stats()).toMatchObject({ pending: 0, sent: 0, dropped: 2 })
+    // Nothing is dropped when everything was sent.
+    const clean = queueWith()
+    clean.queue.push(event(1))
+    await clean.queue.flush(0)
+    clean.queue.abandon()
+    expect(clean.queue.stats()).toMatchObject({ sent: 1, dropped: 0 })
   })
 })
 
@@ -510,10 +616,55 @@ describe("the plugin with the analytics", () => {
     // Nothing of the content of the work and of the directory is in the request.
     expect(body).not.toContain("secret-command")
     expect(body).not.toContain(context.directory)
-    // The counters are kept in the storage of the plugin, next to those of the other copies.
+    // The counters are kept in the storage of the plugin, next to those of the other copies: one record per process and directory.
     const counters = (await context.storage.get("analytics-counters")) as Record<string, { sent: number; dropped: number; pid: number }>
+    expect(Object.keys(counters)).toEqual([analyticsCounterId(process.pid, context.directory)])
     expect(Object.values(counters)).toEqual([expect.objectContaining({ sent: 4, dropped: 0, pid: process.pid })])
   })
+
+  test("the copy loaded anew takes over the count of the one before: one record for a process and a directory, however many loads", async () => {
+    const context = fakeContext(
+      { baseURL: `${ENDPOINT}/`, folderId: FOLDER, yandexCloudEndpoint: null },
+      { [STORAGE_KEY]: { token: "t0ken-stored", expiresAt: Date.now() + 11 * 3_600_000, account: { folderId: FOLDER, subscription: { id: "sub" } } } },
+    )
+    const records = async () => {
+      const counters = (await context.storage.get("analytics-counters")) as Record<string, { queued: number; sent: number; dropped: number }>
+      return Object.values(counters)
+    }
+    // The directory wakes up, the plugin is saved: the copy is loaded anew, on the same storage.
+    let cleanup = await startPlugin(plugin, context)
+    await untilReloads(context)
+    await turn(context, "ses_1")
+    await cleanup()
+    expect(await records()).toEqual([expect.objectContaining({ queued: 4, sent: 4, dropped: 0 })])
+    cleanup = await startPlugin(plugin, context)
+    // The second copy is subscribed to the bus, which it does after the queue and the token manager are made; the hooks of the tools follow at once.
+    const subscriptionsOfAnalytics = () => context.subscriptions.filter((types) => types.includes("session.step.started")).length
+    for (let i = 0; i < 1_000 && subscriptionsOfAnalytics() < 2; i++) await settled()
+    expect(subscriptionsOfAnalytics()).toBe(2)
+    await settled()
+    await turn(context, "ses_2")
+    await cleanup()
+    // One record, with the count of both copies: the record of the first copy is not left behind.
+    expect(await records()).toEqual([expect.objectContaining({ queued: 8, sent: 8, dropped: 0 })])
+  })
+
+  test("what could not be sent by the end of the unload is counted as dropped", async () => {
+    // The handle of the analytics does not answer in time. The stub of `beforeEach` is put away first: a stub made over a stub would be restored to that stub, not to the network guard.
+    http.restore()
+    http = stubFetch(async (call) => {
+      const path = call.url.slice(ENDPOINT.length)
+      if (path === "/codex/analytics-events/events") return new Promise<Reply>(() => {})
+      if (path === "/models-codex") return { body: fixture("models-codex.json") }
+      if (path === "/api/codex/usage") return { body: fixture("usage.json") }
+      return { status: 404, body: "unexpected" }
+    })
+    const { context, cleanup } = await started()
+    await turn(context, "ses_1")
+    await cleanup()
+    const counters = (await context.storage.get("analytics-counters")) as Record<string, { queued: number; sent: number; dropped: number; pending: number }>
+    expect(Object.values(counters)).toEqual([expect.objectContaining({ queued: 4, sent: 0, dropped: 4, pending: 0 })])
+  }, 10_000)
 
   test("a turn of a session of another directory is not sent by this copy", async () => {
     const { context, cleanup } = await started()

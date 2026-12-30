@@ -51,8 +51,8 @@
 - `model`, `model_slug` — идентификатор модели, как она записана в OpenCode (например, `gpt://<folder>/model/latest`);
 - `sampling_request_count` — сколько запросов к модели сделал ход (шаг — один запрос);
 - счётчики инструментов — по одному на вызов: `shell_command_count`, `file_change_count`, `mcp_tool_call_count`; `skill_invocation_count` — вызовы навыков; `total_tool_call_count` — все вызовы инструментов, включая навыки;
-- токены — сумма за ход; `cached_input_tokens` и `cache_write_input_tokens` — части `input_tokens`;
-- время: `*_at` и `created_at` — unix-секунды, `*_at_ms` — unix-миллисекунды, `*_ms` — длительность в миллисекундах;
+- токены — сумма за ход, посчитанная так же, как их считает yc-codex: `cached_input_tokens` и `cache_write_input_tokens` — части `input_tokens`; `reasoning_output_tokens` — часть `output_tokens`; `total_tokens` — сумма `input_tokens` и `output_tokens`;
+- время: `*_at` и `created_at` — unix-секунды, `*_at_ms` — unix-миллисекунды, `*_ms` — длительность в миллисекундах; `created_at` — момент, когда плагин впервые увидел ход этой сессии (не время её создания, которое плагину не известно);
 - `subagent` — ход или сессия принадлежат сабагенту (сессия, которую запустил инструмент `subagent`); для `tool_call` — что вызывался именно запуск сабагента;
 - `skill_source` — откуда навык: `project` (из каталога проекта), `user` (из домашнего каталога пользователя), `plugin` (из плагина), `other`; определяется по расположению файла навыка, сам путь не отправляется;
 - `final_approval_outcome` — чем ответил пользователь на запрос разрешения: `once`, `always` или `reject`;
