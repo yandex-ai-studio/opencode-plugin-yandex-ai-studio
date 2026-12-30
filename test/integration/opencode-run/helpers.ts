@@ -181,8 +181,8 @@ export function sandbox(setup: { login?: "auto" | "page"; package?: string } = {
   const browserLog = join(dir, "browser.log")
   let options: Record<string, unknown> = {}
   let config: Record<string, unknown> = {}
-  // Where `opencode plugin add` writes the package it installed: the global configuration of OpenCode.
-  const globalConfig = join(dir, "config", "opencode", "opencode.json")
+  // Where `opencode plugin add` writes the package it installed: the global configuration of OpenCode (seen live on 2.5.1).
+  const globalConfig = join(dir, "config", "opencode.json")
   const context = {
     dir,
     signIn,

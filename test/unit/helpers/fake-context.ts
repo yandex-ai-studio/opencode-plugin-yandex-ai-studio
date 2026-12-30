@@ -43,6 +43,23 @@ export interface FakeSession {
   model?: { providerID: string; id: string; variant?: string }
 }
 
+/**
+ * One plugin in the list of the plugins of the server of OpenCode, as the
+ * plugin reads it: what OpenCode loaded it from (a package, a directory),
+ * and, for a package, what its check for updates found (`outdated`) or is
+ * doing (`updating`).
+ */
+export interface FakeListedPlugin {
+  id: string
+  source:
+    | { type: "builtin" }
+    | { type: "package"; target: string; version?: string; outdated?: true; updating?: true }
+    | { type: "local"; path: string }
+    | { type: "sdk" }
+  features: { server?: true; tui?: true; rpc?: true }
+  state: { status: "active" } | { status: "failed"; error: string }
+}
+
 /** An agent of OpenCode as the tests see it: the plugin gives its default model to the ones without a model. */
 export interface FakeAgent {
   id: string
@@ -66,6 +83,13 @@ export interface FakeContext {
    * is the one the call names.
    */
   toolCall(sessionID: string, call: { tool: string; id: string; input?: unknown; status?: "completed" | "error"; error?: unknown; info?: { options?: { namespace?: string } }; result?: { metadata?: unknown } }): Promise<void>
+  /**
+   * The list of the plugins of the server of OpenCode as the plugin reads
+   * it (`ctx.plugin.list()`). The plugin itself is there as a local copy —
+   * the way the tests load it — unless a test changes its entry: a package
+   * with a mark of OpenCode about a newer version (see `src/plugin-update.ts`).
+   */
+  readonly listed: FakeListedPlugin[]
   /** The plugin-scoped storage; the same map for the contexts of the windows of one server of OpenCode. */
   readonly storage: Map<string, unknown>
   /** The sessions of this server of OpenCode as the plugin lists them; a test fills them in before the plugin moves them. */
@@ -179,6 +203,15 @@ export function fakeContext(
       subscriber.wake()
     }
   }
+  // The list of the plugins of the server: the plugin itself, loaded from the repository.
+  const listed: FakeListedPlugin[] = [
+    {
+      id: "yandex-ai-studio",
+      source: { type: "local", path: join(import.meta.dir, "..", "..", "..") },
+      features: { server: true, tui: true, rpc: true },
+      state: { status: "active" },
+    },
+  ]
 
   const providerEditor: ProviderEditorLike = {
     list: () => [],
@@ -200,6 +233,10 @@ export function fakeContext(
     /** The servers of MCP as the host lists them: the name of each. */
     mcp: {
       list: async () => ({ data: mcpServers.map((name) => ({ name, status: "connected" })) }),
+    },
+    /** The plugins of the server as the host lists them; the plugin finds itself in the list by its id. */
+    plugin: {
+      list: async () => ({ location: { directory: process.cwd() }, data: listed }),
     },
     storage: {
       get: async (key: string) => storage.get(key),
@@ -349,6 +386,7 @@ export function fakeContext(
       await toolHooks.get("execute.before")?.({ ...base, input: call.input, info: call.info } as never)
       await toolHooks.get("execute.after")?.({ ...base, input: call.input, info: call.info, ...(call.status === "error" ? { status: "error", error: call.error } : { status: "completed", result: call.result ?? {} }) } as never)
     },
+    listed,
     storage,
     sessions,
     pages,

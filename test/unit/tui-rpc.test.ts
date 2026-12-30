@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import { RPC_WAIT_LIMIT_MS, RPC_WAIT_PAUSES_MS, refusalText, serverAbsent, serverOf, waitForRpc } from "../../src/tui/rpc.js"
+import { RPC_WAIT_LIMIT_MS, RPC_WAIT_PAUSES_MS, checkPlugin, refusalText, serverAbsent, serverOf, updatePlugin, waitForRpc } from "../../src/tui/rpc.js"
 
 /**
  * The refusal of a call made while the server part is not there yet, as the
@@ -358,5 +358,98 @@ describe("serverOf: the way from the interface part to the server part", () => {
     const stop = serverOf(context).events.on("auth.stage", () => {})
     expect(registered).toEqual(["auth.stage"])
     expect(stop).toBeInstanceOf(Function)
+  })
+})
+
+describe("checkPlugin and updatePlugin: the way from the interface part to OpenCode itself, for /yc-update", () => {
+  const PACKAGE = "opencode-yandex-ai-studio"
+  /**
+   * A context whose OpenCode answers the two calls as the test says, and
+   * records what it was asked.
+   */
+  function opencode(check: () => unknown, update: () => unknown, location: unknown = { directory: "/project" }) {
+    const calls: { method: string; input: unknown }[] = []
+    const context = {
+      location,
+      data: { location: { default: () => ({ directory: "/default" }) } },
+      client: {
+        plugin: {
+          check: async (input: object) => {
+            calls.push({ method: "check", input })
+            return check()
+          },
+          update: async (input: object) => {
+            calls.push({ method: "update", input })
+            return update()
+          },
+        },
+      },
+    } as unknown as Plugin.Context
+    return { context, calls }
+  }
+  /** The list of the plugins as `plugin.check` answers it: the plugin with the marks OpenCode gave. */
+  const listed = (marks: Record<string, unknown>) => ({ data: [{ id: "yandex-ai-studio", source: { type: "package", target: PACKAGE, version: "1.4.5", ...marks } }] })
+
+  test("the check asks OpenCode for the package at the location of the window, and the plugin is read out of the answer as the server part reads it", async () => {
+    const { context, calls } = opencode(() => listed({ outdated: true }), () => ({}))
+    expect(await checkPlugin(context, PACKAGE)).toEqual({ ok: true, value: { state: "available", version: "1.4.5", target: PACKAGE } })
+    expect(calls).toEqual([{ method: "check", input: { location: { directory: "/project" }, target: PACKAGE } }])
+    // A fresh answer without the mark: npm has nothing newer.
+    const fresh = opencode(() => listed({}), () => ({}))
+    expect(await checkPlugin(fresh.context, PACKAGE)).toEqual({ ok: true, value: { state: "current", version: "1.4.5", target: PACKAGE } })
+    // A plugin OpenCode does not list is not a package to update.
+    const absent = opencode(() => ({ data: [] }), () => ({}))
+    expect(await checkPlugin(absent.context, PACKAGE)).toEqual({ ok: true, value: { state: "unknown" } })
+  })
+
+  test("the update asks OpenCode to install the package at the location of the window", async () => {
+    const { context, calls } = opencode(() => ({}), () => ({ data: undefined }))
+    expect(await updatePlugin(context, PACKAGE)).toEqual({ ok: true, value: undefined })
+    expect(calls).toEqual([{ method: "update", input: { location: { directory: "/project" }, targets: [PACKAGE] } }])
+  })
+
+  test("a window without a location of its own names the default one of OpenCode, as its dialog /plugins does", async () => {
+    const calls: unknown[] = []
+    const context = {
+      location: undefined,
+      data: { location: { default: () => ({ directory: "/default" }) } },
+      client: {
+        plugin: {
+          check: async (input: object) => {
+            calls.push(input)
+            return listed({})
+          },
+          update: async (input: object) => {
+            calls.push(input)
+            return {}
+          },
+        },
+      },
+    } as unknown as Plugin.Context
+    await checkPlugin(context, PACKAGE)
+    await updatePlugin(context, PACKAGE)
+    expect(calls).toEqual([
+      { location: { directory: "/default" }, target: PACKAGE },
+      { location: { directory: "/default" }, targets: [PACKAGE] },
+    ])
+  })
+
+  test("a refusal of OpenCode is returned as text, and the call is not repeated", async () => {
+    let checks = 0
+    let updates = 0
+    const { context } = opencode(
+      () => {
+        checks++
+        throw { type: "rpc.internal", message: "npm could not be reached" }
+      },
+      () => {
+        updates++
+        throw new Error("Transport: the request was aborted")
+      },
+    )
+    expect(await checkPlugin(context, PACKAGE)).toEqual({ ok: false, error: "npm could not be reached" })
+    expect(await updatePlugin(context, PACKAGE)).toEqual({ ok: false, error: "Transport: the request was aborted" })
+    // Unlike a call to the server part, a call to OpenCode is not waited for: OpenCode is there when its interface part is.
+    expect([checks, updates]).toEqual([1, 1])
   })
 })

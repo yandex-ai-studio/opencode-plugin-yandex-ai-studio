@@ -158,6 +158,13 @@ export interface DebugReport {
    * puts the same words after `Could not get the usage data:`.
    */
   readonly usageError?: string
+  /** The plugin itself: its version and what OpenCode told about a newer one (see `PluginUpdate`). */
+  readonly plugin: {
+    /** The version of this copy of the plugin, from its `package.json`. */
+    readonly version: string
+    /** What OpenCode told about a newer version; the same as in the answer of `status`. */
+    readonly update: PluginUpdate
+  }
   /** The log of the plugin: where its messages go and from what level. */
   readonly log: {
     /** The file the messages are written to. */
@@ -168,6 +175,36 @@ export interface DebugReport {
     readonly failures?: number
   }
 }
+
+/**
+ * What the plugin tells about a newer version of itself. OpenCode checks
+ * the packages of the plugins by itself and marks the plugin in its list
+ * of the plugins (see `src/plugin-update.ts`); the plugin reads the mark
+ * and names the state here, the same in the answer of `status` (for the
+ * hint on the home screen and the command `/yc-update`) and in the report
+ * of `debug`.
+ *
+ * - `available`: the registry has a newer version than the one running;
+ *   `/yc-update` installs it;
+ * - `updating`: OpenCode is installing a newer version now (asked from its
+ *   dialog `/plugins`, or by a package that follows `@latest`);
+ * - `current`: the plugin is a package, and OpenCode reports nothing newer
+ *   (it may not have asked the registry yet, or could not reach it);
+ * - `local`: the plugin runs from a directory, so there is no package to
+ *   update;
+ * - `disabled`: the option `updateCheck` is off;
+ * - `unknown`: OpenCode does not list the plugin at all, or lists it
+ *   neither as a package nor as a directory.
+ *
+ * `version` is the version OpenCode installed, `target` the package it was
+ * installed as; both are absent unless the plugin is a package (`path` —
+ * the directory, for a local copy).
+ */
+export type PluginUpdate =
+  | { readonly state: "available" | "updating" | "current"; readonly version?: string; readonly target: string }
+  | { readonly state: "local"; readonly path: string }
+  | { readonly state: "disabled" }
+  | { readonly state: "unknown" }
 
 /** What the API says about the quota of the subscription. */
 export interface UsageSnapshot {
@@ -318,6 +355,18 @@ const REPORT_PROPERTIES = {
 const REPORT_REQUIRED = ["text", "variant"]
 const REPORT_OUTPUT = { type: "object", properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false } as const
 
+/** The answer about a newer version of the plugin (see `PluginUpdate`): in the answer of `status` and in the report of `debug`. */
+const PLUGIN_UPDATE_PROPERTIES = {
+  state: { type: "string", enum: ["available", "updating", "current", "local", "disabled", "unknown"] },
+  /** The version OpenCode installed: absent unless the plugin is a package, or when OpenCode did not tell it. */
+  version: { type: "string" },
+  /** The package OpenCode installed the plugin from: absent unless the plugin is a package. */
+  target: { type: "string" },
+  /** The directory the plugin runs from: absent unless it is a local copy. */
+  path: { type: "string" },
+}
+const PLUGIN_UPDATE_OUTPUT = { type: "object", properties: PLUGIN_UPDATE_PROPERTIES, required: ["state"], additionalProperties: false } as const
+
 /**
  * The answer of a method that opens a page in the browser: a report when the
  * page could not be opened, and nothing (`null`) when the browser is opening.
@@ -413,8 +462,10 @@ export const YandexAuth = Rpc.define({
           expiresAt: { type: "number" },
           /** The id the plugin registered its provider under (the option `providerID` or its default). */
           providerID: { type: "string" },
+          /** What the plugin knows about a newer version of itself (see `PluginUpdate`): for the hint on the home screen and the command `/yc-update`. */
+          plugin: PLUGIN_UPDATE_OUTPUT,
         },
-        required: ["state", "providerID"],
+        required: ["state", "providerID", "plugin"],
         additionalProperties: false,
       },
     },
@@ -654,6 +705,18 @@ export const YandexAuth = Rpc.define({
           },
           /** Why there is no quota, when the plugin knows; absent otherwise. */
           usageError: { type: "string" },
+          /** The plugin itself: its version and what OpenCode told about a newer one. */
+          plugin: {
+            type: "object",
+            properties: {
+              /** The version of this copy of the plugin, from its `package.json`. */
+              version: { type: "string" },
+              /** What OpenCode told about a newer version; the same as in the answer of `status`. */
+              update: PLUGIN_UPDATE_OUTPUT,
+            },
+            required: ["version", "update"],
+            additionalProperties: false,
+          },
           /** The log of the plugin: the file its messages go to and the lowest level that is written. */
           log: {
             type: "object",
@@ -667,7 +730,7 @@ export const YandexAuth = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["options", "subscription", "token", "models", "usage", "log"],
+        required: ["options", "subscription", "token", "models", "usage", "plugin", "log"],
         additionalProperties: false,
       },
     },
@@ -783,6 +846,17 @@ export const YandexAuth = Rpc.define({
      * for the state anew.
      */
     "yandex-auth.changed": {
+      schema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    /**
+     * What the plugin knows about a newer version of itself changed (see
+     * `PluginUpdate`): OpenCode finished its check and found a newer version,
+     * or began installing one. The event carries nothing: every interface
+     * part asks for the state anew (`status`), as after `yandex-auth.changed`.
+     * Nothing is told when there is nothing to do — the state itself is what
+     * the interface part shows, a toast would only repeat it.
+     */
+    "update.changed": {
       schema: { type: "object", properties: {}, additionalProperties: false },
     },
   },

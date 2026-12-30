@@ -36,7 +36,7 @@ describe("YandexAuth contract", () => {
   test("id and names", () => {
     expect(YandexAuth.id).toBe("yandex-ai-studio")
     expect(METHODS).toEqual(["status", "stage", "close", "signIn", "signOut", "openSubscriptions", "choose", "folders", "chooseFolder", "usage", "refreshUsage", "debug", "analytics"])
-    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed"])
+    expect(EVENTS).toEqual(["usage.updated", "usage.report", "auth.stage", "auth.succeeded", "auth.failed", "yandex-auth.changed", "update.changed"])
   })
 
   test("every event and method takes no unexpected fields", () => {
@@ -93,17 +93,36 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(method("status").input as Schema, {})).toEqual([])
     expect(validateSchema(method("status").input as Schema, { verbose: true })).not.toEqual([])
     const status = method("status").output as Schema
+    const local = { state: "local", path: "/repo" }
     expect(validateSchema(status, { state: "missing" })).not.toEqual([])
     // The id of the provider is part of the answer: the interface part cannot read the options.
-    expect(validateSchema(status, { state: "missing", providerID: "yandex-ai-studio" })).toEqual([])
-    expect(validateSchema(status, { state: "valid", expiresAt: 1, providerID: "my-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "missing", providerID: "yandex-ai-studio", plugin: local })).toEqual([])
+    expect(validateSchema(status, { state: "valid", expiresAt: 1, providerID: "my-studio", plugin: local })).toEqual([])
     // The state is for the indicator alone: the window of the sign-in follows the stage, not the state.
-    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", timeoutMs: 1 })).not.toEqual([])
-    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", method: "oauth" })).not.toEqual([])
-    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio" })).toEqual([])
+    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", timeoutMs: 1, plugin: local })).not.toEqual([])
+    expect(validateSchema(status, { state: "interactive", providerID: "yandex-ai-studio", method: "oauth", plugin: local })).not.toEqual([])
+    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio", plugin: local })).toEqual([])
     // The states without a sign-in are part of the contract.
-    for (const state of ["interactive", "signed-out", "failed"]) expect(validateSchema(status, { state, providerID: "yandex-ai-studio" })).toEqual([])
-    expect(validateSchema(status, { state: "ready", providerID: "yandex-ai-studio" })).not.toEqual([])
+    for (const state of ["interactive", "signed-out", "failed"])
+      expect(validateSchema(status, { state, providerID: "yandex-ai-studio", plugin: local })).toEqual([])
+    expect(validateSchema(status, { state: "ready", providerID: "yandex-ai-studio", plugin: local })).not.toEqual([])
+    // What the plugin knows about a newer version of itself goes with every answer (see `PluginUpdate`).
+    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio" })).not.toEqual([])
+    for (const plugin of [
+      { state: "available", version: "0.1.0", target: "opencode-yandex-ai-studio" },
+      { state: "available", target: "opencode-yandex-ai-studio" },
+      { state: "updating", version: "0.1.0", target: "opencode-yandex-ai-studio" },
+      { state: "current", version: "0.1.0", target: "opencode-yandex-ai-studio" },
+      { state: "local", path: "/repo" },
+      { state: "disabled" },
+      { state: "unknown" },
+    ]) {
+      expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio", plugin })).toEqual([])
+    }
+    // The contract is a plain schema: it names the states and the fields, and which field belongs to which state is
+    // left to the type (`PluginUpdate`). A state that is not of the contract, and a field that is not of it, are refused.
+    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio", plugin: { state: "package" } })).not.toEqual([])
+    expect(validateSchema(status, { state: "valid", providerID: "yandex-ai-studio", plugin: { state: "current", package: "x" } })).not.toEqual([])
     // The methods `stage` and `close` answer the stage of the window of the sign-in (see the tests of the stage below).
     expect(method("stage").output).toEqual(method("close").output)
     expect(validateSchema(method("stage").output as Schema, { stage: "closed" })).toEqual([])
@@ -159,9 +178,24 @@ describe("YandexAuth contract", () => {
       token: { state: "missing", refreshing: false, browserSignIns: 0 },
       models: { total: 0, configured: 0, remote: 0, fromSavedList: false },
       usage: null,
+      plugin: { version: "0.1.0", update: { state: "local", path: "/repo" } },
       log: { file: "/log/opencode-yandex-ai-studio.log", level: "INFO" },
     }
     expect(validateSchema(debug, report)).toEqual([])
+    // The plugin itself: the version of this copy, and what OpenCode told about a newer one — the same shape as in `status`.
+    const { plugin, ...withoutPlugin } = report
+    expect(validateSchema(debug, withoutPlugin)).not.toEqual([])
+    for (const update of [
+      { state: "available", version: "0.1.0", target: "opencode-yandex-ai-studio" },
+      { state: "updating", target: "opencode-yandex-ai-studio" },
+      { state: "current", version: "0.1.0", target: "opencode-yandex-ai-studio" },
+      { state: "disabled" },
+      { state: "unknown" },
+    ]) {
+      expect(validateSchema(debug, { ...report, plugin: { version: "0.1.0", update } })).toEqual([])
+    }
+    expect(validateSchema(debug, { ...report, plugin: { version: "0.1.0" } })).not.toEqual([])
+    expect(validateSchema(debug, { ...report, plugin: { update: plugin.update } })).not.toEqual([])
     // The log: the file and the level are named, the count of the lost lines only when there are some.
     expect(validateSchema(debug, { ...report, log: { ...report.log, failures: 0 } })).toEqual([])
     expect(validateSchema(debug, { ...report, log: { file: "/log/opencode-yandex-ai-studio.log" } })).not.toEqual([])

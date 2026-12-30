@@ -20,14 +20,14 @@ describe("the commands of the plugin", () => {
   })
 
   test("the sign-in and the sign-out are commands; the names keep their prefix `yc-`", () => {
-    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage", "yc-analytics", "yc-switch-folder"])
+    expect(names()).toEqual(["yc-auth", "yc-signout", "yc-debug", "yc-usage", "yc-analytics", "yc-switch-folder", "yc-update"])
   })
 
   test("the sign-in says that it goes through the browser", () => {
     expect(pluginCommands()[0]!.description).toBe("Sign in to Yandex AI Studio again (the browser)")
   })
 
-  test("a window belongs to the interface part, an action to the server part", () => {
+  test("a window belongs to the interface part, an action to the server part, and the update to the interface part alone", () => {
     expect(pluginCommands().map((command) => [command.name, command.run])).toEqual([
       ["yc-auth", { kind: "action", method: "signIn" }],
       ["yc-signout", { kind: "action", method: "signOut" }],
@@ -35,6 +35,8 @@ describe("the commands of the plugin", () => {
       ["yc-usage", { kind: "window", window: "usage" }],
       ["yc-analytics", { kind: "window", window: "analytics" }],
       ["yc-switch-folder", { kind: "window", window: "folder" }],
+      // The server part cannot update itself: the interface part asks OpenCode, the way the dialog `/plugins` does.
+      ["yc-update", { kind: "update" }],
     ])
   })
 })

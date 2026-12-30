@@ -6,6 +6,7 @@ import {
   type AnalyticsReport,
   type DebugReport,
   type FolderChoice,
+  type PluginUpdate,
   type SignInStage,
   type UsageRefresh,
 } from "../rpc.js"
@@ -277,6 +278,33 @@ export const NO_SIGN_IN: Record<NoSignIn, { readonly indicator: string; readonly
 export type Feedback = "success" | "warning" | "error"
 
 /**
+ * The hint on the home screen when npm has a newer version of the plugin
+ * (the state `available` of `PluginUpdate`): the version is the one
+ * running, as OpenCode installed it. A click on the line does what it says.
+ */
+export function updateHint(update: { readonly version?: string }): string {
+  return `Yandex AI Studio plugin${update.version !== undefined ? ` ${update.version}` : ""} has an update. Run /yc-update`
+}
+
+/** What the row `Update` of the `Plugin` section says in every state of `PluginUpdate`. */
+const UPDATE_STATE: Record<PluginUpdate["state"], { readonly text: string; readonly feedback?: Feedback }> = {
+  available: { text: "a newer version is in npm: run /yc-update", feedback: "warning" },
+  updating: { text: "OpenCode is installing a newer version now" },
+  current: { text: "none reported by OpenCode" },
+  local: { text: "none: the plugin runs from a directory, not from a package" },
+  disabled: { text: "not looked for: the option updateCheck is off" },
+  unknown: { text: "unknown: OpenCode does not list the plugin as a package or a directory", feedback: "warning" },
+}
+
+/** How the plugin was loaded, for the `Plugin` section: the package OpenCode installed, or the directory. */
+const pluginSourceLines = (update: PluginUpdate): WindowLine[] => {
+  if (update.state === "available" || update.state === "updating" || update.state === "current")
+    return [row("Package", update.version !== undefined ? `${update.target} ${update.version}` : update.target)]
+  if (update.state === "local") return [row("Directory", update.path)]
+  return []
+}
+
+/**
  * Feedback of the footer: error from the warning threshold in either window,
  * success otherwise. The colour is the theme's own (see `renderStatus` in
  * `index.tsx`), so the indicator follows the theme the user has chosen.
@@ -518,6 +546,11 @@ export function debugLines(report: DebugReport, now = Date.now(), visibility?: V
     ...(models.defaultModel !== undefined ? [row("Default model", models.defaultModel)] : []),
     // Whether the indicators are shown follows the model that is selected, so the decision stands with the models.
     ...(visibility !== undefined ? [row("Indicators", indicatorsText(visibility))] : []),
+    // The plugin itself: the version of this copy, how it was loaded, and what OpenCode told about a newer version.
+    heading("Plugin"),
+    row("Version", report.plugin.version),
+    ...pluginSourceLines(report.plugin.update),
+    row("Update", UPDATE_STATE[report.plugin.update.state].text, UPDATE_STATE[report.plugin.update.state].feedback),
     // The messages of the plugin are in this file: it is the first place to look when something is off.
     heading("Log"),
     row("File", report.log.file),
