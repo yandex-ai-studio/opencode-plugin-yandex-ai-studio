@@ -601,15 +601,18 @@ async function turn(context: ReturnType<typeof fakeContext>, sessionID: string, 
 describe("the plugin with the analytics", () => {
   let http: FetchStub
   const analytics: HttpCall[] = []
+  /** Whether the fake AI Studio refuses the catalog of the models in this test. */
+  let catalogAway = false
   beforeEach(() => {
     analytics.length = 0
+    catalogAway = false
     http = stubFetch(async (call) => {
       const path = call.url.slice(ENDPOINT.length)
       if (path === "/codex/analytics-events/events") {
         analytics.push(call)
         return { body: { accepted: (JSON.parse(call.body ?? "{}") as { events?: unknown[] }).events?.length ?? 0 } }
       }
-      if (path === "/models-codex") return { body: fixture("models-codex.json") }
+      if (path === "/models-codex") return catalogAway ? { status: 500, body: "the catalog is away" } : { body: fixture("models-codex.json") }
       if (path === "/api/codex/usage") return { body: fixture("usage.json") }
       return { status: 404, body: "unexpected" }
     })
@@ -705,7 +708,8 @@ describe("the plugin with the analytics", () => {
 
   test("an error of the plugin becomes an event of the analytics", async () => {
     // The catalog of the models does not answer: the round of the plugin fails, and the failure is told.
-    const { context, cleanup } = await started({ codexModelsEndpoint: `${ENDPOINT}/models-broken` })
+    catalogAway = true
+    const { context, cleanup } = await started()
     await cleanup()
     const sent = (JSON.parse(analytics[0]?.body ?? "{}") as { events?: { event_type: string }[] }).events ?? []
     expect(sent.map((event) => event.event_type)).toContain("opencode.plugin_error")

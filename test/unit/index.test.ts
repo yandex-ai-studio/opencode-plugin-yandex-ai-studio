@@ -472,7 +472,7 @@ describe("setup()", () => {
     overrides["/subscriptions"] = () => ({ status: 500, body: "boom" })
     // The catalog is switched off: the start of the plugin does not wait for the round that waits for the subscriptions.
     const server = signInServer()
-    const context = await start({ baseURL: BASE, codexModelsEndpoint: null, ...server.options })
+    const context = await start({ baseURL: BASE, modelsCatalog: false, ...server.options })
     // The first request failed: the window of the sign-in opens with the reason, and nothing is saved yet.
     const stages = () => context.emitted.filter((e) => e.name === "auth.stage").map((e) => (e.payload as { stage: string }).stage)
     await until("the request asked again", () => studioCalls().filter((c) => c.url.endsWith("/subscriptions")).length >= 2)
@@ -495,7 +495,7 @@ describe("setup()", () => {
 
   test("a disabled listing leaves only the configured models and no requests are made", async () => {
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null, usageEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, modelsCatalog: false, quota: false },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
@@ -792,7 +792,7 @@ describe("the window of the sign-in left open by a sign-in that is over", () => 
       { stage: "account" },
       { stage: "retry", reason: "The subscriptions did not answer" },
     ]) {
-      const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(stage))
+      const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false }, windowOf(stage))
       // The method `stage` waits for the end of the check, so no window is opened for a sign-in that is over.
       expect(await context.handlers.stage(undefined as never)).toEqual({ stage: "closed", cancelled: true })
       expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "closed" })
@@ -807,7 +807,7 @@ describe("the window of the sign-in left open by a sign-in that is over", () => 
 
   test("the window with the reason of a failure is not touched: it stays until the user closes it", async () => {
     const failed = { stage: "error", reason: "Yandex AI Studio: the browser could not be opened.", timedOut: false }
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(failed))
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false }, windowOf(failed))
     expect(await context.handlers.stage(undefined as never)).toEqual(failed)
     expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "error" })
     expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([])
@@ -820,7 +820,7 @@ describe("the window of the sign-in left open by a sign-in that is over", () => 
     writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }))
     try {
       const waiting = { stage: "retry", reason: "The subscriptions did not answer" }
-      const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, windowOf(waiting))
+      const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false }, windowOf(waiting))
       expect(await context.handlers.stage(undefined as never)).toEqual(waiting)
       expect(context.storage.get("sign-in-window")).toMatchObject({ stage: "retry" })
       expect(context.emitted.filter((e) => e.name === "auth.stage")).toEqual([])
@@ -833,7 +833,7 @@ describe("the window of the sign-in left open by a sign-in that is over", () => 
 describe("/yc-auth", () => {
   test.skipIf(!POSIX)("asks for the browser sign-in again when the account gives no refresh token, and reports the new expiry", async () => {
     const server = signInServer({ account: "without-refresh@example.com" })
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false, ...server.options })
     await signedInAndSettled(context)
     const first = savedToken(context)
 
@@ -850,7 +850,7 @@ describe("/yc-auth", () => {
 
   test.skipIf(!POSIX)("with a refresh token the token is replaced without the browser, and the report is the same", async () => {
     const server = signInServer()
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false, ...server.options })
     await signedInAndSettled(context)
     const first = savedToken(context)
 
@@ -884,7 +884,7 @@ describe("/yc-auth", () => {
     const lock = join(temp, `opencode-yandex-ai-studio-${process.getuid!()}.refresh.lock`)
     try {
       const context = await start(
-        { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, interactiveTimeoutMs: 2_000, ...server.options },
+        { baseURL: BASE, folderId: FOLDER, quota: false, interactiveTimeoutMs: 2_000, ...server.options },
         { [STORAGE_KEY]: storedState() },
       )
       await settle(context)
@@ -918,7 +918,7 @@ describe("/yc-auth", () => {
 describe("the signIn and signOut methods", () => {
   test.skipIf(!POSIX)("signIn does what /yc-auth does and answers with the report of the command; the report is not sent as an event", async () => {
     const server = signInServer()
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: storedState() })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false, ...server.options }, { [STORAGE_KEY]: storedState() })
     await settle(context)
 
     const answer = (await context.handlers.signIn(undefined as never)) as Report
@@ -994,7 +994,7 @@ describe("the openSubscriptions method", () => {
     const server = signInServer()
     // The record of the sign-in names the account: the folder and the subscription it comes from.
     const account = { folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } }
-    const context = await start({ baseURL: BASE, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: { ...storedState(), account } })
+    const context = await start({ baseURL: BASE, quota: false, ...server.options }, { [STORAGE_KEY]: { ...storedState(), account } })
     await settle(context)
     const askedBefore = addressesAsked().length
 
@@ -1008,7 +1008,7 @@ describe("the openSubscriptions method", () => {
 
   test.skipIf(!POSIX)("when the folder comes from the option folderId, the list of the subscriptions is opened", async () => {
     const server = signInServer()
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false, ...server.options })
     await settle(context)
     const askedBefore = addressesAsked().length
 
@@ -1019,7 +1019,7 @@ describe("the openSubscriptions method", () => {
   test.skipIf(!POSIX)("when no browser can be opened, the report says so and names the page", async () => {
     const server = signInServer({}, "none")
     // The record of the sign-in names no account: the plugin looks for it in the subscriptions, and finds the one of the fixture.
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null, ...server.options }, { [STORAGE_KEY]: storedState() })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false, ...server.options }, { [STORAGE_KEY]: storedState() })
     await settle(context)
 
     const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report
@@ -1498,7 +1498,7 @@ describe("the refreshUsage method", () => {
   async function refreshed(answer: Reply): Promise<UsageRefresh> {
     overrides["/api/codex/usage"] = () => answer
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, modelsCatalog: false },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
@@ -1542,12 +1542,12 @@ describe("the refreshUsage method", () => {
 
   test("says why there is no snapshot, and the command lives in the interface part only", async () => {
     const context = await start(
-      { baseURL: BASE, folderId: FOLDER, usageEndpoint: null, codexModelsEndpoint: null },
+      { baseURL: BASE, folderId: FOLDER, quota: false, modelsCatalog: false },
       { [STORAGE_KEY]: storedState() },
     )
     await settle(context)
     const result = (await context.handlers.refreshUsage(undefined as never)) as UsageRefresh
-    expect(result).toEqual({ usage: null, error: "Could not get the usage data: the usage endpoint is switched off" })
+    expect(result).toEqual({ usage: null, error: "Could not get the usage data: the quota is switched off: the option quota of the plugin is false" })
     expect(context.contractViolations).toEqual([])
     // The window of /yc-usage is drawn by the interface part; outside it the command has nothing to show.
     expect(context.commands.has("yc-usage")).toBe(false)
@@ -1770,7 +1770,7 @@ describe("the debug method", () => {
   })
 
   test("the commands /yc-auth and /yc-signout are registered by the server", async () => {
-    const context = await start({ baseURL: BASE, folderId: FOLDER, usageEndpoint: null }, { [STORAGE_KEY]: storedState() })
+    const context = await start({ baseURL: BASE, folderId: FOLDER, quota: false }, { [STORAGE_KEY]: storedState() })
     await settle(context)
     expect(context.commands.get("yc-signout")).toBeDefined()
     expect(context.commands.get("yc-auth")).toBeDefined()
@@ -2328,8 +2328,8 @@ describe("the debug method", () => {
     const context = await start({
       baseURL: BASE,
       folderId: FOLDER,
-      usageEndpoint: null,
-      codexModelsEndpoint: null,
+      quota: false,
+      modelsCatalog: false,
     })
     await until("the failed attempt", () => context.emitted.some((e) => e.name === "auth.failed"))
     const report = (await context.handlers.debug(undefined as never)) as DebugReport
@@ -2345,26 +2345,26 @@ describe("the debug method", () => {
       error: expect.stringContaining("The browser could not be opened"),
     })
     expect(report.token).not.toHaveProperty("preview")
-    // The endpoints were switched off, and that is how the options say it.
-    expect(report.options).toMatchObject({ usageEndpoint: null, codexModelsEndpoint: null })
+    // The catalog and the quota are switched off, and that is how the options say it.
+    expect(report.options).toMatchObject({ quota: false, modelsCatalog: false })
     expect(report.subscription).toEqual({ folder: { id: FOLDER, source: "option" } })
     expect(report.usage).toBeNull()
-    // The quota is missing because the endpoint is switched off, and the report says so.
-    expect(report.usageError).toBe("the usage endpoint is switched off")
+    // The quota is missing because it is switched off, and the report says so.
+    expect(report.usageError).toBe("the quota is switched off: the option quota of the plugin is false")
   })
 
   test("names why there is no quota, when the plugin knows it", async () => {
     const debugOf = async (context: FakeContext) => (await context.handlers.debug(undefined as never)) as DebugReport
 
     // There is no token to ask with.
-    const signedOut = await start({ baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null })
+    const signedOut = await start({ baseURL: BASE, folderId: FOLDER, modelsCatalog: false })
     await until("the failed attempt", () => signedOut.emitted.some((e) => e.name === "auth.failed"))
     expect(await debugOf(signedOut)).toMatchObject({ usage: null, usageError: "there is no token to ask with; sign in with the /yc-auth command" })
     expect(signedOut.contractViolations).toEqual([])
 
     // The request failed: its message, the same that the window of `/yc-usage` reads after the words of its own.
     overrides["/api/codex/usage"] = () => ({ status: 500, body: "boom" })
-    const failed = await start({ baseURL: BASE, folderId: FOLDER, codexModelsEndpoint: null }, { [STORAGE_KEY]: storedState() })
+    const failed = await start({ baseURL: BASE, folderId: FOLDER, modelsCatalog: false }, { [STORAGE_KEY]: storedState() })
     await settle(failed)
     const report = await debugOf(failed)
     expect(report.usage).toBeNull()
@@ -2492,7 +2492,7 @@ describe("retry hook", () => {
   })
 
   test("the 429 wait falls back to a minute without a snapshot and is capped", async () => {
-    const { fire } = await withHook({ usageEndpoint: null })
+    const { fire } = await withHook({ quota: false })
     expect(await fire(error429)).toEqual({ retry: true, delay: 65_000 })
   })
 

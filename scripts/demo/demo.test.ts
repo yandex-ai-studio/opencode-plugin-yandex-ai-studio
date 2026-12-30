@@ -75,7 +75,7 @@ const DEBUG_LINES: [Mode, RegExp[]][] = [
     "old-config",
     [
       /Ignored\s+options this version does not read:/,
-      ...["modelPrefixes", "modelsEndpoint", "authMethod", "profile", "ycBin"].map((name) => new RegExp(`\\b${name}\\b`)),
+      ...["modelPrefixes", "modelsEndpoint", "usageEndpoint", "authMethod", "profile", "ycBin"].map((name) => new RegExp(`\\b${name}\\b`)),
     ],
   ],
   // The plugin installed as a package: the version OpenCode installed, and the newer version its check found.
