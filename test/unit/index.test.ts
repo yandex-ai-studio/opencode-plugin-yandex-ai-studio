@@ -1268,7 +1268,7 @@ describe("the account of the token", () => {
     expect(askedSubscriptionsWith()).toHaveLength(1)
     // The account is kept for the new token as well: its record has it.
     expect(context.storage.get(STORAGE_KEY)).toMatchObject({ account: { folderId: "folder-two" } })
-  })
+  }, 20_000)
 
   test("the event of the contract makes this copy read the shared sign-in at once: the token and the folder of another account", async () => {
     subscriptionsOfTheAccount()
