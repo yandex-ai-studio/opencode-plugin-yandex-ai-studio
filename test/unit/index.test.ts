@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../../src/index.js"
-import { logFile } from "../../src/log.js"
+import { logFile, whenWritten } from "../../src/log.js"
 import { PLUGIN_VERSION } from "../../src/user-agent.js"
 import { redact } from "../../src/token.js"
 import { dpopKeyFile } from "../../src/token-oauth.js"
@@ -178,6 +178,12 @@ afterEach(async () => {
   // A test that moved the clock may have failed before putting the real time back.
   jest.useRealTimers()
   for (const cleanup of cleanups) await cleanup()
+  // The lines the copies asked for while unloading — `plugin unloaded` among them — are written in the background
+  // (the unload does not wait for the file: OpenCode gives it about three seconds). They are waited for here, before
+  // the next test removes the file: a line written later lands in the file of the next test, and a test that counts
+  // its own lines counts it too (seen in CI on Windows, where the file is slower: the first read of the update
+  // state by the copy of the test before came into the next test's file as a second `local`).
+  await whenWritten()
   await sleep(0)
   http.restore()
   for (const name of Object.keys(process.env)) if (name.startsWith("FAKE_BROWSER")) delete process.env[name]
