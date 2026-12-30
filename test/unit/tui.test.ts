@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import tui from "../../src/tui/index.js"
 import { DEFAULT_PROVIDER_ID, QUOTA_WARN_PERCENT, type AnalyticsReport, type DebugReport } from "../../src/rpc.js"
+import { SETTLE } from "../../src/tui/folder.js"
 import { authSucceededMessage, authWaitingMessage, limitReachedMessage, NO_SIGN_IN } from "../../src/tui/text.js"
 import { fakeTuiContext, startInterfacePart, type FakeTuiContext } from "./helpers/fake-tui-context.js"
 
@@ -1616,6 +1617,18 @@ describe("the interface part of the plugin", () => {
         }
         return { asked, report, answers }
       }
+      /** The lists of the interface as OpenCode gives them after the switch: the models of the provider in the folder, and the agents on them. */
+      const listsOf = (folder: string) => ({
+        models: [
+          { providerID: "yandex-ai-studio", id: `gpt://${folder}/glm-5.4/latest`, name: "GLM 5.4" },
+          { providerID: "opencode", id: "opencode/deepseek-v4.1", name: "DeepSeek" },
+        ],
+        agents: [{ id: "build", mode: "primary", hidden: false, model: { providerID: "yandex-ai-studio", id: `gpt://${folder}/glm-5.4/latest` } }],
+      })
+      /** Waits for the report of the switch, which comes when the window closes. */
+      const untilReported = async () => {
+        for (let i = 0; i < 500 && fake.toasts.length === 0; i++) await Bun.sleep(20)
+      }
 
       test("offers the folders with the one the plugin works with marked; the ids come first and the names follow from Yandex Cloud", async () => {
         const { report, asked, answers } = server()
@@ -1668,18 +1681,76 @@ describe("the interface part of the plugin", () => {
         expect(text).toMatch(/\n\s*Folder B\s+Cloud B\s*\n/)
       })
 
-      test("the arrow keys move and enter switches to the folder under the cursor: the report is shown and the window closes", async () => {
+      test("the arrow keys move and enter switches to the folder under the cursor: the report is shown when the lists of the interface name the folder, and the window closes", async () => {
         const { asked, report, answers } = server()
         await restart(answers, { drawDialogs: true, rows: 16 })
         await fake.runCommand("yandex-ai-studio.switch-folder")
         for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        // The lists of the interface show the folder switched to, as they do when the interface has caught up with the server part.
+        fake.screen.models(listsOf("folder-b").models)
+        fake.screen.agents(listsOf("folder-b").agents)
 
         // The first ask brings the ids and the second the names; the cursor is on the first folder.
         expect(await fake.press("down")).toBe(true)
         expect(await fake.press("enter")).toBe(true)
         expect(asked.filter(([method]) => method === "chooseFolder")).toEqual([["chooseFolder", { folderId: "folder-b" }]])
+        await untilReported()
         expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
+        // The lists of the interface were asked for anew before they were read.
+        expect(fake.syncs.slice(0, 2)).toEqual(["model", "agent"])
         // The switch is made: the window closes itself, and that is not told to the server part as a closing by the user.
+        expect(fake.dialogOpen()).toBe(false)
+      })
+
+      test("the window waits for the lists of the interface to name the new folder: while they still name the folder before, the report is not shown", async () => {
+        const { asked, report, answers } = server()
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        // The interface has not caught up with the server part yet: its lists still name the folder before.
+        fake.screen.models(listsOf("folder-a").models)
+        fake.screen.agents(listsOf("folder-a").agents)
+        // From the second round of asks on, the interface has caught up, as the host does after the events of the server.
+        let asks = 0
+        fake.screen.onSync(() => {
+          if (++asks < 4) return
+          fake.screen.models(listsOf("folder-b").models)
+          fake.screen.agents(listsOf("folder-b").agents)
+        })
+
+        // The cursor is on the first folder; the second one is chosen with the arrow key.
+        expect(await fake.press("down")).toBe(true)
+        expect(await fake.press("enter")).toBe(true)
+        // Enter once more while the switch is being made does not ask for the switch again.
+        expect(await fake.press("enter")).toBe(true)
+        expect(asked.filter(([method]) => method === "chooseFolder")).toEqual([["chooseFolder", { folderId: "folder-b" }]])
+        await untilReported()
+        expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
+        // The lists were read again and again until they were right.
+        expect(fake.syncs.length).toBeGreaterThanOrEqual(4)
+        expect(fake.dialogOpen()).toBe(false)
+      })
+
+      test("when the lists of the interface do not name the new folder in time, the window closes with the report all the same: the switch is made", async () => {
+        const { report, answers } = server()
+        await restart(answers, { drawDialogs: true, rows: 16 })
+        await fake.runCommand("yandex-ai-studio.switch-folder")
+        for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
+        fake.screen.models(listsOf("folder-a").models)
+        fake.screen.agents(listsOf("folder-a").agents)
+        const limit = SETTLE.limitMs
+        SETTLE.limitMs = 200
+        try {
+          expect(await fake.press("down")).toBe(true)
+          await fake.press("enter")
+          // The server part answered at once, but the report waits for the limit of the wait.
+          await Bun.sleep(50)
+          expect(fake.toasts).toEqual([])
+          await untilReported()
+        } finally {
+          SETTLE.limitMs = limit
+        }
+        expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
         expect(fake.dialogOpen()).toBe(false)
       })
 
@@ -1689,9 +1760,12 @@ describe("the interface part of the plugin", () => {
         await fake.runCommand("yandex-ai-studio.switch-folder")
         for (let i = 0; i < 200 && !fake.commands.some((command) => command.bind === "enter"); i++) await Bun.sleep(20)
         await Bun.sleep(50)
+        fake.screen.models(listsOf("folder-b").models)
+        fake.screen.agents(listsOf("folder-b").agents)
         // The cursor is on the first folder; the second one is clicked on the line of its ids, not of its name.
         await fake.dialogClick("folder-b")
         expect(asked.filter(([method]) => method === "chooseFolder")).toEqual([["chooseFolder", { folderId: "folder-b" }]])
+        await untilReported()
         expect(fake.toasts).toEqual([{ title: TITLE, message: report.text, variant: "success", duration: 10_000 }])
         expect(fake.dialogOpen()).toBe(false)
       })

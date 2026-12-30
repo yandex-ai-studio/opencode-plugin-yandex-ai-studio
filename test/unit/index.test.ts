@@ -2164,6 +2164,43 @@ describe("the debug method", () => {
         expect(await context.handlers.chooseFolder({ folderId: "folder-b" } as never)).toEqual({ text: "Yandex AI Studio works with the folder folder-b already.", variant: "info" })
       })
 
+      test("the switch answers when the round of the new folder is over: its models are offered, the sessions are moved and the agents have the model of new sessions", async () => {
+        twoFolders()
+        const glm = (folder: string) => `gpt://${folder}/glm-5.4/latest`
+        // The newest session is the user's, on GLM: after the switch the model of new sessions follows it.
+        const context = await start({ baseURL: BASE }, { [STORAGE_KEY]: storedState() }, [
+          { id: "ses-glm", model: { providerID: "yandex-ai-studio", id: glm(FOLDER) } },
+        ])
+        await settle(context)
+        // The listing of the models of the new folder comes when the test lets it: until then the provider offers none.
+        let answer!: () => void
+        let asked = false
+        overrides["/models-codex"] = () => {
+          asked = true
+          return new Promise((resolve) => {
+            answer = () => resolve({ body: fixture("models-codex.json") })
+          })
+        }
+        let answered = false
+        const switching = context.handlers.chooseFolder({ folderId: "folder-b" } as never).then((report) => {
+          answered = true
+          return report
+        })
+        await until("the models of the new folder were asked for", () => asked)
+        await flush()
+        // The round is not over: a session started now would begin on a model the provider does not offer, so the
+        // window that asked is still waiting.
+        expect(answered).toBe(false)
+        answer()
+        expect(await switching).toEqual({ text: "Yandex AI Studio now works with the folder folder-b (cloud-b).", variant: "success" })
+        // The answer comes with the round done, with nothing left to wait for.
+        expect(lastProvider(context).models.map((m) => String(m.id))).toContain(glm("folder-b"))
+        expect(context.modelSwitches).toEqual([{ sessionID: "ses-glm", model: { providerID: "yandex-ai-studio", id: glm("folder-b") } }])
+        expect(agentModels(context)[0]).toBe(glm("folder-b"))
+        expect((await context.handlers.debug(undefined as never) as DebugReport).models.defaultModel).toBe(glm("folder-b"))
+        expect(context.contractViolations).toEqual([])
+      })
+
       test("a folder the account has not, a subscriptions request that failed, or a missing sign-in is said, and nothing changes", async () => {
         const context = await signedInWithTwo()
         expect(await context.handlers.chooseFolder({ folderId: "folder-x" } as never)).toEqual({

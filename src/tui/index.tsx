@@ -605,14 +605,16 @@ export default Plugin.define({
      * in this window of OpenCode; the choice changes the account in every
      * window (the server part keeps it with the token). The window has no
      * state of its own to keep: closed by the user, it changes nothing, and
-     * a switch that is made closes it — after the answer came, so the
-     * closing is not the user's doing and is not told to the server part.
+     * a switch that is made closes it — after the answer came and the lists
+     * of the interface show the new folder, so the closing is not the user's
+     * doing and is not told to the server part.
      */
     const openFolder = () => {
       context.ui.dialog.show(
         () => (
           <FolderDialog
             context={context}
+            providerID={providerID}
             load={(names, options) => server.call<FolderList>("folders", { names }, options)}
             switchTo={(folderId, options) => server.call<Report>("chooseFolder", { folderId }, options)}
             switched={(report) => {

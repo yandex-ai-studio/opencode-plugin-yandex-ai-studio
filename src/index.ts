@@ -1562,11 +1562,13 @@ export default Plugin.define({
      * account of the token. Nothing starts from the event `auth.succeeded`:
      * it is sent while the attempt still holds its lock, and a round started
      * then asks for a new token too early (see `force()` of the manager).
+     * The promise of the round is returned: a caller that reports the new
+     * account to the user waits for it (`switchFolderNow`), the others do not.
      */
     const followTheAccount = () => {
       forgetUsage()
       listed = undefined
-      void kickRefresh()
+      return kickRefresh()
     }
     /**
      * The first round. The manager knows the saved token from the start
@@ -1627,7 +1629,10 @@ export default Plugin.define({
           tokenTaken()
         }
         // The token is another one, or the same token with another folder: everything of its account is asked for anew.
-        if (elsewhere === "adopted" || elsewhere === "account") return followTheAccount()
+        if (elsewhere === "adopted" || elsewhere === "account") {
+          void followTheAccount()
+          return
+        }
         if (elsewhere === "signed-out") {
           // Nothing of the account that signed out in the other window is shown any more, and the provider
           // is given no token of it: `sync()` left the manager without one.
@@ -1866,7 +1871,7 @@ export default Plugin.define({
       }
       try {
         const state = await forced
-        followTheAccount()
+        void followTheAccount()
         await ctx.provider.reload()
         return {
           text: `Signed in to Yandex AI Studio: the token is valid until ${new Date(state.expiresAt).toLocaleString()}`,
@@ -2037,8 +2042,11 @@ export default Plugin.define({
         return { text: "Yandex AI Studio is signing in or refreshing its token in another window of OpenCode: try again in a moment.", variant: "warning" }
       }
       takeTheAccount()
-      followTheAccount()
-      await ctx.provider.reload()
+      // The round that starts now brings the models of the folder, moves the sessions to them and gives the agents
+      // the model of new sessions: the command answers when it is over. Answered before, it let a session start
+      // right after the report on a model the provider no longer offered — the listing of the new folder was not
+      // loaded yet — and the step failed before any request (seen on a loaded runner with OpenCode 2.7.0).
+      await followTheAccount()
       return { text: `Yandex AI Studio now works with the folder ${sub.folderId} (${sub.cloudId}).`, variant: "success" }
     }
 
