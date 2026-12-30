@@ -89,6 +89,12 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(folders, { folders: [], reason: "x", extra: 1 })).not.toEqual([])
     expect(validateSchema(folders, { reason: "x" })).not.toEqual([])
     expect(validateSchema(folders, { folders: [], reason: 7 })).not.toEqual([])
+    // The quota of a folder comes with the names: a reading (the shape of the event `usage.updated`) or `null` when it did not come.
+    const quota = { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false }
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", current: true, usage: quota }] })).toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", current: true, usage: null }] })).toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", current: true, usage: { primaryPercent: 29 } }] })).not.toEqual([])
+    expect(validateSchema(folders, { folders: [{ id: "b1g", cloudId: "yc.c", current: true, usage: "29%" }] })).not.toEqual([])
     // The switch answers a report, like the sign-in and the sign-out.
     expect(method("chooseFolder").output as Schema).toEqual(eventSchema("usage.report"))
     for (const name of ["choose", "chooseFolder"] as const) expect(validateSchema(method(name).input as Schema, {})).not.toEqual([])

@@ -191,6 +191,37 @@ describe("the list of folders", () => {
     ])
   })
 
+  test("the quota of a folder stands at the end of its first line, right-aligned, in the colour of the indicator; a folder without a quota leaves the column empty", () => {
+    const quota = (primaryPercent: number, secondaryPercent: number) => ({ planType: "enterprise", primaryPercent, secondaryPercent, limitReached: false })
+    const lines = folderLines([{ ...NAMED[0]!, usage: quota(9, 35) }, { ...NAMED[1]!, usage: quota(85, 40) }], 0)
+    // The column of the quotas is as wide as the longest one (`85%/40%`); the column of the clouds is padded up to it:
+    // it is as wide as the longest cloud id (10), then the gap of two columns.
+    const room = " ".repeat(3 + 2)
+    expect(lines.slice(0, 1)).toEqual([{ text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected", tail: { text: " 9%/35%", feedback: "success" } }])
+    expect(lines.slice(2, 3)).toEqual([{ text: `  ${row("Folder B", "Cloud B")}${room}`, tone: "base", tail: { text: "85%/40%", feedback: "error" } }])
+    // The lines of the ids do not change.
+    expect(lines[1]).toEqual({ text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" })
+    // A folder whose quota did not come has no quota in the column, and the column stays where it is.
+    const partial = folderLines([{ ...NAMED[0]!, usage: null }, { ...NAMED[1]!, usage: quota(29, 35) }], 0)
+    expect(partial[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected" })
+    expect(partial[2]?.tail).toEqual({ text: "29%/35%", feedback: "success" })
+    expect(partial[0]?.text.length).toBe(partial[2]?.text.length)
+    // Without any quota there is no column: the lines are as before.
+    expect(folderLines([{ ...NAMED[0]!, usage: null }], 0)[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" })
+  })
+
+  test("with the quotas, the words marking the current folder take their room in every row, so the quotas stand in one column", () => {
+    const quota = { planType: "enterprise", primaryPercent: 29, secondaryPercent: 35, limitReached: false }
+    const current = (folder: { id: string }) => folder.id === NAMED[1]!.id
+    const lines = folderLines([{ ...NAMED[0]!, usage: quota }, { ...NAMED[1]!, usage: quota }], 0, current)
+    // The words `  (current)` take eleven columns: in the row of a folder that is not the current one they are left free.
+    const room = " ".repeat(3 + 2)
+    const free = " ".repeat(3 + 11 + 2)
+    expect(lines[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}${free}`, tone: "selected", tail: { text: "29%/35%", feedback: "success" } })
+    expect(lines[2]).toEqual({ text: `  ${row("Folder B", "Cloud B")}${room}(current)  `, tone: "base", tail: { text: "29%/35%", feedback: "success" } })
+    expect(lines[0]?.text.length).toBe(lines[2]?.text.length)
+  })
+
   test("the window of /yc-switch-folder says what it is for and how to go on", () => {
     expect(FOLDER_WINDOW.title).toBe("Yandex AI Studio: switch folder")
     expect(FOLDER_WINDOW.lead).toContain("every window of OpenCode")

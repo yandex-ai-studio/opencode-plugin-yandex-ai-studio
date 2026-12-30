@@ -22,7 +22,7 @@ import { pluginCommands } from "./commands.js"
 import { createDefaultModel } from "./default-model.js"
 import { createLogger, type Logger } from "./log.js"
 import { fetchCodexModels, fetchCodexUsage, fetchSubscriptions, ApiHttpError, type CodexCatalogModel, type CodexUsage, type UserSubscription } from "./models.js"
-import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type PluginUpdate, type Report, type UsageRefresh, withoutEmpty, YandexAuth } from "./rpc.js"
+import { providerIdOf, subscriptionsUrl, type AnalyticsRecord, type AnalyticsReport, type ChoiceTaken, type FolderList, type PluginUpdate, type Report, type UsageRefresh, type UsageSnapshot, withoutEmpty, YandexAuth } from "./rpc.js"
 import { pluginUserAgent, PLUGIN_VERSION } from "./user-agent.js"
 import { listedAs, type ListedPlugin, PLUGIN_ID, updateOf } from "./plugin-update.js"
 import { nextStage, readSignInStage, sameSignInStage, waitedFor, withoutTime, type FolderChoice, type SignInStage, type SignInStep } from "./signin-stage.js"
@@ -1933,13 +1933,42 @@ export default Plugin.define({
       }
     }
     /**
+     * The quota of every folder of the account, for the window that offers
+     * the folders (the method `folders`): asked of AI Studio with the same
+     * token, the folder in the `x-folder-id` header, all the folders at
+     * once — at most `NAMES_TIMEOUT_MS` in total, the limit the window keeps
+     * for the names. A quota that did not come is `null`, and the window
+     * shows nothing for it; `request` writes the failure to the log. Nothing
+     * is asked when the endpoint of the quota is switched off.
+     */
+    const quotasOf = async (token: string, folders: readonly FolderChoice[]): Promise<readonly (UsageSnapshot | null)[]> => {
+      if (usageEndpoint === undefined) return folders.map(() => null)
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), NAMES_TIMEOUT_MS)
+      try {
+        return await Promise.all(
+          folders.map(async (folder) => {
+            try {
+              // The answer goes to the interface part whole: a field without a value is left out (see `withoutEmpty`).
+              return withoutEmpty(await fetchCodexUsage(usageEndpoint, token, { folderId: folder.id, log, userAgent, signal: controller.signal }))
+            } catch {
+              return null
+            }
+          }),
+        )
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    /**
      * The folders of the account of the token, for the window of
      * `/yc-switch-folder` (the method `folders`): one per folder, each with
      * whether it is the one the plugin works with now. With `names` the
-     * answer waits for the names from Yandex Cloud, at most a few seconds;
-     * without them it comes at once. The reason when there are no folders
-     * to offer: the option `folderId` names the folder, there is no token,
-     * or the subscriptions did not answer or gave no folder.
+     * answer waits for the names from Yandex Cloud and for the quota of
+     * every folder, at most a few seconds; without them it comes at once.
+     * The reason when there are no folders to offer: the option `folderId`
+     * names the folder, there is no token, or the subscriptions did not
+     * answer or gave no folder.
      */
     const offeredFolders = async (names: boolean): Promise<FolderList> => {
       if (o.folderId) return { folders: [], reason: "The option folderId names the folder Yandex AI Studio works with. Remove the option to choose a folder here." }
@@ -1951,8 +1980,11 @@ export default Plugin.define({
       if (folders.length === 0) return { folders: [], reason: `${NO_FOLDER}.` }
       const current = manager.account()?.folderId
       const offered = folders.map((s) => ({ id: s.folderId, cloudId: s.cloudId }))
-      const named = names ? await namesOf(token, offered) : offered
-      return { folders: named.map((folder) => withoutEmpty({ ...folder, current: folder.id === current })) }
+      // The names and the quotas are asked side by side: the window waits for both as long as for one.
+      const [named, quotas] = await Promise.all([names ? namesOf(token, offered) : offered, names ? quotasOf(token, offered) : undefined])
+      return {
+        folders: named.map((folder, i) => withoutEmpty({ ...folder, current: folder.id === current, ...(quotas ? { usage: quotas[i] ?? null } : {}) })),
+      }
     }
     /**
      * The action of `/yc-switch-folder` (the method `chooseFolder`): the

@@ -9,6 +9,7 @@ import {
   type PluginUpdate,
   type SignInStage,
   type UsageRefresh,
+  type UsageSnapshot,
 } from "../rpc.js"
 import type { SignInStageName } from "../signin-stage.js"
 import type { HiddenBecause, ShownBecause, Visibility } from "./visibility.js"
@@ -134,10 +135,15 @@ export const FOLDER_WINDOW = {
   close: "Close this window to go on.",
 } as const
 
-/** A line of the list of folders: the text and the colour of the theme it has. */
+/**
+ * A line of the list of folders: the text and the colour of the theme it
+ * has, and — on the first line of a folder — the quota of the folder at the
+ * end, in the colour of the indicator, when the quota came.
+ */
 export interface PickerLine {
   readonly text: string
   readonly tone: "base" | "muted" | "selected"
+  readonly tail?: { readonly text: string; readonly feedback: Feedback }
 }
 
 /** The mark of a row of the list (`❯ ` or two spaces) and the gap between the two columns: two columns each. */
@@ -166,7 +172,11 @@ export function shorten(text: string, max: number): string {
  * of its cloud, and under them their ids, in the same columns. A name that
  * did not come stands as its id, and the line of the ids is left out when
  * no name came at all. The folder under the cursor is marked with `❯`, and
- * the one the plugin works with now (`current`) is said so.
+ * the one the plugin works with now (`current`) is said so. The quota of a
+ * folder (`usage`, when it came) stands at the end of its first line, in a
+ * column of its own as soon as any folder has one, right-aligned, in the
+ * colour of the indicator (`footerFeedback`); a folder without a quota
+ * leaves the column empty.
  *
  * Every line is at most `width` columns, when the width is known: a line
  * that would be longer loses the middle of its names (`shorten`), the name
@@ -174,13 +184,19 @@ export function shorten(text: string, max: number): string {
  * ids are shortened the same way, which they meet only on a narrow terminal,
  * for they are short.
  */
-export function folderLines<Folder extends FolderChoice>(
+export function folderLines<Folder extends FolderChoice & { readonly usage?: UsageSnapshot | null }>(
   folders: readonly Folder[],
   cursor: number,
   current: (folder: Folder) => boolean = () => false,
   width?: number,
 ): readonly PickerLine[] {
   const named = folders.some((folder) => folder.name !== undefined || folder.cloudName !== undefined)
+  // The quotas of the folders: `null` for a folder whose quota did not come (or was not asked for).
+  const quotas = folders.map((folder) => folder.usage ?? null)
+  // The column of the quotas exists as soon as one folder has a quota; every row keeps room for it.
+  const quotaColumn = quotas.some((usage) => usage !== null)
+  const quotaWidth = Math.max(0, ...quotas.map((usage) => (usage === null ? 0 : quotaText(usage).length)))
+  const marked = folders.some(current)
   // The two cells of every row of a folder: the name of the folder and of its cloud, and under them their ids.
   const cells = folders.flatMap((folder) => [
     [folder.name ?? folder.id, folder.cloudName ?? folder.cloudId],
@@ -191,8 +207,8 @@ export function folderLines<Folder extends FolderChoice>(
   let left = longest(0)
   let right = longest(1)
   if (width !== undefined) {
-    // What the two columns may take together: the width less the mark, the gap and, when a folder is the current one, the words that say so.
-    const room = width - ROW_INSET - COLUMN_GAP - (folders.some(current) ? CURRENT.length : 0)
+    // What the two columns may take together: the width less the mark, the gap, the words that mark the current folder and the column of the quotas.
+    const room = width - ROW_INSET - COLUMN_GAP - (marked ? CURRENT.length : 0) - (quotaColumn ? COLUMN_GAP + quotaWidth : 0)
     if (left + right > room) {
       // The share of the clouds: less than half of the room.
       const share = Math.floor((room * 45) / 100)
@@ -205,13 +221,18 @@ export function folderLines<Folder extends FolderChoice>(
       }
     }
   }
-  const row = (name: string, cloud: string) => `${shorten(name, left).padEnd(left)}${" ".repeat(COLUMN_GAP)}${shorten(cloud, right)}`
+  const cloud = (name: string) => `${shorten(name, right)}${quotaColumn ? " ".repeat(right - shorten(name, right).length) : ""}`
+  const row = (name: string, nameOfCloud: string) => `${shorten(name, left).padEnd(left)}${" ".repeat(COLUMN_GAP)}${cloud(nameOfCloud)}`
   return folders.flatMap((folder, index) => {
     const selected = index === cursor
+    // The words marking the current folder take their room in every row when the quotas follow them.
+    const mark = current(folder) ? CURRENT : quotaColumn && marked ? " ".repeat(CURRENT.length) : ""
+    const usage = quotas[index]!
     const lines: PickerLine[] = [
       {
-        text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${current(folder) ? CURRENT : ""}`,
+        text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${mark}${quotaColumn ? " ".repeat(COLUMN_GAP) : ""}`,
         tone: selected ? "selected" : "base",
+        ...(usage !== null ? { tail: { text: quotaText(usage).padStart(quotaWidth), feedback: footerFeedback(usage) } } : {}),
       },
     ]
     if (named) lines.push({ text: `  ${row(folder.id, folder.cloudId)}`, tone: "muted" })
@@ -246,9 +267,12 @@ export function adviceLine(indicator: string, sentence: string): string {
   return `${" ".repeat(MESSAGE_INDENT)}${indicator} ${sentence}`
 }
 
+/** The quota of both windows — the short one and the weekly one — as the indicator and the list of the folders show it. */
+export const quotaText = (usage: UsagePercentages): string => `${usage.primaryPercent}%/${usage.secondaryPercent}%`
+
 /** Footer text: the usage of the short and of the weekly window. */
 export function footerText(usage: UsagePercentages): string {
-  return `YC[${usage.primaryPercent}%/${usage.secondaryPercent}%]`
+  return `YC[${quotaText(usage)}]`
 }
 
 /** The two states without a sign-in: the browser sign-in was not completed, or the attempt broke before the browser. */

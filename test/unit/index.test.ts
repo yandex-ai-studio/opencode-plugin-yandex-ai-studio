@@ -2035,16 +2035,48 @@ describe("the debug method", () => {
         })
         // No name was asked for: nothing went to Yandex Cloud.
         expect(http.calls.some((call) => call.url.startsWith(CLOUD))).toBe(false)
-        // The names come from Resource Manager, with the same order and the same mark.
+        // The names come from Resource Manager, with the same order and the same mark — and the quota of every folder
+        // with them: asked of AI Studio for each folder, with the folder in the header.
+        const quota = (primaryPercent: number) => ({
+          body: {
+            plan_type: "enterprise",
+            rate_limit: {
+              allowed: true,
+              limit_reached: false,
+              primary_window: { used_percent: primaryPercent, reset_after_seconds: 3_600 },
+              secondary_window: { used_percent: 35, reset_after_seconds: 7_000 },
+            },
+          },
+        })
+        overrides["/api/codex/usage"] = (call) => (call.headers["x-folder-id"] === "folder-a" ? quota(9) : quota(85))
+        const usageAsked = http.calls.length
         expect(await context.handlers.folders({ names: true } as never)).toEqual({
           folders: [
-            { id: "folder-a", cloudId: "cloud-a", name: "Folder a", cloudName: "Cloud a", current: false },
-            { id: "folder-b", cloudId: "cloud-b", name: "Folder b", cloudName: "Cloud b", current: false },
-            { id: FOLDER, cloudId: CLOUD_ID, current: true },
+            { id: "folder-a", cloudId: "cloud-a", name: "Folder a", cloudName: "Cloud a", current: false, usage: { planType: "enterprise", primaryPercent: 9, secondaryPercent: 35, limitReached: false, resetAfterSeconds: 7_000 } },
+            { id: "folder-b", cloudId: "cloud-b", name: "Folder b", cloudName: "Cloud b", current: false, usage: { planType: "enterprise", primaryPercent: 85, secondaryPercent: 35, limitReached: false, resetAfterSeconds: 7_000 } },
+            { id: FOLDER, cloudId: CLOUD_ID, current: true, usage: { planType: "enterprise", primaryPercent: 85, secondaryPercent: 35, limitReached: false, resetAfterSeconds: 7_000 } },
           ],
         })
+        // The quota was asked once per folder, with the folder in the header.
+        expect(http.calls.slice(usageAsked).filter((call) => call.url.endsWith("/api/codex/usage")).map((call) => call.headers["x-folder-id"]).sort()).toEqual([FOLDER, "folder-a", "folder-b"].sort())
         // The subscriptions were asked once for both answers.
         expect(http.calls.filter((call) => call.url.endsWith("/subscriptions"))).toHaveLength(1)
+        expect(context.contractViolations).toEqual([])
+      })
+
+      test("the quota that did not come is null, and the window shows nothing for it", async () => {
+        cloudAnswers()
+        overrides["/subscriptions"] = () => ({ body: { subscriptions: [...TWO_FOLDERS, { id: "sub-fixtures", folder_id: FOLDER, cloud_id: CLOUD_ID }] } })
+        // The quota is refused for every folder: each has `null` instead of a quota.
+        overrides["/api/codex/usage"] = () => ({ status: 500, body: "boom" })
+        const context = await start({ baseURL: BASE, yandexCloudEndpoint: CLOUD }, { [STORAGE_KEY]: storedState() })
+        await settle(context)
+        const offered = (await context.handlers.folders({ names: true } as never)) as { folders: { id: string; usage: unknown }[] }
+        expect(offered.folders.map((folder) => [folder.id, folder.usage])).toEqual([
+          ["folder-a", null],
+          ["folder-b", null],
+          [FOLDER, null],
+        ])
         expect(context.contractViolations).toEqual([])
       })
 

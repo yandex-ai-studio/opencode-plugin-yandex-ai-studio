@@ -1,6 +1,6 @@
 import { TextAttributes } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
-import { For, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
 import type { FolderChoice } from "../rpc.js"
 import { folderLines } from "./text.js"
@@ -71,7 +71,16 @@ export function FolderPicker<Folder extends FolderChoice>(props: {
     tone === "muted" ? props.context.theme.text.muted : props.context.theme.text.base
   return (
     <box flexDirection="column">
-      <For each={lines()}>{(line) => <text fg={colour(line.tone)} attributes={line.tone === "selected" ? TextAttributes.BOLD : 0}>{line.text}</text>}</For>
+      <For each={lines()}>
+        {(line) => (
+          <box flexDirection="row">
+            <text fg={colour(line.tone)} attributes={line.tone === "selected" ? TextAttributes.BOLD : 0}>
+              {line.text}
+            </text>
+            <Show when={line.tail}>{(tail) => <text fg={props.context.theme.text.feedback[tail().feedback].base}>{tail().text}</text>}</Show>
+          </box>
+        )}
+      </For>
     </box>
   )
 }
