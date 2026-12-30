@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { CLOUD, FOLDER } from "../opencode-run/helpers.js"
-import { CAN_RUN, SWITCH_FOLDER_DESCRIPTION, SWITCH_FOLDER_TITLE, TEST_TIMEOUT, fixture, gone, openDebug } from "./helpers.js"
+import { CAN_RUN, SWITCH_FOLDER_DESCRIPTION, SWITCH_FOLDER_TITLE, TEST_TIMEOUT, click, fixture, gone, openDebug } from "./helpers.js"
 import { expectNetworkIsolated } from "../../helpers/isolation.js"
 
 /** The second folder of the account: the fixtures describe one folder, so this one is answered by the test. */
@@ -127,6 +127,30 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     expect(debugFolder(debug)).toMatch(new RegExp(`Folder\\s+${SECOND}\\b`))
     screen.write("\x1b")
     await gone(screen, "Yandex AI Studio: debug", 30_000)
+  }, TEST_TIMEOUT)
+
+  test("a click on a folder in the window of /yc-switch-folder switches to it, as enter does", async () => {
+    const screen = await fx.openTui(undefined, { folderId: null }, {}, {}, {
+      ...secondFolder,
+      "/v1/subscriptions": (() => {
+        let asked = 0
+        return () => Response.json(asked++ === 0 ? ONE_FOLDER : TWO_FOLDERS)
+      })(),
+    })
+    await screen.waitFor("YC[", 120_000)
+    const catalogFolder = () => fx.studio.requests.filter((request) => request.path === "/v1/models-codex").at(-1)?.headers["x-folder-id"]
+
+    await screen.runCommand("/yc-switch-folder", SWITCH_FOLDER_DESCRIPTION)
+    await screen.waitFor(SWITCH_FOLDER_TITLE, 60_000)
+    // The names follow the ids: the second folder is clicked on the line of its name, with the cursor still on the first one.
+    await screen.waitFor(SECOND_NAME, 30_000)
+    await click(screen, SECOND_NAME)
+    await screen.waitFor("Yandex AI Studio now works with the folder", 60_000)
+    await gone(screen, SWITCH_FOLDER_TITLE, 30_000)
+
+    // The plugin works with the folder that was clicked.
+    for (let i = 0; i < 300 && catalogFolder() !== SECOND; i++) await Bun.sleep(100)
+    expect(catalogFolder()).toBe(SECOND)
   }, TEST_TIMEOUT)
 
   test("a name too long for the window is cut, and the mark of the current folder stays on the line of its folder", async () => {

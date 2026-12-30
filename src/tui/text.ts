@@ -137,10 +137,13 @@ export const FOLDER_WINDOW = {
 
 /**
  * A line of the list of folders: the text and the colour of the theme it
- * has, and — on the first line of a folder — the quota of the folder at the
- * end, in the colour of the indicator, when the quota came.
+ * has, the folder the line is of (a click on the line chooses the folder),
+ * and — on the first line of a folder — the quota of the folder at the end,
+ * in the colour of the indicator, when the quota came.
  */
 export interface PickerLine {
+  /** The number of the folder in the list: a click on any line of a folder chooses it. */
+  readonly folder: number
   readonly text: string
   readonly tone: "base" | "muted" | "selected"
   readonly tail?: { readonly text: string; readonly feedback: Feedback }
@@ -230,12 +233,13 @@ export function folderLines<Folder extends FolderChoice & { readonly usage?: Usa
     const usage = quotas[index]!
     const lines: PickerLine[] = [
       {
+        folder: index,
         text: `${selected ? "❯ " : "  "}${row(folder.name ?? folder.id, folder.cloudName ?? folder.cloudId)}${mark}${quotaColumn ? " ".repeat(COLUMN_GAP) : ""}`,
         tone: selected ? "selected" : "base",
         ...(usage !== null ? { tail: { text: quotaText(usage).padStart(quotaWidth), feedback: footerFeedback(usage) } } : {}),
       },
     ]
-    if (named) lines.push({ text: `  ${row(folder.id, folder.cloudId)}`, tone: "muted" })
+    if (named) lines.push({ folder: index, text: `  ${row(folder.id, folder.cloudId)}`, tone: "muted" })
     return lines
   })
 }

@@ -153,16 +153,16 @@ describe("the list of folders", () => {
 
   test("two lines per folder: the names and the ids; the folder under the cursor is marked", () => {
     expect(folderLines(NAMED, 0)).toEqual([
-      { text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
-      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
-      { text: `  ${row("Folder B", "Cloud B")}`, tone: "base" },
-      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+      { folder: 0, text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
+      { folder: 0, text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { folder: 1, text: `  ${row("Folder B", "Cloud B")}`, tone: "base" },
+      { folder: 1, text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
     ])
     expect(folderLines(NAMED, 1)).toEqual([
-      { text: `  ${row("Folder A", "Cloud A")}`, tone: "base" },
-      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
-      { text: `❯ ${row("Folder B", "Cloud B")}`, tone: "selected" },
-      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+      { folder: 0, text: `  ${row("Folder A", "Cloud A")}`, tone: "base" },
+      { folder: 0, text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { folder: 1, text: `❯ ${row("Folder B", "Cloud B")}`, tone: "selected" },
+      { folder: 1, text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
     ])
     // The name of the cloud did not come: its id stands in its place.
     expect(folderLines([{ ...NAMED[0]!, cloudName: undefined }], 0)[0]?.text).toBe(`❯ ${row("Folder A", "yc.cloud-a")}`)
@@ -170,24 +170,24 @@ describe("the list of folders", () => {
 
   test("a name that did not come stands as its id, and the second line is left out when no name came at all", () => {
     expect(folderLines([{ id: "b1gfolder000000001", cloudId: "yc.cloud-a" }], 0)).toEqual([
-      { text: `❯ ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "selected" },
+      { folder: 0, text: `❯ ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "selected" },
     ])
     // One of the two has a name: both get their line of ids, so that the rows stay alike.
     expect(folderLines([{ ...NAMED[0]!, cloudName: undefined }, { id: "b1gfolder000000002", cloudId: "yc.cloud-b" }], 1)).toEqual([
-      { text: `  ${row("Folder A", "yc.cloud-a")}`, tone: "base" },
-      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
-      { text: `❯ ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "selected" },
-      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+      { folder: 0, text: `  ${row("Folder A", "yc.cloud-a")}`, tone: "base" },
+      { folder: 0, text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { folder: 1, text: `❯ ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "selected" },
+      { folder: 1, text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
     ])
   })
 
   test("the folder the plugin works with is said so, in the window of /yc-switch-folder", () => {
     const current = (folder: { id: string }) => folder.id === NAMED[1]!.id
     expect(folderLines(NAMED, 0, current)).toEqual([
-      { text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
-      { text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
-      { text: `  ${row("Folder B", "Cloud B")}  (current)`, tone: "base" },
-      { text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
+      { folder: 0, text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" },
+      { folder: 0, text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" },
+      { folder: 1, text: `  ${row("Folder B", "Cloud B")}  (current)`, tone: "base" },
+      { folder: 1, text: `  ${row("b1gfolder000000002", "yc.cloud-b")}`, tone: "muted" },
     ])
   })
 
@@ -197,17 +197,17 @@ describe("the list of folders", () => {
     // The column of the quotas is as wide as the longest one (`85%/40%`); the column of the clouds is padded up to it:
     // it is as wide as the longest cloud id (10), then the gap of two columns.
     const room = " ".repeat(3 + 2)
-    expect(lines.slice(0, 1)).toEqual([{ text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected", tail: { text: " 9%/35%", feedback: "success" } }])
-    expect(lines.slice(2, 3)).toEqual([{ text: `  ${row("Folder B", "Cloud B")}${room}`, tone: "base", tail: { text: "85%/40%", feedback: "error" } }])
+    expect(lines.slice(0, 1)).toEqual([{ folder: 0, text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected", tail: { text: " 9%/35%", feedback: "success" } }])
+    expect(lines.slice(2, 3)).toEqual([{ folder: 1, text: `  ${row("Folder B", "Cloud B")}${room}`, tone: "base", tail: { text: "85%/40%", feedback: "error" } }])
     // The lines of the ids do not change.
-    expect(lines[1]).toEqual({ text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" })
+    expect(lines[1]).toEqual({ folder: 0, text: `  ${row("b1gfolder000000001", "yc.cloud-a")}`, tone: "muted" })
     // A folder whose quota did not come has no quota in the column, and the column stays where it is.
     const partial = folderLines([{ ...NAMED[0]!, usage: null }, { ...NAMED[1]!, usage: quota(29, 35) }], 0)
-    expect(partial[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected" })
+    expect(partial[0]).toEqual({ folder: 0, text: `❯ ${row("Folder A", "Cloud A")}${room}`, tone: "selected" })
     expect(partial[2]?.tail).toEqual({ text: "29%/35%", feedback: "success" })
     expect(partial[0]?.text.length).toBe(partial[2]?.text.length)
     // Without any quota there is no column: the lines are as before.
-    expect(folderLines([{ ...NAMED[0]!, usage: null }], 0)[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" })
+    expect(folderLines([{ ...NAMED[0]!, usage: null }], 0)[0]).toEqual({ folder: 0, text: `❯ ${row("Folder A", "Cloud A")}`, tone: "selected" })
   })
 
   test("with the quotas, the words marking the current folder take their room in every row, so the quotas stand in one column", () => {
@@ -217,8 +217,8 @@ describe("the list of folders", () => {
     // The words `  (current)` take eleven columns: in the row of a folder that is not the current one they are left free.
     const room = " ".repeat(3 + 2)
     const free = " ".repeat(3 + 11 + 2)
-    expect(lines[0]).toEqual({ text: `❯ ${row("Folder A", "Cloud A")}${free}`, tone: "selected", tail: { text: "29%/35%", feedback: "success" } })
-    expect(lines[2]).toEqual({ text: `  ${row("Folder B", "Cloud B")}${room}(current)  `, tone: "base", tail: { text: "29%/35%", feedback: "success" } })
+    expect(lines[0]).toEqual({ folder: 0, text: `❯ ${row("Folder A", "Cloud A")}${free}`, tone: "selected", tail: { text: "29%/35%", feedback: "success" } })
+    expect(lines[2]).toEqual({ folder: 1, text: `  ${row("Folder B", "Cloud B")}${room}(current)  `, tone: "base", tail: { text: "29%/35%", feedback: "success" } })
     expect(lines[0]?.text.length).toBe(lines[2]?.text.length)
   })
 
