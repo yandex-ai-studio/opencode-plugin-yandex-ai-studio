@@ -34,9 +34,10 @@
 | Список моделей (`inventory`) | `src/index.ts` | Кэш ответа API; копия лежит в storage (`model-inventory`) | `dropInventory`, `adoptFolder` | Остаётся |
 | Квота (`usage`) | `src/index.ts` | Кэш на 60 секунд | `forgetUsage`, `followTheAccount` | Остаётся |
 | Подписки последнего запроса (`listed`) | `src/index.ts` | Ответ `/subscriptions` для окна `/yc-switch-folder` (список папок и причина отказа); держится, пока работает тот же токен, чтобы повторное открытие окна не спрашивало подписки заново | `forgetAccount`, `followTheAccount` (смена токена или папки) | Остаётся |
+| Последнее состояние обновления (`updateTold`) | `src/index.ts` | Не само состояние, а его JSON с прошлого чтения: событие `update.changed` уходит интерфейсным частям только при изменении. Само состояние не хранится — список плагинов OpenCode (`ctx.plugin.list()`) читается заново при каждом вопросе `status`/`debug` | Каждое чтение списка (`readUpdate`) — по событию шины `plugin.updated`, по таймеру и по вопросу интерфейсной части | Остаётся (с 30 декабря 2026) |
 | Идущее действие (`inflight`, `pendingCheck`, `running`, `queued`, `inventoryInflight`, `firstRoundDone`, `stopOpen`, `rejected`, `replaced`) | `src/index.ts`, `src/token.ts`, `src/token-oauth.ts` | Состояние запроса, который идёт | Кончается вместе с действием | Остаётся |
 | Память окна (`signedOut`, `stopped`, `browserFailures`, `appliedSignOut`, `listKept`, `sessionsFollow`, `announceLogin`) | `src/index.ts`, `src/token.ts` | Окно считает свои попытки; новый запуск OpenCode пробует снова | `/yc-auth`, выход, новый запуск | Остаётся |
-| Память интерфейсной части (`waiting`, `usage`, `noSignIn`, `told`, `limitTold`) | `src/tui/index.tsx` | То, что ей сказали в последний раз | События и повторный вопрос состояния | Остаётся |
+| Память интерфейсной части (`waiting`, `usage`, `noSignIn`, `pluginUpdate`, `told`, `limitTold`) | `src/tui/index.tsx` | То, что ей сказали в последний раз (`pluginUpdate` — поле `plugin` ответа `status`: что показывать об обновлении) | События и повторный вопрос состояния (`update.changed` → `status`) | Остаётся |
 
 ## Одна синхронизация для всей памяти
 

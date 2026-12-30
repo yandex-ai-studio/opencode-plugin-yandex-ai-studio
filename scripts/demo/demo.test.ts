@@ -20,7 +20,7 @@ const ROWS = 40
 const SIGN_IN_MODES: Mode[] = ["failed", "signed-out", "valid", "no-folder"]
 
 describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
-  let demo: ReturnType<typeof prepare>
+  let demo: Awaited<ReturnType<typeof prepare>>
   let tui: Tui | undefined
 
   afterEach(async () => {
@@ -33,7 +33,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
     ["valid", "YC[29%/35%]", /YC\[ERROR\]|YC\[SIGN IN\]/],
   ] as const) {
     test(`${mode}: ${text} in the status line`, async () => {
-      demo = prepare(mode as Mode)
+      demo = await prepare(mode as Mode)
       tui = startTui(demo.env, demo.project)
       await tui.waitFor(text)
       await Bun.sleep(500)
@@ -42,7 +42,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   }
 
   test("signed-out: the window of the sign-in speaks of the browser; when the sign-in is not completed in time, YC[SIGN IN] is in the status line", async () => {
-    demo = prepare("signed-out")
+    demo = await prepare("signed-out")
     tui = startTui(demo.env, demo.project)
     const window = await tui.waitFor("Yandex AI Studio: sign-in", 40_000)
     expect(window.some((text) => text.includes("A browser is open for you to sign in to Yandex AI"))).toBe(true)
@@ -53,7 +53,7 @@ describe.skipIf(process.platform !== "linux")("the demonstration copy", () => {
   }, 90_000)
 
   test("no-folder: the sign-in ends because the account has no folder; the window of the sign-in stays with the reason, and YC[SIGN IN] is in the status line", async () => {
-    demo = prepare("no-folder")
+    demo = await prepare("no-folder")
     tui = startTui(demo.env, demo.project)
     // There is no token without a folder: the sign-in ends, and the window does not go away by itself.
     await tui.waitFor("The account has no subscription with", 40_000)
@@ -78,10 +78,12 @@ const DEBUG_LINES: [Mode, RegExp[]][] = [
       ...["modelPrefixes", "modelsEndpoint", "authMethod", "profile", "ycBin"].map((name) => new RegExp(`\\b${name}\\b`)),
     ],
   ],
+  // The plugin installed as a package: the version OpenCode installed, and the newer version its check found.
+  ["update", [/Version\s+0\.0\.1-demo/, /Package\s+opencode-yandex-ai-studio 0\.0\.1-demo/, /Update\s+a newer version is in npm: run \/yc-update/]],
 ]
 
 describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the demonstration copy", () => {
-  let demo: ReturnType<typeof prepare>
+  let demo: Awaited<ReturnType<typeof prepare>>
   let tui: Tui | undefined
 
   afterEach(async () => {
@@ -99,16 +101,33 @@ describe.skipIf(process.platform !== "linux")("the window of /yc-debug in the de
 
   for (const [mode, lines] of DEBUG_LINES) {
     test(`${mode}: ${lines.map(String).join(" and ")} in the window of /yc-debug`, async () => {
-      demo = prepare(mode)
-      tui = startTui(demo.env, demo.project)
+      demo = await prepare(mode)
+      // The section of the plugin itself stands near the end of the window: the terminal is tall enough for it.
+      tui = startTui(demo.env, demo.project, mode === "update" ? { cols: COLS, rows: 60 } : {})
       await tui.waitFor("ctrl+p commands")
       // The folder and the quota are asked for after the start; the window shows them once they came.
       await Bun.sleep(2_000)
       await tui.runCommand("/yc-debug", "Options, token, models and quota")
       await tui.waitFor("Yandex AI Studio: debug")
       for (const line of lines) expect(tui.lines().some((text) => line.test(text))).toBe(true)
-    }, 60_000)
+    }, 90_000)
   }
+
+  test("update: the newer version is hinted on the home screen alone, and /yc-update installs it", async () => {
+    demo = await prepare("update")
+    tui = startTui(demo.env, demo.project, { cols: COLS, rows: 60 })
+    // The hint is the bottom line of the home screen, once OpenCode's own check found the newer version.
+    await tui.waitFor("Yandex AI Studio plugin 0.0.1-demo has an update. Run /yc-update", 40_000)
+    // The command: OpenCode installs the newer version and loads the plugin anew from it.
+    await tui.runCommand("/yc-update", "Update the Yandex AI Studio plugin")
+    await tui.waitFor("Updating the Yandex AI Studio plugin 0.0.1-demo", 40_000)
+    for (let i = 0; i < 300 && tui.lines().some((text) => text.includes("has an update")); i++) await Bun.sleep(100)
+    expect(tui.lines().some((text) => text.includes("has an update"))).toBe(false)
+    // The plugin runs the newer version now.
+    await tui.runCommand("/yc-debug", "Options, token, models and quota")
+    await tui.waitFor(/Version\s+0\.0\.2-demo/, 40_000)
+    expect(tui.lines().some((text) => /Update\s+none reported by OpenCode/.test(text))).toBe(true)
+  }, 120_000)
 })
 
 /** The command of the demonstration copy in a pseudoterminal, with the screen read as text. */
@@ -167,7 +186,7 @@ describe("the browser of the desktop in the demonstration copy", () => {
     // It starts no OpenCode and no browser: only the environment is looked at.
     const probe = [
       'const demo = await import("./demo.ts")',
-      'const prepared = demo.prepare("valid")',
+      'const prepared = await demo.prepare("valid")',
       "prepared.dispose()",
       'process.stdout.write(JSON.stringify({ browser: prepared.env.BROWSER, hasDisplay: "DISPLAY" in prepared.env, hasDataHome: "XDG_DATA_HOME" in prepared.env }))',
     ].join("\n")

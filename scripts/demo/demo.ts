@@ -7,6 +7,8 @@
 //   demo.sh signed-out    the browser stays open and nobody signs in: the window of the sign-in, and 5 seconds later "signed out" (YC[SIGN IN])
 //   demo.sh valid         the browser signs in at once: the usual look with the quota
 //   demo.sh no-folder     the account has no folder: the sign-in ends with the reason in the window of the sign-in
+//   demo.sh update        the plugin is installed from a fake npm registry, which has a newer version:
+//                         the hint on the home screen, and /yc-update installs it
 //
 // The modes below differ in what the window of `/yc-debug` shows:
 //   demo.sh subscriptions   the folder is not set: it is found in the subscriptions
@@ -25,9 +27,10 @@
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
+import { PLUGIN_PACKAGE, startFakeRegistry } from "../../test/helpers/fake-registry.ts"
 import { FAKE_BROWSER, FOLDER, REPO, sandbox, startFakeStudio } from "../../test/integration/opencode-run/helpers.ts"
 
-export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config"
+export type Mode = "failed" | "signed-out" | "valid" | "subscriptions" | "no-folder" | "quota-limit" | "no-models" | "old-config" | "update"
 
 interface ModeSetup {
   title: string
@@ -37,6 +40,12 @@ interface ModeSetup {
   browser: Record<string, string>
   /** Answers of the fake AI Studio that differ from the usual ones, by path. */
   answers?: Record<string, () => Response>
+  /**
+   * The plugin installed as a package from a fake registry, which has a
+   * newer version: the registry serves the versions named, the first one is
+   * installed before the copy starts, and the last one is its `latest`.
+   */
+  package?: readonly [installed: string, newer: string]
 }
 
 /**
@@ -123,15 +132,23 @@ export const MODES: Record<Mode, ModeSetup> = {
     options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {}, authMethod: "yc", profile: "default", ycBin: "yc" },
     browser: {},
   },
+  update: {
+    title: "the plugin is installed from a fake npm registry that has a newer version: the hint on the home screen, and /yc-update installs it",
+    options: { folderId: FOLDER },
+    browser: {},
+    // Both versions are this repository with another number: the newer one differs in nothing but its version,
+    // so the copy shows the update itself — the hint, the command, and the version in the window of `/yc-debug`.
+    package: ["0.0.1-demo", "0.0.2-demo"],
+  },
 }
 
 /** The environment of OpenCode and the directory to start it in, for one of the modes. */
-export function prepare(mode: Mode) {
-  const { options, browser, answers } = MODES[mode]
+export async function prepare(mode: Mode) {
+  const { options, browser, answers, package: versions } = MODES[mode]
   const studio = startFakeStudio({}, answers)
   // A person signs in by hand: the fake sign-in server shows its page to choose an account.
   const byHand = process.env.DEMO_BROWSER !== undefined
-  const box = sandbox({ login: byHand ? "page" : "auto" })
+  const box = sandbox({ login: byHand ? "page" : "auto", ...(versions === undefined ? {} : { package: PLUGIN_PACKAGE }) })
   box.setOptions({
     baseURL: studio.baseURL,
     // Yandex Cloud is asked for the names of the folder and of its cloud: the fake one, as everything else here.
@@ -140,6 +157,14 @@ export function prepare(mode: Mode) {
     // A sign-in by hand takes its time: the few seconds of the stand-in would end it too soon.
     ...(byHand ? { interactiveTimeoutMs: undefined } : {}),
   })
+  // The plugin as a package: installed into the cache of the copy from the fake registry, the way `opencode plugin add`
+  // does it for a user; from then on the registry names the newer version as the latest, which OpenCode finds with its own
+  // check at the start. The registry is given to OpenCode with the settings of npm (`npm_config_registry`).
+  const registry = versions === undefined ? undefined : await startFakeRegistry(versions, versions[0])
+  if (registry !== undefined) {
+    await box.installPlugin(registry)
+    registry.publish(versions![1])
+  }
   const project = join(box.dir, "project")
   mkdirSync(project)
   // COLORTERM is not kept by the sandbox, but true colours need it.
@@ -149,12 +174,14 @@ export function prepare(mode: Mode) {
     // The browser is the stand-in unless the person named the program of the desktop;
     // that one needs the graphical session, which the cleared environment does not have.
     BROWSER: process.env.DEMO_BROWSER ?? FAKE_BROWSER,
+    ...(registry === undefined ? {} : { npm_config_registry: registry.baseURL }),
     ...(byHand
       ? Object.fromEntries(DESKTOP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))
       : {}),
   })
   const dispose = () => {
     studio.close()
+    void registry?.close()
     box.cleanup()
   }
   return { project, env: childEnv, dispose, plugin: REPO, signIn: box.signIn }
@@ -166,7 +193,7 @@ if (import.meta.main) {
     console.error(`Usage: demo.sh <${Object.keys(MODES).join(" | ")}>`)
     process.exit(2)
   }
-  const demo = prepare(mode)
+  const demo = await prepare(mode)
   console.log(`A demonstration copy of OpenCode: ${MODES[mode].title}.`)
   console.log("Its own home and data, a fake sign-in server, a fake AI Studio. Exit with /exit or Ctrl+C.")
   // `--standalone`: without the background service. The service listens on one

@@ -47,6 +47,11 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
  * - the indicators are shown where the plugin is of use (`visibility.ts`):
  *   on the home screen, and inside a session only when a model of the plugin
  *   is selected there or OpenCode has no models at all
+ * - the bottom line of the home screen also tells of a newer version of the
+ *   plugin when OpenCode found one in npm (the state `available` of the
+ *   answer of `status`): `… has an update. Run /yc-update`, with no toast —
+ *   the line is the message. A click on the line runs the command. The advice
+ *   to sign in takes the line first.
  * - the commands of the plugin are declared once (`src/commands.ts`), and
  *   each is in the command palette (Ctrl+P); `/yc-usage` and `/yc-debug`
  *   are commands of this part in the prompt too: wherever their name is
@@ -54,7 +59,9 @@ import { indicatorVisibility, screenOfRoute, type Visibility } from "./visibilit
  *   subscription and both quota windows; `/yc-debug`: what the plugin
  *   received, the token state, the models and the quota). `/yc-auth` and
  *   `/yc-signout` are commands of the server; chosen in the palette, they are
- *   asked of the server part here, without a session
+ *   asked of the server part here, without a session. `/yc-update` is a
+ *   command of this part as well: it asks OpenCode itself to check npm and
+ *   install the newer version (`src/tui/rpc.ts`).
  */
 export default Plugin.define({
   id: "yandex-ai-studio.tui",

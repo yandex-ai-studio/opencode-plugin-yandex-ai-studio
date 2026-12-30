@@ -209,6 +209,8 @@ export const SIGNOUT_DESCRIPTION = "Sign out of Yandex AI Studio: revoke its tok
 export const SWITCH_FOLDER_DESCRIPTION = "Choose the folder Yandex AI Studio works with"
 /** The title of the window of `/yc-switch-folder`. */
 export const SWITCH_FOLDER_TITLE = "Yandex AI Studio: switch folder"
+/** The description of `/yc-update`. */
+export const UPDATE_DESCRIPTION = "Update the Yandex AI Studio plugin"
 /** The description of `/yc-auth`. */
 export const AUTH_DESCRIPTION = "Sign in to Yandex AI Studio again (the browser)"
 export const DEBUG_TITLE = "Yandex AI Studio: debug"
@@ -251,6 +253,16 @@ export function frame(screen: Tui) {
   // The title, a gap, the body, a gap, the footer.
   return { title, footer, rows, body: rows.slice(title + 2, footer - 1), above: title - 1, below: rows.length - footer - 2 }
 }
+
+/**
+ * The rows of the screen without the bar a scrolling body of a window of
+ * the plugin draws at the right edge of its rows. The body of `/yc-debug`
+ * is longer than the window at forty rows (the section `Plugin` is the last
+ * one that made it so), so a test that reads the rows of the window without
+ * minding the layout reads them this way; whether the window is whole on
+ * the screen is checked by `debug-layout.test.ts` on a taller terminal.
+ */
+export const withoutBar = (screen: Tui): string[] => screen.rows().map((row) => row.replace(/█+\s*$/, ""))
 
 /** Reads from the footer which rows of the body are on view; throws when the footer says nothing of the kind. */
 export function onView(screen: Tui): OnView | undefined {
@@ -501,8 +513,13 @@ export interface Fixture {
   readonly oauth: Sandbox["signIn"]
   /** The sandbox of the current test: the configuration and the data of OpenCode of this test alone. */
   readonly box: Sandbox
-  /** For `beforeEach`: the fakes and the sandbox of the next test. */
-  prepare(): void
+  /**
+   * For `beforeEach`: the fakes and the sandbox of the next test. With
+   * `package` the sandbox configures the plugin as that package, which the
+   * test then installs with `box.installPlugin` — the plugin from npm, not
+   * from this repository.
+   */
+  prepare(setup?: { package?: string }): void
   /** For `afterEach`: closes the interface the test started, then the fakes and the sandbox. */
   close(): Promise<void>
   /**
@@ -568,9 +585,9 @@ export function fixture(): Fixture {
     get box() {
       return box
     },
-    prepare: () => {
+    prepare: (setup: { package?: string } = {}) => {
       studio = startFakeStudio()
-      box = sandbox()
+      box = sandbox(setup.package === undefined ? {} : { package: setup.package })
     },
     close: async () => {
       await tui?.close()
