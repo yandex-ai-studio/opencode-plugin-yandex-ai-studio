@@ -139,9 +139,16 @@ export interface DebugReport {
     readonly remoteCheckedAt?: number
     /**
      * The model the plugin gave to the agents without a model of their own —
-     * the model new sessions start on; absent while the provider offers none.
+     * the model new sessions start on; absent while the provider offers none,
+     * and with the option `defaultModel` off.
      */
     readonly defaultModel?: string
+    /**
+     * Why there is no model of new sessions, when the plugin gives none on
+     * purpose: `defaultModel` is absent then. Absent when the model is there,
+     * and when the provider simply offers none yet.
+     */
+    readonly defaultModelError?: string
   }
   readonly usage: {
     readonly planType: string
@@ -699,8 +706,10 @@ export const YandexAuth = Rpc.define({
               fromSavedList: { type: "boolean" },
               /** When the API answered with the current list; absent while it has not. */
               remoteCheckedAt: { type: "number" },
-              /** The model the plugin gave to the agents without a model of their own; absent while the provider offers none. */
+              /** The model the plugin gave to the agents without a model of their own; absent while the provider offers none and with the option `defaultModel` off. */
               defaultModel: { type: "string" },
+              /** Why the plugin gives no model to new sessions on purpose: the option `defaultModel` is off. */
+              defaultModelError: { type: "string" },
             },
             required: ["total", "configured", "remote", "fromSavedList"],
             additionalProperties: false,
