@@ -71,4 +71,19 @@ describe.skipIf(!CAN_RUN)("the subscriptions page from the window of /yc-usage",
     await screen.waitFor(REPORT)
     expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
   }, TEST_TIMEOUT)
+
+  test("the keys work in the Russian layout too: the letter of the layout stands for the key", async () => {
+    // A terminal without the base layout key reports the letter of the layout, not the key (see `CYRILLIC_TWINS`
+    // in `src/tui/window.tsx`); the pseudo-terminal of the test reports plain letters, like such a terminal.
+    const screen = await fx.openTui()
+    await openUsage(screen)
+    const askedBefore = addresses().length
+
+    // The key `m` is `ь` in the Russian layout, and `c` is `с`.
+    screen.write("ь")
+    await screen.waitFor(REPORT)
+    expect(addresses().slice(askedBefore)).toEqual([SUBSCRIPTIONS_URL])
+    screen.write("с")
+    await screen.waitFor("✓ copied")
+  }, TEST_TIMEOUT)
 })
