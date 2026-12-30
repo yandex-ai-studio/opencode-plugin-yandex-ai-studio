@@ -127,9 +127,9 @@ export const MODES: Record<Mode, ModeSetup> = {
   },
   "old-config": {
     title: "the config has keys that are not options of this version",
-    // Two keys the plugin never read, the options of the version that signed in through `yc`, and
-    // an option switched off: its value is shown as null.
-    options: { folderId: FOLDER, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {}, authMethod: "yc", profile: "default", ycBin: "yc" },
+    // Two keys the plugin never read, the options of the version that signed in through `yc`, an option
+    // that was removed for a switch (`usageEndpoint`), and an option switched off: its value is shown as false.
+    options: { folderId: FOLDER, quota: false, usageEndpoint: null, modelsEndpoint: null, modelPrefixes: {}, authMethod: "yc", profile: "default", ycBin: "yc" },
     browser: {},
   },
   update: {

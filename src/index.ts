@@ -55,14 +55,20 @@ export interface Options {
   /** Yandex Cloud folder id; sent as `OpenAI-Project` header (required for user IAM tokens). */
   folderId?: string
   /**
-   * Model catalog endpoint (`GET /v1/models-codex`, folder via `x-folder-id`).
-   * `null` disables the listing; the `models` option is then used as-is.
+   * Whether the plugin reads the catalog of the models of AI Studio
+   * (`GET {baseURL}/models-codex`; default: `true`). With `false` the catalog
+   * is not read, and the `models` option is the list of the models as it is.
    */
-  codexModelsEndpoint?: string | null
+  modelsCatalog?: boolean
   /** How long a fetched model list stays valid. */
   modelsCacheMs?: number
-  /** Subscription usage/rate-limit endpoint (`GET /api/codex/usage`). `null` disables quota tracking. */
-  usageEndpoint?: string | null
+  /**
+   * Whether the plugin reads the quota of the subscription
+   * (`GET {baseURL}/api/codex/usage`; default: `true`). With `false` there is
+   * no indicator, no numbers in the window of `/yc-usage` and no quota in the
+   * list of the folders.
+   */
+  quota?: boolean
   /**
    * Entry point of the API of Yandex Cloud (default `https://api.cloud.yandex.net`).
    * The plugin reads `{endpoint}/endpoints` to find the address of a service
@@ -172,9 +178,9 @@ export const OPTION_NAMES = [
   "providerID",
   "providerName",
   "folderId",
-  "codexModelsEndpoint",
+  "modelsCatalog",
   "modelsCacheMs",
-  "usageEndpoint",
+  "quota",
   "yandexCloudEndpoint",
   "models",
   "refreshIntervalMs",
@@ -1171,17 +1177,13 @@ export default Plugin.define({
 
     // ---- provider registration ----
 
-    const codexModelsEndpoint =
-      o.codexModelsEndpoint === null
-        ? undefined
-        : o.codexModelsEndpoint ?? `${baseURL.replace(/\/+$/, "")}/models-codex`
+    // The addresses of the catalog and of the quota derive from `baseURL`, like the address of the analytics:
+    // an option switches the request off, it does not name another address.
+    const codexModelsEndpoint = o.modelsCatalog === false ? undefined : `${baseURL.replace(/\/+$/, "")}/models-codex`
     const modelsCacheMs = o.modelsCacheMs ?? DEFAULT_MODELS_CACHE_MS
 
     // ---- usage/rate limits (codex /api/codex/usage) ----
-    const usageEndpoint =
-      o.usageEndpoint === null
-        ? undefined
-        : o.usageEndpoint ?? `${baseURL.replace(/\/+$/, "")}/api/codex/usage`
+    const usageEndpoint = o.quota === false ? undefined : `${baseURL.replace(/\/+$/, "")}/api/codex/usage`
     const usageCacheMs = 60_000
     const usage = {
       snapshot: undefined as CodexUsage | undefined,
@@ -1195,12 +1197,12 @@ export default Plugin.define({
     const NO_TOKEN_TO_ASK_WITH = "there is no token to ask with; sign in with the /yc-auth command"
     /**
      * Why there is no quota, when the plugin knows it: the request failed,
-     * the endpoint is switched off, or there is no token to ask with.
+     * the quota is switched off, or there is no token to ask with.
      * Undefined when nothing went wrong and the quota simply was not asked
      * for yet.
      */
     const usageMissing = (): string | undefined =>
-      usage.error ?? (usageEndpoint === undefined ? "the usage endpoint is switched off" : manager.held() ? undefined : NO_TOKEN_TO_ASK_WITH)
+      usage.error ?? (usageEndpoint === undefined ? "the quota is switched off: the option quota of the plugin is false" : manager.held() ? undefined : NO_TOKEN_TO_ASK_WITH)
     const refreshUsage = (force = false) => {
       if (usageEndpoint === undefined) return Promise.resolve()
       if (!force && Date.now() - usage.checkedAt < usageCacheMs) return Promise.resolve()
@@ -1496,7 +1498,7 @@ export default Plugin.define({
 
     // ---- start refresh flow in the background; never block setup() ----
     if (codexModelsEndpoint === undefined && configured.length === 0) {
-      log.warn("the listing is switched off (codexModelsEndpoint=null) and the models option is empty: the provider has no models")
+      log.warn("the listing is switched off (modelsCatalog=false) and the models option is empty: the provider has no models")
     }
     // The model of new sessions: registered before the first round, which offers the models.
     const defaultModel = await createDefaultModel(ctx, providerID, log)
@@ -1939,7 +1941,7 @@ export default Plugin.define({
      * once — at most `NAMES_TIMEOUT_MS` in total, the limit the window keeps
      * for the names. A quota that did not come is `null`, and the window
      * shows nothing for it; `request` writes the failure to the log. Nothing
-     * is asked when the endpoint of the quota is switched off.
+     * is asked when the quota is switched off (`quota: false`).
      */
     const quotasOf = async (token: string, folders: readonly FolderChoice[]): Promise<readonly (UsageSnapshot | null)[]> => {
       if (usageEndpoint === undefined) return folders.map(() => null)

@@ -469,7 +469,7 @@ const signInsRow = (used: number): WindowLine => {
 
 /** The row of the quota when there is none: the reason, when the plugin knows it. */
 const quotaMissingRow = (reason: string | undefined): WindowLine => row("Quota", reason === undefined ? "not fetched yet" : `not fetched: ${reason}`)
-/** An option as the window shows it; an endpoint switched off with `null` is named. */
+/** An option as the window shows it; an option switched off with `null` (as `yandexCloudEndpoint`) is named `off`. */
 const optionText = (value: unknown): string =>
   value === null ? "off" : typeof value === "string" ? value : JSON.stringify(value)
 

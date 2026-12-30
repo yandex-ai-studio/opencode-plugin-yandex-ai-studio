@@ -42,7 +42,7 @@ scripts/demo/demo.sh update      # плагин установлен пакет�
 - `subscriptions` — `folderId` не задан. В `Folder source` написано `from the subscription`, а под ним все поля выбранной подписки из ответа `/subscriptions`: ID, облако, папка, организация, время создания и тариф.
 - `quota-limit` — окно 5 часов использовано целиком, окно 7 дней на 92%: строка `Windows` красная.
 - `no-models` — каталог моделей отвечает ошибкой 500, поэтому остались только модели из опции `models`: `Total: 1: 1 from the options, 0 from the API`, а `List` — `empty` жёлтым. Здесь же видно, как окно показывает опцию со списком.
-- `old-config` — в конфиге есть ключи, которых плагин не читает: никогда не читанные (`modelPrefixes` и удалённая опция `modelsEndpoint`) и опции версии, которая входила через `yc` (`authMethod`, `profile`, `ycBin`). Они не смешиваются с опциями, а названы отдельной строкой `Ignored` жёлтым. Здесь же видно, как выглядит выключенная опция (`usageEndpoint: off`) и строка `Quota: not fetched: the usage endpoint is switched off`.
+- `old-config` — в конфиге есть ключи, которых плагин не читает: никогда не читанные (`modelPrefixes` и удалённая опция `modelsEndpoint`), опция, удалённая ради выключателя (`usageEndpoint`), и опции версии, которая входила через `yc` (`authMethod`, `profile`, `ycBin`). Они не смешиваются с опциями, а названы отдельной строкой `Ignored` жёлтым. Здесь же видно, как выглядит выключенная опция (`quota: false`) и строка `Quota: not fetched: the quota is switched off: the option quota of the plugin is false`.
 
 ## Обновление плагина
 

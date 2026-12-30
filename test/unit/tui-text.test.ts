@@ -320,7 +320,7 @@ function report(changes: Changes = {}): DebugReport {
       baseURL: "https://api.example/v1/",
       folderId: "b1gfolder00000000000",
       tokenTtlMs: 1000,
-      usageEndpoint: null,
+      yandexCloudEndpoint: null,
       models: ["gpt://a/latest"],
     },
     subscription: { folder: { id: "b1gfolder00000000000", source: "option" } },
@@ -364,12 +364,12 @@ describe("the /yc-debug window", () => {
       "# Plugin",
       "# Log",
     ])
-    // Every option as it came: strings as they are, a list as JSON, a switched-off endpoint by name.
+    // Every option as it came: strings as they are, a list as JSON, a switched-off option by name.
     expect(lines).toMatchObject({
       baseURL: "https://api.example/v1/",
       folderId: "b1gfolder00000000000",
       tokenTtlMs: "1000",
-      usageEndpoint: "off",
+      yandexCloudEndpoint: "off",
       models: '["gpt://a/latest"]',
     })
     // Nothing else repeats the options.
@@ -626,10 +626,12 @@ describe("the /yc-debug window", () => {
     // Nothing went wrong: the quota simply was not asked for yet, and the row has no colour of its own.
     expect(Object.keys(colours(report({ usage: null })))).not.toContain("Quota")
 
-    // The request failed, the endpoint is switched off, or there is no token to ask with: the reason is named.
+    // The request failed, the quota is switched off, or there is no token to ask with: the reason is named.
     const reason = (usageError: string) => rows(report({ usage: null, usageError })).Quota
     expect(reason("HTTP 500: boom")).toBe("not fetched: HTTP 500: boom")
-    expect(reason("the usage endpoint is switched off")).toBe("not fetched: the usage endpoint is switched off")
+    expect(reason("the quota is switched off: the option quota of the plugin is false")).toBe(
+      "not fetched: the quota is switched off: the option quota of the plugin is false",
+    )
     expect(reason("there is no token to ask with; sign in with the /yc-auth command")).toBe(
       "not fetched: there is no token to ask with; sign in with the /yc-auth command",
     )

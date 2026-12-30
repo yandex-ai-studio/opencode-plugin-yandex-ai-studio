@@ -112,8 +112,8 @@ opencode plugin list        # среди плагинов — yandex-ai-studio
 | Опция | По умолчанию | Описание |
 |---|---|---|
 | `baseURL` | `https://apps.ai.api.cloud.yandex.net/v1` | база для всех адресов API AI Studio (чат — `{baseURL}/chat/completions`) |
-| `codexModelsEndpoint` | `{baseURL}/models-codex` | адрес каталога моделей (`null` — отключить) |
-| `usageEndpoint` | `{baseURL}/api/codex/usage` | адрес квот подписки (кэш 60 с; `null` — отключить) |
+| `modelsCatalog` | `true` | читать каталог моделей AI Studio (`{baseURL}/models-codex`); `false` — не читать, остаются модели из опции `models` |
+| `quota` | `true` | читать квоту подписки (`{baseURL}/api/codex/usage`, кэш 60 с); `false` — не читать: нет индикатора квоты, чисел в `/yc-usage` и квоты у папок в `/yc-switch-folder` |
 | `yandexCloudEndpoint` | `https://api.cloud.yandex.net` | точка входа API Yandex Cloud: по ней плагин узнаёт имена папок и облаков для списков и окна `/yc-debug`. `null` — отключить, тогда показываются только id |
 | `models` | `[]` (только каталог) | модели поверх каталога (`string` или `{id, name, context}`) |
 | `modelsCacheMs` | `600000` | срок жизни списка моделей |

@@ -235,7 +235,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: 2 } })).toEqual([])
     expect(validateSchema(debug, { ...report, token: { state: "missing", refreshing: false } })).not.toEqual([])
     expect(validateSchema(debug, { ...report, token: { ...report.token, browserSignIns: "none" } })).not.toEqual([])
-    expect(validateSchema(debug, { ...report, usageError: "the usage endpoint is switched off" })).toEqual([])
+    expect(validateSchema(debug, { ...report, usageError: "the quota is switched off: the option quota of the plugin is false" })).toEqual([])
     expect(validateSchema(debug, { ...report, usageError: null })).not.toEqual([])
     expect(validateSchema(debug, { ...report, usageError: 500 })).not.toEqual([])
     expect(validateSchema(debug, { ...report, unknownOptions: [1] })).not.toEqual([])
@@ -245,7 +245,7 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, { ...report, models: { ...report.models, defaultModel: 1 } })).not.toEqual([])
     const full = {
       ...report,
-      options: { models: ["gpt://a/latest"], usageEndpoint: null },
+      options: { models: ["gpt://a/latest"], quota: false },
       unknownOptions: ["modelPrefixes", "modelsEndpoint"],
       subscription: {
         folder: { id: "b1g", source: "subscriptions", name: "the folder" },
