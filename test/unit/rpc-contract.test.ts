@@ -130,8 +130,8 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(schema, { error: "no token" })).not.toEqual([])
   })
 
-  test("signIn, signOut and openSubscriptions answer a report: the shape of the event usage.report", () => {
-    for (const name of ["signIn", "signOut", "openSubscriptions"] as const) {
+  test("signIn and signOut answer a report: the shape of the event usage.report", () => {
+    for (const name of ["signIn", "signOut"] as const) {
       const schema = method(name).output as Schema
       expect(schema).toEqual(eventSchema("usage.report"))
       expect(validateSchema(schema, { text: "Signed in to Yandex AI Studio", variant: "success" })).toEqual([])
@@ -140,6 +140,15 @@ describe("YandexAuth contract", () => {
       expect(validateSchema(schema, { text: "Could not sign in", variant: "fatal" })).not.toEqual([])
       expect(validateSchema(schema, { text: 1, variant: "error" })).not.toEqual([])
     }
+  })
+
+  test("openSubscriptions answers a report or nothing: nothing when the browser is opening, a report when the page could not be opened", () => {
+    const schema = method("openSubscriptions").output as Schema
+    expect(validateSchema(schema, null)).toEqual([])
+    expect(validateSchema(schema, { text: "The subscriptions page could not be opened: no browser", variant: "error" })).toEqual([])
+    // The report is a whole one: with its variant.
+    expect(validateSchema(schema, { text: "The subscriptions page could not be opened" })).not.toEqual([])
+    expect(validateSchema(schema, "opened")).not.toEqual([])
   })
 
   test("the debug report takes what the window shows and no token", () => {

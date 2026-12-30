@@ -979,7 +979,7 @@ describe("the openSubscriptions method", () => {
     expect(subscriptionsUrl({ folderId: "folder-one", subscription: { folder_id: "folder-one" } })).toBe(SUBSCRIPTIONS_URL)
   })
 
-  test.skipIf(!POSIX)("opens the page of the subscription of the account and answers with a report; the report is not sent as an event", async () => {
+  test.skipIf(!POSIX)("opens the page of the subscription of the account and answers with nothing: the browser is the report itself, and no report is sent as an event", async () => {
     const server = signInServer()
     // The record of the sign-in names the account: the folder and the subscription it comes from.
     const account = { folderId: "folder-one", subscription: { id: "sub-one", folder_id: "folder-one" } }
@@ -987,8 +987,8 @@ describe("the openSubscriptions method", () => {
     await settle(context)
     const askedBefore = addressesAsked().length
 
-    const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report
-    expect(answer).toEqual({ text: "The subscriptions page is being opened in the browser", variant: "info" })
+    const answer = (await context.handlers.openSubscriptions(undefined as never)) as Report | null
+    expect(answer).toBeNull()
     expect(reports(context)).toEqual([])
     // The browser was asked for the page alone: one call more, with its address.
     expect(addressesAsked().slice(askedBefore)).toEqual([PAGE])

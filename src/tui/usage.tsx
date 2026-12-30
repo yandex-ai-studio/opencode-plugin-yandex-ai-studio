@@ -13,7 +13,10 @@ import { Window, type WindowAction } from "./window.js"
  *
  * The key `m`, or a click on the row about the subscriptions, opens the page
  * where the subscriptions are managed, in the browser: `manage` asks the
- * server part for it, and the report of it is shown as a toast.
+ * server part for it. The browser that opens is the report itself, so nothing
+ * is shown then; the server part answers with a report only when the page
+ * could not be opened, and that report — like a request that did not reach
+ * the server part — is shown as a toast.
  *
  * `load` asks the server part and waits while the server part is not there
  * yet (`src/tui/rpc.ts`); the window passes on what it alone knows, whether
@@ -22,8 +25,12 @@ import { Window, type WindowAction } from "./window.js"
 export function UsageDialog(props: {
   context: Plugin.Context
   load: (options: WaitOptions<UsageRefresh>) => Promise<Attempt<UsageRefresh>>
-  /** Asks the server part to open the page of the subscriptions in the browser. */
-  manage: (options: WaitOptions<Report>) => Promise<Attempt<Report>>
+  /**
+   * Asks the server part to open the page of the subscriptions in the browser.
+   * It answers with nothing when the browser is opening, and with a report
+   * when the page could not be opened.
+   */
+  manage: (options: WaitOptions<Report | null>) => Promise<Attempt<Report | null>>
 }) {
   const [result, setResult] = createSignal<UsageRefresh>()
   let open = true
@@ -40,7 +47,9 @@ export function UsageDialog(props: {
   const manage = async () => {
     const attempt = await props.manage({ alive: () => open })
     if (!open) return
-    const report: Report = attempt.ok ? attempt.value : { text: `The request did not reach the plugin: ${attempt.error}`, variant: "error" }
+    // The browser that opens is the report itself: the server part answers with nothing then, and no toast is shown.
+    const report: Report | null = attempt.ok ? attempt.value : { text: `The request did not reach the plugin: ${attempt.error}`, variant: "error" }
+    if (report === null) return
     props.context.ui.toast.show({ title: "Yandex AI Studio", message: report.text, variant: report.variant, duration: 10_000 })
   }
   const actions: readonly WindowAction[] = [{ bind: MANAGE_KEY, title: "manage subscriptions", run: () => void manage() }]

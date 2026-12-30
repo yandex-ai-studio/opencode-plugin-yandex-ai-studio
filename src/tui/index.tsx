@@ -519,7 +519,7 @@ export default Plugin.define({
           <UsageDialog
             context={context}
             load={(options) => server.call<UsageRefresh>("refreshUsage", {}, options)}
-            manage={(options) => server.call<Report>("openSubscriptions", {}, options)}
+            manage={(options) => server.call<Report | null>("openSubscriptions", {}, options)}
           />
         ),
         () => {

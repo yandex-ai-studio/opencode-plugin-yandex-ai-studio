@@ -1077,9 +1077,10 @@ describe("the interface part of the plugin", () => {
     })
 
     describe("the window of /yc-usage", () => {
-      const REPORT = { text: "The subscriptions page is being opened in the browser", variant: "info" }
+      /** What the server part answers when the page could not be opened; when the browser is opening, it answers nothing. */
+      const REPORT = { text: "The subscriptions page could not be opened: no browser", variant: "error" }
       /** The answers of the server part for the window, and the methods it was asked for, in order. */
-      const server = (open: () => unknown = () => REPORT) => {
+      const server = (open: () => unknown = () => null) => {
         const asked: string[] = []
         return {
           asked,
@@ -1111,28 +1112,43 @@ describe("the interface part of the plugin", () => {
         for (let i = 0; i < 100 && fake.toasts.length === 0; i++) await Bun.sleep(10)
         return fake.toasts
       }
+      /** Waits until the server part was asked for the page `count` times, and a moment more: a toast of the answer would be shown by then. */
+      const opened = async (asked: string[], count: number) => {
+        for (let i = 0; i < 100 && asked.length < count; i++) await Bun.sleep(10)
+        expect(asked).toHaveLength(count)
+        await Bun.sleep(50)
+      }
 
       // A key or a click of the window works while its drawing lives: the text of the window is read after
       // the actions, for a reading disposes the drawing (see `dialogText`).
-      test("the key m and a click on the row of the subscriptions ask the server part to open the page, and the report is a toast; the row and the footer name the key", async () => {
+      test("the key m and a click on the row of the subscriptions ask the server part to open the page, and nothing is shown: the browser is the report itself; the row and the footer name the key", async () => {
         const { asked, answers } = server()
         await openWindow(answers)
         // Nothing is asked for until the user asks.
         expect(asked).toEqual([])
+        expect(fake.toasts).toEqual([])
 
         expect(await fake.press("m")).toBe(true)
-        expect(await toastShown()).toEqual([{ title: TITLE, message: REPORT.text, variant: "info", duration: 10_000 }])
-        expect(asked).toEqual(["openSubscriptions"])
+        await opened(asked, 1)
         // A click on the row of the subscriptions does the same.
         await fake.dialogClick("manage in the browser")
-        for (let i = 0; i < 100 && asked.length < 2; i++) await Bun.sleep(10)
-        expect(asked).toEqual(["openSubscriptions", "openSubscriptions"])
+        await opened(asked, 2)
+        // No toast: the browser that opens is the report itself.
+        expect(fake.toasts).toEqual([])
 
         const text = await loadedText()
         expect(text).toMatch(/Subscriptions\s+manage in the browser \(m\)/)
         expect(text).toContain("manage subscriptions m")
         // The window stays open.
         expect(fake.dialogOpen()).toBe(true)
+      })
+
+      test("when the page could not be opened, the report of the server part is the toast", async () => {
+        const { asked, answers } = server(() => REPORT)
+        await openWindow(answers)
+        expect(await fake.press("m")).toBe(true)
+        expect(await toastShown()).toEqual([{ title: TITLE, message: REPORT.text, variant: "error", duration: 10_000 }])
+        expect(asked).toEqual(["openSubscriptions"])
       })
 
       test("a click on another row asks for nothing", async () => {
@@ -1149,8 +1165,8 @@ describe("the interface part of the plugin", () => {
         // `m` is `ь` in the Russian layout; the keymap has a command for each.
         expect(fake.commands.map((command) => command.bind)).toEqual(expect.arrayContaining(["m", "ь", "c", "с"]))
         expect(await fake.press("ь")).toBe(true)
-        expect(await toastShown()).toEqual([{ title: TITLE, message: REPORT.text, variant: "info", duration: 10_000 }])
-        expect(asked).toEqual(["openSubscriptions"])
+        await opened(asked, 1)
+        expect(fake.toasts).toEqual([])
         // The copy key has its twin as well; it is not pressed here: the copy goes to the clipboard of the machine
         // the test runs on, and the real-interface test checks the copy.
       })

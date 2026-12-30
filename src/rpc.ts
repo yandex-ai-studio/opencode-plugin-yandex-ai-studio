@@ -257,6 +257,15 @@ const REPORT_REQUIRED = ["text", "variant"]
 const REPORT_OUTPUT = { type: "object", properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false } as const
 
 /**
+ * The answer of a method that opens a page in the browser: a report when the
+ * page could not be opened, and nothing (`null`) when the browser is opening.
+ * The browser that opens is the report itself: a toast about it says what the
+ * user already sees, and takes the place of a toast that has something to say
+ * (there is one toast on the screen, a new one replaces the shown).
+ */
+const REPORT_OR_NOTHING = { type: ["object", "null"], properties: REPORT_PROPERTIES, required: REPORT_REQUIRED, additionalProperties: false } as const
+
+/**
  * A folder the account has, as the contract carries it (see `FolderChoice`
  * in `src/signin-stage.ts`): its id and its cloud, which the subscription
  * names, and the names Resource Manager of Yandex Cloud gives when it
@@ -364,13 +373,15 @@ export const YandexAuth = Rpc.define({
     },
     /**
      * Opens the page where the subscriptions of the account are managed, in
-     * the browser — the way the sign-in opens its page. The answer is a
-     * report for the window of `/yc-usage`, which asks for it by the key `m`
-     * or by a click on its row about the subscriptions.
+     * the browser — the way the sign-in opens its page. The window of
+     * `/yc-usage` asks for it by the key `m` or by a click on its row about
+     * the subscriptions. The answer is a report when the page could not be
+     * opened, and nothing when the browser is opening (see
+     * `REPORT_OR_NOTHING`): the window shows no toast then.
      */
     openSubscriptions: {
       input: { type: "object", properties: {}, additionalProperties: false },
-      output: REPORT_OUTPUT,
+      output: REPORT_OR_NOTHING,
     },
     /**
      * The user chose a folder in the window of the sign-in (the stage
