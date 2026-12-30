@@ -12,6 +12,7 @@ import {
   DEFAULT_MODEL_LABEL,
   TEST_TIMEOUT,
   fixture,
+  frame,
   startSession,
 } from "./helpers.js"
 
@@ -31,17 +32,21 @@ describe.skipIf(!CAN_RUN)("the analytics in the TUI", () => {
     expectNetworkIsolated()
   })
 
-  test("/yc-analytics opens a window with the state and the counts of this directory, and c copies it", async () => {
+  test("/yc-analytics opens a window with the state and the counts of the directory of the window, and c copies it", async () => {
     const screen = await fx.openTui()
     await screen.runCommand("/yc-analytics", ANALYTICS_DESCRIPTION)
 
     // The window is waited for by a line of its body: the title is drawn while the report is on its way.
     // A window, not a toast: it has the title and the keys, and it stays.
-    const window = await screen.waitFor(/Queued\s+0\b/)
+    const window = await screen.waitFor(/Events\s+0\b/)
     expect(window.some((line) => line.includes(ANALYTICS_TITLE))).toBe(true)
     expect(window.some((line) => /State\s+on/.test(line))).toBe(true)
-    // Nothing was counted on the home screen: no turn ran, and the other directories hold no records.
-    expect(window.some((line) => /no events yet/.test(line))).toBe(true)
+    // The directory of the window is the one of the sandbox, where its server was started too.
+    expect(window.some((line) => new RegExp(`Directory\\s+${fx.box.dir.replaceAll(".", "\\.")}`).test(line))).toBe(true)
+    expect(window.some((line) => /Sent\s+0\b/.test(line))).toBe(true)
+    // Nothing was counted on the home screen, and there are no records of other directories: the counts are
+    // zeros, and nothing else is said about them.
+    expect(window.some((line) => /Other directories/.test(line))).toBe(true)
     expect(window.some((line) => /^\s*none\s*$/.test(line))).toBe(true)
     expect(window.some((line) => /refresh\s+r/.test(line))).toBe(true)
     expect(window.some((line) => /copy\s+c$/.test(line))).toBe(true)
@@ -50,9 +55,25 @@ describe.skipIf(!CAN_RUN)("the analytics in the TUI", () => {
     await screen.waitFor("✓ copied")
     expect(screen.copied()).toHaveLength(1)
     expect(screen.copied()[0]).toContain("State: on")
-    expect(screen.copied()[0]).toContain("Queued: 0")
-    // The copy says what the events never hold.
-    expect(screen.copied()[0]).toContain("no prompts, replies, tool arguments, file names or file contents")
+    expect(screen.copied()[0]).toContain("Events: 0")
+    expect(screen.copied()[0]).toContain(`Directory: ${fx.box.dir}`)
+  }, TEST_TIMEOUT)
+
+  test("the window stands in the middle of the screen like /yc-debug, and is as wide as it", async () => {
+    // A tall terminal: a short body a quarter of the way down read as a window put at random.
+    const screen = await fx.openTui(undefined, {}, { rows: 40, cols: 140 })
+    await screen.runCommand("/yc-analytics", ANALYTICS_DESCRIPTION)
+    await screen.waitFor(/Events\s+0\b/)
+    await Bun.sleep(500)
+
+    const place = frame(screen, ANALYTICS_TITLE)
+    // Not on the edges of the screen, and as much room above as below, give or take a row.
+    expect(place.above).toBeGreaterThanOrEqual(1)
+    expect(place.below).toBeGreaterThanOrEqual(1)
+    expect(Math.abs(place.above - place.below)).toBeLessThanOrEqual(1)
+    // The wide window: the paths of the directories are long. `esc` stands by the right edge of the window, which
+    // begins in the middle of the 140 columns and is 116 wide; the window next in width would end 28 columns earlier.
+    expect(place.rows[place.title].indexOf("esc")).toBeGreaterThanOrEqual(120)
   }, TEST_TIMEOUT)
 
   test("after a turn the window counts the events of this directory as they are sent, and r asks the counts anew", async () => {
@@ -77,9 +98,9 @@ describe.skipIf(!CAN_RUN)("the analytics in the TUI", () => {
     // Not sent yet: counted as waiting, and none as sent. The three types of the events of the turn are listed.
     const waiting = await screen.waitFor(/Waiting\s+3\b/)
     expect(waiting.some((line) => /Sent\s+0\b/.test(line))).toBe(true)
-    expect(waiting.some((line) => /Queued\s+3\b/.test(line))).toBe(true)
+    expect(waiting.some((line) => /Events\s+3\b/.test(line))).toBe(true)
     for (const type of ["session_initialized", "turn_started", "turn_event"]) {
-      expect(waiting.some((line) => new RegExp(`opencode\\.${type}\\s+1 queued · 0 sent`).test(line))).toBe(true)
+      expect(waiting.some((line) => new RegExp(`opencode\\.${type}\\s+1 events · 0 sent`).test(line))).toBe(true)
     }
     expect(waiting.some((line) => /sent with the next batch, once there is a token and a folder/.test(line))).toBe(true)
 
@@ -98,6 +119,6 @@ describe.skipIf(!CAN_RUN)("the analytics in the TUI", () => {
     screen.write("r")
     const sent = await screen.waitFor(/Sent\s+3\b/)
     expect(sent.some((line) => /Waiting\s+0\b/.test(line))).toBe(true)
-    expect(sent.some((line) => /opencode\.turn_event\s+1 queued · 1 sent/.test(line))).toBe(true)
+    expect(sent.some((line) => /opencode\.turn_event\s+1 events · 1 sent/.test(line))).toBe(true)
   }, TEST_TIMEOUT)
 })

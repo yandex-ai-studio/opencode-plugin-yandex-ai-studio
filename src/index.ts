@@ -105,11 +105,6 @@ export interface Options {
    */
   analytics?: boolean
   /**
-   * Address of the handle the analytics go to (`POST <baseURL>/codex/analytics-events/events`
-   * by default). `null` switches the analytics off like `analytics: false`.
-   */
-  analyticsEndpoint?: string | null
-  /**
    * Whether the plugin tells about a newer version of itself in npm — the
    * hint on the home screen and the command `/yc-update` — from the check
    * for updates OpenCode makes by itself (default: `true`). With `false`
@@ -191,7 +186,6 @@ export const OPTION_NAMES = [
   "iamBaseURL",
   "oauthCallbackPort",
   "analytics",
-  "analyticsEndpoint",
   "updateCheck",
 ] as const satisfies readonly (keyof Options)[]
 type EveryOptionIsNamed = Exclude<keyof Options, (typeof OPTION_NAMES)[number]> extends never ? true : never
@@ -357,8 +351,8 @@ export default Plugin.define({
     // What the plugin sends about the turns on its models: the events are
     // made by the tracker (`src/analytics.ts`) and kept by the queue until
     // there is a token and a folder to send them with.
-    const analyticsEndpoint =
-      o.analytics === false || o.analyticsEndpoint === null ? undefined : o.analyticsEndpoint ?? `${baseURL.replace(/\/+$/, "")}${ANALYTICS_PATH}`
+    // The events go to the host of the models — the same token and the same folder — so the address has no option of its own: `baseURL` is the one.
+    const analyticsEndpoint = o.analytics === false ? undefined : `${baseURL.replace(/\/+$/, "")}${ANALYTICS_PATH}`
     /**
      * The names of the servers of MCP as they are configured now. A tool of
      * an MCP server is named with the namespace of the server, like a tool of
@@ -763,8 +757,18 @@ export default Plugin.define({
           log: { file: log.file, level: log.level, ...(log.failures() > 0 ? { failures: log.failures() } : {}) },
         }
       },
-      /** The counters of the analytics for the window of `/yc-analytics`: counts alone, never an event. */
-      analytics: async (): Promise<AnalyticsReport> => {
+      /**
+       * The counters of the analytics for the window of `/yc-analytics`, for
+       * the directory the window is open in: counts alone, never an event.
+       *
+       * OpenCode gives a method of the contract to the copy of the directory
+       * the server was started in, which may be another directory than the one
+       * of the window. The directory asked for is answered from the queue of
+       * this copy when it is the one of this copy, and from its record in the
+       * storage otherwise: every copy writes its record after every change of
+       * its counters.
+       */
+      analytics: async (input: unknown): Promise<AnalyticsReport> => {
         await setupOver
         // The count of this copy begins with the one of the copy that was loaded here before: wait until it is taken over.
         await countersSaved
@@ -772,7 +776,7 @@ export default Plugin.define({
           pid,
           directory,
           at,
-          queued: counters.queued,
+          events: counters.queued,
           pending: counters.pending,
           sent: counters.sent,
           failed: counters.failed,
@@ -782,30 +786,57 @@ export default Plugin.define({
           // from the storage and may be of an older shape: a type it does not tell of counts as none.
           byType: (Object.keys(ANALYTICS_EVENTS) as AnalyticsType[])
             .filter((type) => (counters.byType?.[type]?.queued ?? 0) > 0)
-            .map((type) => ({ type, queued: counters.byType[type].queued, sent: counters.byType[type].sent })),
+            .map((type) => ({ type, events: counters.byType[type].queued, sent: counters.byType[type].sent })),
         })
-        // The other copies are known by their records alone: every copy writes its own, after every change of its counters.
+        // What a copy that is on tells of a directory where nothing was counted yet.
+        const nothingCounted = (directory: string): AnalyticsRecord => ({
+          pid: process.pid,
+          directory,
+          at: 0,
+          events: 0,
+          pending: 0,
+          sent: 0,
+          failed: 0,
+          rejected: 0,
+          dropped: 0,
+          byType: [],
+        })
+        // The directory the window is open in; the own one when the window did not tell of its own yet.
+        const told = String((input as { directory?: string } | null)?.directory)
+        const asked = told === "" || told === "undefined" ? ctx.location.directory : told
+        let current: AnalyticsRecord | null = null
+        // The record that stands for the directory asked for — the own one, or the one read from the storage — is left out of the others.
+        let currentKey: string | undefined
         let others: AnalyticsRecord[] = []
         let error: string | undefined
+        const own = queue?.stats()
+        if (asked === ctx.location.directory) {
+          // The counters of this copy are in its memory; the storage is read for the others alone.
+          currentKey = counterId
+          current = own === undefined ? null : record(process.pid, asked, own.changedAt, own)
+        }
         try {
           const counters = ((await ctx.storage.get(ANALYTICS_COUNTERS_KEY)) ?? {}) as unknown as AnalyticsCounters
-          others = Object.entries(counters)
-            .filter(([key, saved]) => key !== counterId && typeof saved?.pid === "number")
-            .map(([key, saved]) => record(saved.pid, analyticsCounterDirectory(key), saved.at, saved))
+          // The other copies are known by their records alone.
+          const saved = Object.entries(counters).filter(([, one]) => typeof one?.pid === "number")
+          if (asked !== ctx.location.directory) {
+            // The copy of the asked directory may be in this process or in another: the record of this process is the one, else the newest.
+            const ofAsked = saved.filter(([key]) => analyticsCounterDirectory(key) === asked)
+            const chosen = ofAsked.find(([, one]) => one.pid === process.pid) ?? ofAsked.sort((a, b) => b[1].at - a[1].at)[0]
+            if (chosen !== undefined) {
+              currentKey = chosen[0]
+              current = record(chosen[1].pid, asked, chosen[1].at, chosen[1])
+            } else if (own !== undefined) current = nothingCounted(asked)
+          }
+          others = saved
+            .filter(([key]) => key !== currentKey)
+            .map(([key, one]) => record(one.pid, analyticsCounterDirectory(key), one.at, one))
             .sort((a, b) => a.directory.localeCompare(b.directory))
         } catch (err) {
           error = (err as Error).message
           log.debug("the counters of the other copies are not read", { error })
         }
-        const own = queue?.stats()
-        return withoutEmpty({
-          enabled: analyticsEndpoint !== undefined,
-          offBy: analyticsEndpoint !== undefined ? undefined : o.analytics === false ? "analytics" : "analyticsEndpoint",
-          endpoint: analyticsEndpoint,
-          current: own === undefined ? null : record(process.pid, ctx.location.directory, own.changedAt, own),
-          others,
-          error,
-        })
+        return withoutEmpty({ enabled: analyticsEndpoint !== undefined, current, others, error })
       },
     })
 

@@ -53,9 +53,16 @@ describe("YandexAuth contract", () => {
       for (const key of schema.required ?? []) expect(Object.keys(schema.properties ?? {}), name).toContain(key)
     }
     for (const name of METHODS) {
-      // Only the methods of the folder take an argument: which folder is meant, and whether its name is waited for.
+      // Only the methods of the folder take an argument: which folder is meant, and whether its name is waited for;
+      // the analytics is asked for the directory of the window.
       expect(method(name).input.properties, name).toEqual(
-        name === "choose" || name === "chooseFolder" ? { folderId: { type: "string" } } : name === "folders" ? { names: { type: "boolean" } } : {},
+        name === "choose" || name === "chooseFolder"
+          ? { folderId: { type: "string" } }
+          : name === "folders"
+            ? { names: { type: "boolean" } }
+            : name === "analytics"
+              ? { directory: { type: "string" } }
+              : {},
       )
     }
   })
@@ -296,29 +303,35 @@ describe("YandexAuth contract", () => {
     expect(validateSchema(debug, withoutUsage)).not.toEqual([])
   })
 
-  test("analytics tells whether the events are sent, and the counts of this copy and of the other copies — never an event", () => {
+  test("analytics tells whether the events are sent, and the counts of the directory asked for and of the other directories — never an event", () => {
+    const input = method("analytics").input as Schema
     const schema = method("analytics").output as Schema
-    expect(validateSchema(method("analytics").input as Schema, {})).toEqual([])
-    const count = (type: string, queued: number, sent: number) => ({ type, queued, sent })
-    const record = { pid: 4242, directory: "/home/me/project", at: 1_700_000_000_000, queued: 14, pending: 0, sent: 10, failed: 2, rejected: 0, dropped: 2, byType: [count("opencode.turn_event", 3, 3)] }
-    // On: where the events go is said; the copy that answers counts.
-    expect(validateSchema(schema, { enabled: true, endpoint: "https://example.invalid/events", current: record, others: [] })).toEqual([])
+    // The directory of the window goes with the ask; a window that does not know it yet asks without it.
+    expect(validateSchema(input, {})).toEqual([])
+    expect(validateSchema(input, { directory: "/home/me/project" })).toEqual([])
+    expect(validateSchema(input, { directory: 42 })).not.toEqual([])
+    expect(validateSchema(input, { directory: "/home/me/project", pid: 4242 })).not.toEqual([])
+    const count = (type: string, events: number, sent: number) => ({ type, events, sent })
+    const record = { pid: 4242, directory: "/home/me/project", at: 1_700_000_000_000, events: 14, pending: 0, sent: 10, failed: 2, rejected: 0, dropped: 2, byType: [count("opencode.turn_event", 3, 3)] }
+    // On: the directory asked for counts; off: nothing is counted here.
+    expect(validateSchema(schema, { enabled: true, current: record, others: [] })).toEqual([])
     expect(validateSchema(schema, { enabled: true, current: null, others: [record] })).toEqual([])
-    // Off: the option that turns the sending off is named, and nothing is counted here.
-    expect(validateSchema(schema, { enabled: false, offBy: "analytics", current: null, others: [] })).toEqual([])
-    expect(validateSchema(schema, { enabled: false, offBy: "analyticsEndpoint", current: null, others: [], error: "storage is closed" })).toEqual([])
+    expect(validateSchema(schema, { enabled: false, current: null, others: [], error: "storage is closed" })).toEqual([])
     // The three fields are always there, so the window can tell "nothing yet" from "not read".
     for (const missing of ["enabled", "current", "others"]) {
       const rest = Object.fromEntries(Object.entries({ enabled: true, current: record, others: [] }).filter(([field]) => field !== missing))
       expect(validateSchema(schema, rest)).not.toEqual([])
     }
+    // Nothing of the address of the events or of an option is said: the events go to the host of the models, and one option switches them off.
+    expect(validateSchema(schema, { enabled: true, endpoint: "https://example.invalid/events", current: record, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: false, offBy: "analytics", current: null, others: [] })).not.toEqual([])
     // The counts are numbers and the names are text: nothing of an event comes through.
     expect(validateSchema(schema, { enabled: true, current: { ...record, sent: "10" }, others: [] })).not.toEqual([])
     expect(validateSchema(schema, { enabled: true, current: { ...record, byType: [count("opencode.turn_event", 3, 3), { type: "opencode.turn_event", event_params: {} }] }, others: [] })).not.toEqual([])
     expect(validateSchema(schema, { enabled: true, current: { ...record, events: [{ event_type: "opencode.turn_event" }] }, others: [] })).not.toEqual([])
-    expect(validateSchema(schema, { enabled: true, current: { ...record, byType: [{ type: "opencode.turn_event", queued: 3 }] }, others: [] })).not.toEqual([])
-    // An option that does not exist cannot be named.
-    expect(validateSchema(schema, { enabled: false, offBy: "baseURL", current: null, others: [] })).not.toEqual([])
+    expect(validateSchema(schema, { enabled: true, current: { ...record, byType: [{ type: "opencode.turn_event", events: 3 }] }, others: [] })).not.toEqual([])
+    // The old name of the count is not the one of the contract any more.
+    expect(validateSchema(schema, { enabled: true, current: { ...record, queued: 14 }, others: [] })).not.toEqual([])
     expect(validateSchema(schema, { enabled: false, current: null })).not.toEqual([])
   })
 

@@ -265,18 +265,19 @@ export interface OnView {
 }
 
 /**
- * Where the window of `/yc-debug` is on the screen: the rows of its title and
+ * Where a window of the plugin is on the screen: the rows of its title and
  * of its footer, the rows of its body, and the free rows of the screen above
  * it and below it. The dialog of OpenCode has a padded row of its own above
  * the title, and the window one under the footer: they are not free rows.
+ * `title` names the window; `/yc-debug` when none is given.
  */
-export function frame(screen: Tui) {
+export function frame(screen: Tui, title: string = DEBUG_TITLE) {
   const rows = screen.rows()
-  const title = rows.findIndex((row) => row.includes(DEBUG_TITLE))
-  const footer = rows.findIndex((row) => /copy\s+c$/.test(row))
-  if (title < 0 || footer < 0) throw new Error(`the window is not on the screen:\n${rows.join("\n")}`)
+  const first = rows.findIndex((row) => row.includes(title))
+  const footer = rows.findIndex((row, index) => index > first && /copy\s+c$/.test(row))
+  if (first < 0 || footer < 0) throw new Error(`the window is not on the screen:\n${rows.join("\n")}`)
   // The title, a gap, the body, a gap, the footer.
-  return { title, footer, rows, body: rows.slice(title + 2, footer - 1), above: title - 1, below: rows.length - footer - 2 }
+  return { title: first, footer, rows, body: rows.slice(first + 2, footer - 1), above: first - 1, below: rows.length - footer - 2 }
 }
 
 /**
