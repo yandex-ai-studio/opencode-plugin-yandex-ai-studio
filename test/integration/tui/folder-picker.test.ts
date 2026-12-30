@@ -58,6 +58,9 @@ describe.skipIf(!CAN_RUN)("the choice of a folder", () => {
     // The names come from Yandex Cloud within a few seconds.
     await screen.waitFor(SECOND_NAME, 30_000)
     await screen.waitFor(FIRST_NAME, 30_000)
+    // The frame is written to the terminal in parts, and the hint under the list comes after the names: it is
+    // waited for, not read off the screen at once (the reading caught a frame without the hint on `latest`).
+    await screen.waitFor("enter choose", 30_000)
     const said = screen.lines().join(" ").replace(/\s+/g, " ")
     expect(said).toContain(SECOND)
     expect(said).toContain(FOLDER)
